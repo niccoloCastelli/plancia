@@ -155,7 +155,7 @@ impl App {
                 MenuItem::action(favourite, Message::ToggleFavourite(context.clone()))
                     .with_icon(named(action::FAVOURITE)),
             ];
-            let y = TITLE_BAR_HEIGHT + BORDER_WIDTH + chrome::rail_menu_y(position);
+            let y = TITLE_BAR + BORDER_WIDTH + chrome::rail_menu_y(position);
             layers.push(chrome::popup_menu(t, RAIL_WIDTH, y, items, Message::RailMenu(None)));
         }
         match self.dialog {

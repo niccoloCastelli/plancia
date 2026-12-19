@@ -8,9 +8,7 @@
 //! [`modal`]) are layers for an `iced::widget::stack` above the content.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Space, button, column, container, mouse_area, opaque, pin, row, scrollable, stack, svg, text, tooltip,
-};
+use iced::widget::{Space, button, column, container, mouse_area, opaque, pin, row, scrollable, stack, svg, text};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::font;
@@ -30,9 +28,12 @@ pub fn menu_title_width(label: &str) -> f32 {
     label.chars().count() as f32 * 7.5 + 2.0 * SPACE_3
 }
 
+/// Where the menu titles start: after the mark.
+const MENUS_LEFT: f32 = SPACE_1 + SPACE_1 + ICON_MD + SPACE_2;
+
 /// The horizontal position of the drop-down of the menu at `index`.
 pub fn menu_x(labels: &[&str], index: usize) -> f32 {
-    SPACE_1 + labels.iter().take(index).map(|l| menu_title_width(l)).sum::<f32>()
+    MENUS_LEFT + labels.iter().take(index).map(|l| menu_title_width(l)).sum::<f32>()
 }
 
 /// The rows of a menu on its floating surface ([`crate::menu::menu`]).
@@ -51,6 +52,48 @@ pub struct WindowControls<M> {
     pub on_toggle_maximize: M,
     pub on_minimize: M,
     pub on_close: M,
+}
+
+/// A menu title in the bar: flat, `chrome-hover` under the pointer, the
+/// neutral `selected` fill while its menu is open.
+fn menu_title_style(theme: &Theme, open: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = if open {
+            Some(T::Selected)
+        } else if hovered {
+            Some(T::ChromeHover)
+        } else {
+            None
+        };
+        button::Style {
+            background: fill.map(|token| theme.color(token).into()),
+            text_color: theme.color(if open || hovered { T::Text } else { T::TextSecondary }),
+            border: iced::border::rounded(RADIUS_SM),
+            shadow: iced::Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Minimise, maximise and close: square and flat, `chrome-hover` under the
+/// pointer; close fills with `danger-fill`.
+fn window_button_style(theme: &Theme, close: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = match (hovered, close) {
+            (false, _) => None,
+            (true, true) => Some(T::DangerFill),
+            (true, false) => Some(T::ChromeHover),
+        };
+        button::Style {
+            background: fill.map(|token| theme.color(token).into()),
+            text_color: theme.color(T::TextSecondary),
+            border: iced::border::rounded(0),
+            shadow: iced::Shadow::default(),
+            snap: true,
+        }
+    }
 }
 
 /// The widget ids of the window buttons, for tests.
@@ -72,19 +115,26 @@ pub fn title_bar<'a, M: Clone + 'a>(
     trailing: Option<Element<'a, M>>,
     controls: Option<WindowControls<M>>,
 ) -> Element<'a, M> {
-    let mut bar = row![].spacing(0).align_y(Alignment::Center);
+    // The mark, in the colours for this theme's ground.
+    let on_light = theme.kind == crate::theme::ThemeKind::Light;
+    let mark = container(svg(crate::icon::mark(on_light)).width(ICON_MD).height(ICON_MD)).padding(Padding {
+        left: SPACE_1,
+        right: SPACE_2,
+        ..Padding::ZERO
+    });
+    let mut bar = row![mark].spacing(0).align_y(Alignment::Center);
     for (index, label) in menus.iter().enumerate() {
         let title = button(text(label.to_string()).size(UI).height(Length::Fill).align_y(Alignment::Center).center())
             .padding(Padding::from([0.0, SPACE_3]))
             .width(menu_title_width(label))
-            .height(TITLE_BAR_HEIGHT - SPACE_2)
-            .style(style::menu_title(theme, open == Some(index)))
+            .height(TITLE_BAR - SPACE_2)
+            .style(menu_title_style(theme, open == Some(index)))
             .on_press(on_open(index));
         // While a menu is open, moving over another title opens that one.
         bar = bar.push(mouse_area(title).on_enter(on_hover(index)));
     }
 
-    let caption = text(title.into()).size(UI).color(theme.color(T::TextMuted)).wrapping(Wrapping::None);
+    let caption = text(title.into()).size(UI).color(theme.color(T::TextSecondary)).wrapping(Wrapping::None);
     let middle = container(caption).center(Length::Fill).clip(true);
     let trailing = trailing.map(|t| container(t).padding(Padding::from([0.0, SPACE_2])));
     match controls {
@@ -98,12 +148,18 @@ pub fn title_bar<'a, M: Clone + 'a>(
             bar = bar.push(grip);
             bar = bar.push(trailing);
             let window_button = |glyph: Icon, id: &'static str, on_press: M, close: bool| {
-                let glyph = svg(glyph.handle()).width(ICON_SM).height(ICON_SM).style(style::window_glyph(theme, close));
+                let glyph = svg(glyph.handle()).width(ICON_SM).height(ICON_SM).style(move |_, status| svg::Style {
+                    color: Some(theme.color(match status {
+                        svg::Status::Hovered if close => T::OnDanger,
+                        svg::Status::Hovered => T::Text,
+                        svg::Status::Idle => T::TextSecondary,
+                    })),
+                });
                 button(container(glyph).id(id).center(Length::Fill))
                     .width(WINDOW_BUTTON_WIDTH)
-                    .height(TITLE_BAR_HEIGHT)
+                    .height(TITLE_BAR)
                     .padding(0)
-                    .style(style::window_button(theme, close))
+                    .style(window_button_style(theme, close))
                     .on_press(on_press)
             };
             let maximize = if controls.maximized { Icon::WindowRestore } else { Icon::Square };
@@ -116,7 +172,7 @@ pub fn title_bar<'a, M: Clone + 'a>(
     column![
         container(bar.padding(Padding { left: SPACE_1, ..Padding::ZERO }))
             .width(Length::Fill)
-            .height(TITLE_BAR_HEIGHT)
+            .height(TITLE_BAR)
             .style(style::chrome(theme)),
         widget::divider_h(theme),
     ]
@@ -140,7 +196,7 @@ pub fn menu_dropdown<'a, M: Clone + 'a>(
     items: impl IntoIterator<Item = MenuItem<M>>,
     on_dismiss: M,
 ) -> Element<'a, M> {
-    let top = TITLE_BAR_HEIGHT + BORDER_WIDTH;
+    let top = TITLE_BAR + BORDER_WIDTH;
     stack![column![Space::new().height(top), catcher(on_dismiss)], pin(opaque(menu_list(theme, items))).x(x).y(top)]
         .into()
 }
@@ -243,13 +299,33 @@ pub fn initials(name: &str) -> String {
     letters.to_uppercase()
 }
 
-/// One cluster in the [`rail`].
+/// One cluster in the cluster bar.
+#[derive(Debug, Clone)]
+pub struct ClusterTile<M> {
+    /// The full name, for the tooltip; its initials make the tile.
+    pub name: String,
+    /// Favourites come first, above a divider.
+    pub favourite: bool,
+    /// The connection state mark on the tile's corner, and its word for
+    /// the tooltip ("Connected", "Not connected", ...).
+    pub status: Status,
+    pub state: String,
+    /// The cluster on screen: neutral selected fill and the accent line.
+    pub active: bool,
+    /// Its shortcut, e.g. `Ctrl+1`, shown in the tooltip.
+    pub shortcut: Option<String>,
+    pub on_press: M,
+    /// A right click, for a menu ([`cluster_menu_y`] places it).
+    pub on_menu: Option<M>,
+}
+
+/// One cluster in the [`rail`]. The older, smaller description of a
+/// tile; [`ClusterTile`] has the rest.
 #[derive(Debug, Clone)]
 pub struct RailItem<M> {
-    /// Shown in the tooltip; its initials and colour make the avatar.
+    /// Shown in the tooltip; its initials make the tile.
     pub name: String,
-    /// The state dot on the avatar. `None` for a cluster that is not open,
-    /// whose avatar is dimmed.
+    /// The state mark on the tile. `None` for a cluster that is not open.
     pub status: Option<Status>,
     /// The cluster on screen.
     pub active: bool,
@@ -258,94 +334,236 @@ pub struct RailItem<M> {
     pub on_menu: Option<M>,
 }
 
-/// The widget id of the avatar of the cluster with this name, for tests.
+/// The widget id of the tile of the cluster with this name, for tests.
 pub fn rail_item_id(name: &str) -> String {
     format!("rail:{name}")
 }
 
-/// The widget id of the rail's home button, for tests.
+/// The widget ids of the bar's own buttons, for tests.
 pub const RAIL_HOME_ID: &str = "rail-home";
+pub const RAIL_ADD_ID: &str = "rail-add";
+pub const RAIL_SETTINGS_ID: &str = "rail-settings";
 
-const RAIL_GAP: f32 = SPACE_2;
-const RAIL_HOME_HEIGHT: f32 = AVATAR + 2.0 * RAIL_GAP + BORDER_WIDTH;
-
-/// The vertical position, from the top of the rail, of the avatar at
-/// `index`: where to put its pop-up menu.
-pub fn rail_menu_y(index: usize) -> f32 {
-    RAIL_GAP + RAIL_HOME_HEIGHT + index as f32 * (AVATAR + RAIL_GAP)
+/// What the buttons of the cluster bar that are not clusters do.
+#[derive(Debug, Clone)]
+pub struct ClusterBarActions<M> {
+    /// The catalog button at the top; `home_active` while it is on screen.
+    pub on_home: M,
+    pub home_active: bool,
+    /// "Add cluster", under the tiles.
+    pub on_add: Option<M>,
+    /// Settings, at the bottom, with its shortcut for the tooltip.
+    pub on_settings: Option<M>,
+    pub settings_shortcut: Option<String>,
 }
 
-/// The cluster rail: a narrow strip with a home button and one avatar per
-/// cluster. Hovering an avatar shows the cluster's name.
+/// The height of the divider between favourites and the other clusters.
+const CLUSTER_DIVIDER: f32 = 24.0;
+
+/// The vertical position, from the top of the bar, of the tile at `index`
+/// (in the order given, favourites first): where to put its pop-up menu.
+/// `favourites` is how many of the tiles are favourites.
+pub fn cluster_menu_y(index: usize, favourites: usize, total: usize) -> f32 {
+    let step = CLUSTER_TILE + CLUSTER_TILE_GAP;
+    let home = SPACE_2 + step + BORDER_WIDTH + CLUSTER_TILE_GAP;
+    let divider = if favourites > 0 && favourites < total && index >= favourites {
+        CLUSTER_DIVIDER + CLUSTER_TILE_GAP
+    } else {
+        0.0
+    };
+    home + index as f32 * step + divider
+}
+
+/// [`cluster_menu_y`] for the older [`rail`], whose tiles have no divider.
+pub fn rail_menu_y(index: usize) -> f32 {
+    cluster_menu_y(index, 0, 0)
+}
+
+/// A tile or button of the bar: `surface` with a `border-strong` line at
+/// rest, `chrome-hover` under the pointer, the neutral `selected` fill for
+/// the cluster on screen. Buttons that are not clusters have no line.
+fn tile_style(
+    theme: &Theme,
+    active: bool,
+    outlined: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = if active {
+            Some(T::Selected)
+        } else if hovered {
+            Some(T::ChromeHover)
+        } else if outlined {
+            Some(T::Surface)
+        } else {
+            None
+        };
+        button::Style {
+            background: fill.map(|token| theme.color(token).into()),
+            text_color: theme.color(if active || hovered { T::Text } else { T::TextSecondary }),
+            border: iced::Border {
+                color: if outlined { theme.color(T::BorderStrong) } else { iced::Color::TRANSPARENT },
+                width: BORDER_WIDTH,
+                radius: RADIUS_MD.into(),
+            },
+            shadow: iced::Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The cluster bar: the catalog button, the favourite clusters, a divider,
+/// the other clusters, an Add button, and Settings at the bottom. A tile
+/// shows the cluster's two-letter short name and its connection state;
+/// hovering shows the full name, the state and the shortcut at once.
+/// `cursor` is the tile that wears the focus ring, while the bar has
+/// keyboard focus.
+pub fn cluster_bar<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    actions: ClusterBarActions<M>,
+    tiles: impl IntoIterator<Item = ClusterTile<M>>,
+    cursor: Option<usize>,
+) -> Element<'a, M> {
+    // The accent line on the bar's left edge beside the current tile.
+    let slot = |active: bool, content: Element<'a, M>| -> Element<'a, M> {
+        let marker =
+            container(Space::new()).width(2).height(CLUSTER_TILE - SPACE_2).style(style::accent_line(theme, active));
+        row![marker, Space::new().width((CLUSTER_BAR_WIDTH - CLUSTER_TILE) / 2.0 - 2.0), content]
+            .align_y(Alignment::Center)
+            .into()
+    };
+    let glyph_button = |glyph: Icon, id: &'static str, active: bool, on_press: Option<M>| {
+        button(container(widget::icon(theme, glyph, RAIL_ICON, T::TextSecondary)).id(id).center(Length::Fill))
+            .width(CLUSTER_TILE)
+            .height(CLUSTER_TILE)
+            .padding(0)
+            .style(tile_style(theme, active, false))
+            .on_press_maybe(on_press)
+    };
+
+    let home = glyph_button(Icon::LayoutGrid, RAIL_HOME_ID, actions.home_active, Some(actions.on_home));
+    let mut list = column![
+        slot(
+            actions.home_active,
+            crate::tip::tip_at(
+                theme,
+                home,
+                text("Clusters").size(UI_SMALL).wrapping(Wrapping::None),
+                crate::tip::Position::Right,
+                std::time::Duration::ZERO,
+            )
+        ),
+        container(widget::divider_h(theme)).padding(Padding::from([0.0, SPACE_2])),
+    ]
+    .spacing(CLUSTER_TILE_GAP);
+
+    let tiles: Vec<ClusterTile<M>> = tiles.into_iter().collect();
+    let favourites = tiles.iter().filter(|tile| tile.favourite).count();
+    let total = tiles.len();
+    for (index, tile) in tiles.into_iter().enumerate() {
+        if index == favourites && favourites > 0 && favourites < total {
+            // The divider between favourites and the rest.
+            list = list.push(
+                container(container(widget::divider_h(theme)).padding(Padding::from([0.0, SPACE_3])))
+                    .center_y(CLUSTER_DIVIDER),
+            );
+        }
+        let face =
+            container(text(initials(&tile.name)).size(UI_SMALL).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
+                .id(rail_item_id(&tile.name))
+                .center(Length::Fill);
+        // The state mark overhangs the bottom-right corner, with a ring in
+        // the bar's colour.
+        let dot =
+            container(Space::new()).width(BADGE_DOT).height(BADGE_DOT).style(style::ringed_dot(theme, tile.status));
+        let content = stack![face, pin(dot).x(CLUSTER_TILE - BADGE_DOT + 3.0).y(CLUSTER_TILE - BADGE_DOT + 3.0)]
+            .width(CLUSTER_TILE)
+            .height(CLUSTER_TILE);
+        let pressable = button(content)
+            .width(CLUSTER_TILE)
+            .height(CLUSTER_TILE)
+            .padding(0)
+            .clip(false)
+            .style(tile_style(theme, tile.active, true))
+            .on_press(tile.on_press);
+        let pressable: Element<'a, M> = match tile.on_menu {
+            Some(on_menu) => mouse_area(pressable).on_right_press(on_menu).into(),
+            None => pressable.into(),
+        };
+        let ringed = crate::focus::ring(theme, pressable, cursor == Some(index), RADIUS_MD);
+        // The tooltip: the full name, the state as mark and word, the shortcut.
+        let mut tip = row![
+            text(tile.name).size(UI_SMALL).wrapping(Wrapping::None),
+            widget::status_dot(theme, tile.status),
+            text(tile.state).size(UI_SMALL).color(theme.color(T::TextSecondary)).wrapping(Wrapping::None),
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center);
+        if let Some(shortcut) = &tile.shortcut {
+            tip = tip.push(crate::tip::key_caps(theme, shortcut));
+        }
+        list = list.push(slot(
+            tile.active,
+            crate::tip::tip_at(theme, ringed, tip, crate::tip::Position::Right, std::time::Duration::ZERO),
+        ));
+    }
+    if actions.on_add.is_some() {
+        let add = glyph_button(Icon::Plus, RAIL_ADD_ID, false, actions.on_add);
+        list = list.push(slot(false, crate::tip::tip_with_keys(theme, add, "Add cluster", None)));
+    }
+
+    let mut bar = column![
+        scrollable(list.padding(Padding::from([SPACE_2, 0.0])).width(CLUSTER_BAR_WIDTH))
+            .height(Length::Fill)
+            .style(style::scroll(theme))
+    ];
+    if actions.on_settings.is_some() {
+        let settings = glyph_button(Icon::Settings, RAIL_SETTINGS_ID, false, actions.on_settings);
+        let tipped = crate::tip::tip_at(
+            theme,
+            settings,
+            {
+                let mut content = row![text("Settings").size(UI_SMALL).wrapping(Wrapping::None)]
+                    .spacing(SPACE_2)
+                    .align_y(Alignment::Center);
+                if let Some(shortcut) = &actions.settings_shortcut {
+                    content = content.push(crate::tip::key_caps(theme, shortcut));
+                }
+                content
+            },
+            crate::tip::Position::Right,
+            crate::tip::DELAY,
+        );
+        bar = bar.push(container(slot(false, tipped)).padding(Padding::from([SPACE_2, 0.0])));
+    }
+    container(bar).width(CLUSTER_BAR_WIDTH).height(Length::Fill).style(style::chrome(theme)).into()
+}
+
+/// The cluster bar with the smaller description of its tiles: no
+/// favourites divider, no Add or Settings buttons. [`cluster_bar`] has the
+/// rest.
 pub fn rail<'a, M: Clone + 'a>(
     theme: &'a Theme,
-    home_tip: &str,
+    _home_tip: &str,
     home_active: bool,
     on_home: M,
     items: impl IntoIterator<Item = RailItem<M>>,
 ) -> Element<'a, M> {
-    let tip = |content: Element<'a, M>, label: String| -> Element<'a, M> {
-        tooltip(
-            content,
-            container(text(label).size(UI_SMALL).wrapping(Wrapping::None))
-                .padding(Padding::from([SPACE_1, SPACE_2]))
-                .style(style::popover(theme, RADIUS_SM)),
-            tooltip::Position::Right,
-        )
-        .gap(SPACE_1)
-        .into()
-    };
-    let slot = |active: bool, content: Element<'a, M>| -> Element<'a, M> {
-        let marker = container(Space::new())
-            .width(RAIL_MARKER)
-            .height(AVATAR - 2.0 * SPACE_2)
-            .style(style::accent_line(theme, active));
-        row![marker, Space::new().width((RAIL_WIDTH - AVATAR) / 2.0 - RAIL_MARKER), content]
-            .align_y(Alignment::Center)
-            .into()
-    };
-
-    let home = button(
-        container(widget::icon(theme, Icon::LayoutGrid, RAIL_ICON, T::TextSecondary))
-            .id(RAIL_HOME_ID)
-            .center(Length::Fill),
-    )
-    .width(AVATAR)
-    .height(AVATAR)
-    .padding(0)
-    .style(style::rail_button(theme, home_active))
-    .on_press(on_home);
-    let mut list = column![
-        slot(home_active, tip(home.into(), home_tip.to_string())),
-        container(widget::divider_h(theme)).padding(Padding::from([0.0, SPACE_2])),
-    ]
-    .spacing(RAIL_GAP);
-
-    for item in items {
-        let face = container(text(initials(&item.name)).size(UI).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
-            .id(rail_item_id(&item.name))
-            .center(Length::Fill)
-            .style(style::avatar(&item.name, item.status.is_none()));
-        let mut avatar = stack![face].width(AVATAR).height(AVATAR);
-        if let Some(status) = item.status {
-            let dot =
-                container(Space::new()).width(BADGE_DOT).height(BADGE_DOT).style(style::ringed_dot(theme, status));
-            // Overhang the corner a little, like a notification badge.
-            avatar = avatar.push(pin(dot).x(AVATAR - BADGE_DOT + 2.0).y(AVATAR - BADGE_DOT + 2.0));
-        }
-        let pressable = button(avatar).padding(0).style(style::bare(theme)).on_press(item.on_press);
-        let pressable: Element<'a, M> = match item.on_menu {
-            Some(on_menu) => mouse_area(pressable).on_right_press(on_menu).into(),
-            None => pressable.into(),
-        };
-        list = list.push(slot(item.active, tip(pressable, item.name)));
-    }
-
-    container(scrollable(list.padding(Padding::from([RAIL_GAP, 0.0])).width(RAIL_WIDTH)).style(style::scroll(theme)))
-        .width(RAIL_WIDTH)
-        .height(Length::Fill)
-        .style(style::chrome(theme))
-        .into()
+    let tiles = items.into_iter().map(|item| ClusterTile {
+        name: item.name,
+        favourite: false,
+        status: item.status.unwrap_or(Status::Inactive),
+        state: match item.status {
+            Some(status) => status.label().to_string(),
+            None => "Not connected".to_string(),
+        },
+        active: item.active,
+        shortcut: None,
+        on_press: item.on_press,
+        on_menu: item.on_menu,
+    });
+    let actions = ClusterBarActions { on_home, home_active, on_add: None, on_settings: None, settings_shortcut: None };
+    cluster_bar(theme, actions, tiles, None)
 }
 
 /// A star toggle: filled when `on`.
@@ -382,9 +600,16 @@ mod tests {
     #[test]
     fn menus_line_up_under_their_titles() {
         let labels = ["File", "View", "Help"];
-        assert_eq!(menu_x(&labels, 0), SPACE_1);
-        assert_eq!(menu_x(&labels, 1), SPACE_1 + menu_title_width("File"));
+        assert_eq!(menu_x(&labels, 0), MENUS_LEFT);
+        assert_eq!(menu_x(&labels, 1), MENUS_LEFT + menu_title_width("File"));
         assert_eq!(menu_x(&labels, 2), menu_x(&labels, 1) + menu_title_width("View"));
-        assert!(rail_menu_y(1) - rail_menu_y(0) == AVATAR + SPACE_2);
+        assert_eq!(rail_menu_y(1) - rail_menu_y(0), CLUSTER_TILE + CLUSTER_TILE_GAP);
+        // Past the favourites there is the divider.
+        assert_eq!(cluster_menu_y(1, 1, 3) - cluster_menu_y(0, 1, 3), CLUSTER_TILE + 2.0 * CLUSTER_TILE_GAP + 24.0);
+        assert_eq!(
+            cluster_menu_y(1, 2, 2) - cluster_menu_y(0, 2, 2),
+            CLUSTER_TILE + CLUSTER_TILE_GAP,
+            "no divider when all are favourites"
+        );
     }
 }
