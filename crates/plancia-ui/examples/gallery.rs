@@ -589,6 +589,7 @@ impl Gallery {
                 &self.chosen,
                 "namespaces",
                 "All namespaces",
+                |name| Some(name.len() % 7),
                 Message::Picker,
             );
             stack![table, drawer::shield(menu)].into()

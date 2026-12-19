@@ -1602,3 +1602,201 @@ fn the_context_menu_copies_names_and_kubectl_commands() {
     let _ = app.update(Message::Browse(id, Action::Context(0)));
     assert_eq!(app.tab(id).unwrap().browser.kubectl_command().unwrap(), "kubectl --context fake get nodes node-00");
 }
+
+#[test]
+fn columns_can_be_resized_hidden_and_are_remembered_per_kind() {
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key, Modifiers};
+    use plancia_ui::table::{ColumnWidth, MIN_COLUMN, Resize};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let titles = |app: &App| -> Vec<String> { list(app, id).columns.iter().map(|c| c.title.clone()).collect() };
+    let act = |app: &mut App, action| {
+        let _ = app.update(Message::Browse(id, action));
+    };
+    assert_eq!(titles(&app), ["Name", "Namespace", "Ready", "Status", "Restarts", "Node", "IP", "Age"]);
+
+    // Dragging the edge of a column sets its width, from where the drag began.
+    act(&mut app, Action::Resize(5, Resize::Grab(140.0)));
+    assert_eq!(list(&app, id).resizing, Some(5));
+    act(&mut app, Action::Resize(5, Resize::Drag(600.0)));
+    act(&mut app, Action::Resize(5, Resize::Drag(660.0)));
+    assert_eq!(list(&app, id).columns[5].width, ColumnWidth::Fixed(200.0));
+    act(&mut app, Action::Resize(5, Resize::Drag(0.0)));
+    assert_eq!(list(&app, id).columns[5].width, ColumnWidth::Fixed(MIN_COLUMN), "no narrower than the minimum");
+    act(&mut app, Action::Resize(5, Resize::Drop));
+    assert_eq!(list(&app, id).resizing, None);
+
+    // A double click fits the column to its longest text.
+    act(&mut app, Action::Resize(0, Resize::Fit));
+    let ColumnWidth::Fixed(fitted) = list(&app, id).columns[0].width else { panic!("the name column has a width") };
+    let longest = (0..40).map(|i| list(&app, id).row(i).unwrap().key.name.chars().count()).max().unwrap();
+    assert!(fitted >= longest as f32 * 6.5 && fitted < longest as f32 * 9.0, "{fitted} for {longest} characters");
+
+    // The chooser lists every column, checked when shown; the name's row
+    // cannot be pressed.
+    act(&mut app, Action::Chooser(true));
+    let items = app.tab(id).unwrap().browser.chooser_items();
+    assert_eq!(items.len(), 8);
+    assert!(!items[0].is_enabled() && items[1..].iter().all(|item| item.is_enabled()));
+    shows(&app, &["Name", "Restarts", "Node"]);
+    act(&mut app, Action::ToggleColumn(5));
+    act(&mut app, Action::ToggleColumn(0));
+    assert_eq!(titles(&app), ["Name", "Namespace", "Ready", "Status", "Restarts", "IP", "Age"]);
+    assert!(app.tab(id).unwrap().browser.chooser.is_some(), "it stays open for more");
+
+    // The keyboard works it: Down past the fixed name to Namespace, Space
+    // hides it, Escape closes.
+    let press = |app: &mut App, named| {
+        let _ = app.update(Message::Browse(id, Action::Key(Key::Named(named), Modifiers::default())));
+    };
+    press(&mut app, Named::ArrowDown);
+    press(&mut app, Named::Space);
+    assert_eq!(titles(&app), ["Name", "Ready", "Status", "Restarts", "IP", "Age"]);
+    press(&mut app, Named::Escape);
+    assert!(app.tab(id).unwrap().browser.chooser.is_none());
+    hides(&app, &["NAMESPACE", "NODE"]);
+    shows(&app, &["NAME", "RESTARTS"]);
+
+    // Sorting goes by the column shown, whatever is hidden before it.
+    drive(&mut app, |ui| ui.click("RESTARTS").map(drop));
+    drive(&mut app, |ui| ui.click("RESTARTS").map(drop));
+    assert_eq!(list(&app, id).sort, Some(Sort { column: 4, descending: true }), "in the view's own numbering");
+    assert_eq!(list(&app, id).shown_sort(), Some(Sort { column: 3, descending: true }));
+    assert_eq!(list(&app, id).row(0).unwrap().key.name, pod_name(19));
+
+    // Another kind has its own columns; coming back finds these as left.
+    let catalog = app.tab(id).unwrap().browser.catalog().unwrap().clone();
+    let _ = app.update(Message::OpenKind(id, Section::Workloads, catalog.lookup("deployments").unwrap().clone()));
+    assert!(titles(&app).contains(&"Namespace".to_string()));
+    let _ = app.update(Message::OpenKind(id, Section::Workloads, catalog.lookup("pods").unwrap().clone()));
+    assert_eq!(titles(&app), ["Name", "Ready", "Status", "Restarts", "IP", "Age"]);
+    assert_eq!(list(&app, id).columns[0].width, ColumnWidth::Fixed(fitted));
+    // Showing a column again puts it back in its place.
+    act(&mut app, Action::ToggleColumn(1));
+    assert_eq!(titles(&app), ["Name", "Namespace", "Ready", "Status", "Restarts", "IP", "Age"]);
+}
+
+#[test]
+fn live_changes_do_not_move_rows_under_the_pointer() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let order = |app: &App| names(app, id, 100);
+    let act = |app: &mut App, action| {
+        let _ = app.update(Message::Browse(id, action));
+    };
+    // Sorted by restarts, most first; the table shows ten rows.
+    let _ = app.update(Message::SortBy(id, 4));
+    let _ = app.update(Message::SortBy(id, 4));
+    act(&mut app, Action::TableScrolled(0.0, 320.0));
+    let before = order(&app);
+    let top = before[0].clone();
+    assert_eq!(top, pod_name(19));
+
+    // The pointer is on the table. A change that would re-sort a row
+    // updates it where it is.
+    act(&mut app, Action::TableHover(true));
+    let mut quiet = sample_pod(19);
+    quiet["status"]["containerStatuses"][0]["restartCount"] = json!(0);
+    server.apply("pods", quiet);
+    pump(&runtime, &mut app, id, "the change", |app| {
+        list(app, id).row(0).unwrap().cells[4] == plancia_core::CellValue::Number(0)
+    });
+    assert_eq!(order(&app), before, "the row keeps its place");
+
+    // A new row that belongs in view waits, and the table says so; one
+    // that belongs below what shows joins at once.
+    let pod = |name: &str, restarts: u64| {
+        json!({"metadata": {"name": name, "namespace": "shop"}, "spec": {"containers": [{"name": "a"}]},
+               "status": {"phase": "Running", "containerStatuses": [
+                   {"ready": true, "restartCount": restarts, "state": {"running": {}}}]}})
+    };
+    server.apply("pods", pod("zz-restless", 99));
+    server.apply("pods", pod("zz-calm", 0));
+    pump(&runtime, &mut app, id, "the new pods", |app| list(app, id).total() == 42);
+    assert_eq!(list(&app, id).waiting(), 1);
+    assert_eq!(order(&app)[..10], before[..10], "what shows has not moved");
+    assert!(order(&app).contains(&"zz-calm".to_string()) && !order(&app).contains(&"zz-restless".to_string()));
+    shows(&app, &["1 new"]);
+
+    // A deleted row stays, dimmed and marked, until the pointer leaves.
+    let second = before[1].clone();
+    let second_key = list(&app, id).row(1).unwrap().key.clone();
+    server.delete("pods", second_key.namespace.as_deref(), &second);
+    pump(&runtime, &mut app, id, "the deletion", |app| list(app, id).is_gone(1));
+    assert_eq!(order(&app)[..10], before[..10]);
+    assert_eq!(list(&app, id).total(), 41, "it no longer counts");
+    shows(&app, &["Deleted", &second]);
+
+    // Pressing the notice lets the new rows in; the pointer leaving the
+    // table puts everything in order.
+    drive(&mut app, |ui| ui.click("1 new").map(drop));
+    assert_eq!(list(&app, id).waiting(), 0);
+    assert_eq!(order(&app)[0], "zz-restless");
+    hides(&app, &["1 new", "Deleted"]);
+    server.delete("pods", Some("shop"), "zz-restless");
+    pump(&runtime, &mut app, id, "the second deletion", |app| list(app, id).is_gone(0));
+    act(&mut app, Action::TableHover(false));
+    assert!(!order(&app).contains(&"zz-restless".to_string()));
+    assert_eq!(order(&app).len(), 40, "forty pods again: two came, two went");
+    assert!(!order(&app)[..5].contains(&top), "the pod that calmed down is no longer at the top");
+
+    // With the pointer away, changes simply apply.
+    server.apply("pods", pod("zz-late", 500));
+    pump(&runtime, &mut app, id, "a pod with the pointer away", |app| order(app)[0] == "zz-late");
+    assert_eq!(list(&app, id).waiting(), 0);
+}
+
+#[test]
+fn shortcuts_open_the_namespace_list_and_fold_yaml() {
+    use iced::keyboard::{Key, Modifiers};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let chord = Modifiers::CTRL | Modifiers::SHIFT;
+    let press = |app: &mut App, character: &str| {
+        let _ = app.update(Message::Browse(id, Action::Key(Key::Character(character.into()), chord)));
+    };
+
+    // Every namespace is watched, so each row says how many pods it holds.
+    let counts = list(&app, id).namespace_counts().expect("all namespaces are watched");
+    assert_eq!(counts.values().sum::<usize>(), 40);
+    let shop = counts.get("shop").copied().unwrap_or(0).to_string();
+    press(&mut app, "N");
+    assert!(app.tab(id).unwrap().browser.picker.open, "Ctrl+Shift+N opens the checklist");
+    shows(&app, &["0 of 3 selected", &shop]);
+
+    // With some namespaces chosen the others are not watched: no numbers.
+    choose(&mut app, id, &["shop"]);
+    pump_live(&runtime, &mut app, id);
+    assert!(list(&app, id).namespace_counts().is_none());
+    choose(&mut app, id, &[]);
+    pump_live(&runtime, &mut app, id);
+
+    // Ctrl+Shift+[ folds the block the caret is in, Ctrl+Shift+] opens it.
+    let _ = app.update(Message::SelectRow(id, 0));
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+    pump(&runtime, &mut app, id, "the YAML", |app| {
+        app.tab(id).unwrap().browser.detail.as_ref().is_some_and(|detail| detail.yaml.len() > 1)
+    });
+    let lines = |app: &App| app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.len();
+    let whole = lines(&app);
+    let source = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source();
+    let metadata = source.lines().position(|line| line == "metadata:").unwrap();
+    for _ in 0..=metadata {
+        let down = iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::Down);
+        let _ = app.update(Message::Browse(id, Action::Yaml(down)));
+    }
+    press(&mut app, "[");
+    assert!(lines(&app) < whole, "the block around the caret folded");
+    press(&mut app, "]");
+    assert_eq!(lines(&app), whole);
+}

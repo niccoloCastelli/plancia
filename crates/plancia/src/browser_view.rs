@@ -49,10 +49,13 @@ pub fn status_of(level: Level) -> Status {
 /// The cells of the row at a display position.
 fn cells(list: &List, position: usize, now: i64) -> Vec<Cell<'_>> {
     let Some(row) = list.row(position) else { return Vec::new() };
-    row.cells
+    let gone = list.is_gone(position);
+    list.shown
         .iter()
-        .zip(&list.view.columns)
+        .map(|&index| (&row.cells[index], &list.view.columns[index]))
         .map(|(cell, column)| match cell {
+            // A deleted row says so where its status was.
+            CellValue::Status { .. } if gone => Cell::Status(Status::Inactive, Cow::Borrowed("Deleted")),
             CellValue::Empty => Cell::Empty,
             CellValue::Text(value) if matches!(column.source, Source::Namespace) => {
                 Cell::Secondary(Cow::Borrowed(value.as_str()))
@@ -188,6 +191,9 @@ impl App {
             return content;
         }
         let id = tab.id;
+        // How many objects of the view on screen each namespace holds,
+        // when the list being watched covers every namespace.
+        let counts = tab.browser.list.as_ref().and_then(|list| list.namespace_counts());
         let menu = drawer::shield(picker::menu(
             self.theme(),
             &tab.browser.picker,
@@ -195,6 +201,7 @@ impl App {
             &tab.browser.namespaces,
             "namespaces",
             ALL_NAMESPACES,
+            move |name| counts.as_ref().map(|counts| counts.get(name).copied().unwrap_or(0)),
             move |event| Message::Browse(id, Action::Namespaces(event)),
         ));
         let close = Message::Browse(id, Action::Namespaces(picker::Event::Close));
@@ -275,12 +282,20 @@ impl App {
         let search =
             input::search(t, "Filter this list", &tab.browser.filter, move |value| Message::SetFilter(id, value));
         let mut right = row![].spacing(SPACE_2).align_y(Alignment::Center);
-        right = right.push(container(search).width(260)).push(widget::icon_button(
-            t,
-            Icon::Refresh,
-            "Read the list again",
-            (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
-        ));
+        right = right
+            .push(container(search).width(260))
+            .push(widget::icon_button(
+                t,
+                Icon::Columns3,
+                "Choose columns",
+                Some(Message::Browse(id, Action::Chooser(tab.browser.chooser.is_none()))),
+            ))
+            .push(widget::icon_button(
+                t,
+                Icon::Refresh,
+                "Read the list again",
+                (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
+            ));
         column![
             row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center),
             Space::new().height(SPACE_3),
@@ -312,8 +327,16 @@ impl App {
             let keyboard = tab.browser.table_focused && tab.browser.keyboard_used;
             Table::new(t, &list.columns, list.len(), move |position| cells(list, position, now))
                 .offset(list.offset)
-                .sort(list.sort)
+                .sort(list.shown_sort())
                 .selection(move |position| list.is_selected(position))
+                .resizing(list.resizing)
+                .dimmed(move |position| list.is_gone(position))
+                .notice(match list.waiting() {
+                    0 => None,
+                    count => Some((format!("{count} new"), Message::Browse(id, Action::ShowNew))),
+                })
+                .on_hover(move |hovered| Message::Browse(id, Action::TableHover(hovered)))
+                .on_resize(move |column, event| Message::Browse(id, Action::Resize(column, event)))
                 .focused(tab.browser.table_focused)
                 .ring(list.current_position().filter(|_| keyboard))
                 .refreshing(list.is_refreshing())
@@ -387,6 +410,35 @@ impl App {
                     .padding(Padding::from([SPACE_1, SPACE_3]));
             area = area.push(container(bar).width(Length::Fill).style(style::tag(t)));
         }
+        // The column chooser hangs from the right end of the header, under
+        // its button: a checkbox per column, the name's fixed.
+        let body: Element<'a, Message> = match tab.browser.chooser {
+            Some(highlighted) => {
+                let items: Vec<MenuItem<Message>> = tab
+                    .browser
+                    .chooser_items()
+                    .into_iter()
+                    .map(|item| match item {
+                        MenuItem::Action(action) => MenuItem::Action(menu::MenuAction {
+                            label: action.label,
+                            icon: action.icon,
+                            shortcut: action.shortcut,
+                            checked: action.checked,
+                            destructive: action.destructive,
+                            on_press: action.on_press.map(|column| Message::Browse(id, Action::ToggleColumn(column))),
+                        }),
+                        MenuItem::Separator => MenuItem::Separator,
+                    })
+                    .collect();
+                let close = Message::Browse(id, Action::Chooser(false));
+                let layer = responsive(move |area| {
+                    let at = iced::Point::new((area.width - MENU_WIDTH - SPACE_6).max(0.0), 0.0);
+                    menu::at(at, menu::menu(t, items.clone(), highlighted), close.clone())
+                });
+                stack![body, layer].into()
+            }
+            None => body,
+        };
         // The context menu opens where the pointer was, kept inside the list.
         let body: Element<'a, Message> = match &tab.browser.context {
             Some(context) => {

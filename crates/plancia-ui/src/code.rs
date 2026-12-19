@@ -278,8 +278,8 @@ impl CodeDoc {
         let Some(mut line) = self.source_line(caret) else { return };
         loop {
             match self.marker(line) {
-                Marker::Open if fold => return self.toggle(line),
-                Marker::Folded if !fold => return self.toggle(line),
+                Marker::Open if fold => return self.toggle_keeping_caret(line),
+                Marker::Folded if !fold => return self.toggle_keeping_caret(line),
                 _ => {}
             }
             // The block around this line: the nearest earlier line that
@@ -289,6 +289,15 @@ impl CodeDoc {
                 Some(parent) => line = parent,
                 None => return,
             }
+        }
+    }
+
+    /// Fold or unfold a block and leave the caret on its first line, so
+    /// the next shortcut acts on the same block.
+    fn toggle_keeping_caret(&mut self, source_line: usize) {
+        self.toggle(source_line);
+        if let Some(shown) = self.shown.iter().position(|&line| line == source_line) {
+            self.move_caret(shown);
         }
     }
 

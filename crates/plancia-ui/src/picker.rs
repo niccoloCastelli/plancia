@@ -207,6 +207,9 @@ pub fn compact<'a, M: Clone + 'a>(
 
 /// The open menu. `names` are all the names there are, `noun` what they
 /// are in the plural ("namespaces"), `all` the wording for nothing chosen.
+/// `count` gives the number to show at the right of a name's row, e.g.
+/// how many objects of the current view it holds, or `None` for no number.
+#[allow(clippy::too_many_arguments)]
 pub fn menu<'a, M: Clone + 'a>(
     theme: &'a Theme,
     state: &State,
@@ -214,6 +217,7 @@ pub fn menu<'a, M: Clone + 'a>(
     chosen: &BTreeSet<String>,
     noun: &str,
     all: &str,
+    count: impl Fn(&str) -> Option<usize>,
     on_event: impl Fn(Event) -> M + 'a,
 ) -> Element<'a, M> {
     let on_event = std::rc::Rc::new(on_event);
@@ -256,7 +260,18 @@ pub fn menu<'a, M: Clone + 'a>(
     let mut list = column![].spacing(2);
     for (index, name) in found.iter().take(MAX_ROWS).enumerate() {
         let label = text(*name).size(MONO).font(font::MONO).wrapping(Wrapping::None);
-        list = list.push(line(index + 1, chosen.contains(*name), label.into(), Event::Toggle(name.to_string())));
+        let label: Element<'a, M> = match count(name) {
+            // Secondary, not muted: the row sits on a raised ground.
+            Some(count) => row![
+                container(label).width(Length::Fill).clip(true),
+                text(count.to_string()).size(MONO).font(font::MONO).color(theme.color(T::TextSecondary)),
+                Space::new().width(SPACE_2),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+            None => label.into(),
+        };
+        list = list.push(line(index + 1, chosen.contains(*name), label, Event::Toggle(name.to_string())));
     }
     let body: Element<'a, M> = if found.is_empty() {
         container(

@@ -173,7 +173,14 @@ impl Row {
 pub struct List {
     pub kind: ResourceKind,
     pub view: ListView,
+    /// The columns shown, as the table draws them, and for each its index
+    /// among the columns of `view`.
     pub columns: Vec<Column>,
+    pub shown: Vec<usize>,
+    /// The shown column whose edge is being dragged: where the drag
+    /// started (known from its first move) and the width it had.
+    pub resizing: Option<usize>,
+    drag: Option<(Option<f32>, f32)>,
     /// The watches that feed the list, and what to keep of them.
     pub scope: Scope,
     /// The worst of the watches: failed, else loading, else live.
@@ -200,6 +207,14 @@ pub struct List {
     refreshing: usize,
     /// When the list was opened, to show it as loading only after a moment.
     opened: std::time::Instant,
+    /// The pointer is over the table: rows must not move.
+    hovered: bool,
+    /// Rows deleted while the pointer was on the table; they stay, dimmed.
+    gone: BTreeSet<ObjKey>,
+    /// Rows added by the batch being applied.
+    fresh: Vec<ObjKey>,
+    /// How many new rows wait to join because the pointer is on the table.
+    waiting: usize,
     /// Keep the watches running; dropping the list releases them.
     _handles: Vec<WatchHandle>,
 }
@@ -212,18 +227,32 @@ fn combined(statuses: &[WatchStatus]) -> WatchStatus {
     if statuses.contains(&WatchStatus::Loading) { WatchStatus::Loading } else { WatchStatus::Live }
 }
 
-fn table_columns(view: &ListView) -> Vec<Column> {
+/// What the user made of the columns of a kind: widths set by dragging
+/// and columns hidden in the chooser, by column title.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ColumnLayout {
+    pub widths: HashMap<String, f32>,
+    pub hidden: BTreeSet<String>,
+}
+
+/// The columns of `view` to show under `layout`: for each, its index in
+/// the view and how the table draws it. The first column, the name, is
+/// always shown.
+fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)> {
     view.columns
         .iter()
-        .map(|column| {
-            let width = match column.size {
-                Size::Small => ColumnWidth::Fixed(76.0),
-                Size::Medium => ColumnWidth::Fill(2),
-                Size::Large => ColumnWidth::Fill(3),
-                Size::Fill => ColumnWidth::Fill(4),
+        .enumerate()
+        .filter(|(index, column)| *index == 0 || !layout.hidden.contains(&column.title))
+        .map(|(index, column)| {
+            let width = match (layout.widths.get(&column.title), column.size) {
+                (Some(width), _) => ColumnWidth::Fixed(*width),
+                (None, Size::Small) => ColumnWidth::Fixed(76.0),
+                (None, Size::Medium) => ColumnWidth::Fill(2),
+                (None, Size::Large) => ColumnWidth::Fill(3),
+                (None, Size::Fill) => ColumnWidth::Fill(4),
             };
             let table_column = Column::new(column.title.clone(), width);
-            if column.numeric { table_column.right() } else { table_column }
+            (index, if column.numeric { table_column.right() } else { table_column })
         })
         .collect()
 }
@@ -238,12 +267,17 @@ impl List {
         namespaces: &BTreeSet<String>,
         printer: &[PrinterColumn],
         filter: &str,
+        layout: &ColumnLayout,
     ) -> Self {
         let view = ListView::for_kind(&kind, printer);
         let scope = Scope::new(&kind, namespaces, view.metadata_only);
         let handles: Vec<WatchHandle> = scope.queries.iter().map(|query| store.subscribe(query.clone())).collect();
+        let (shown, columns) = table_columns(&view, layout).into_iter().unzip();
         let mut list = Self {
-            columns: table_columns(&view),
+            columns,
+            shown,
+            resizing: None,
+            drag: None,
             kind,
             view,
             status: WatchStatus::Loading,
@@ -260,6 +294,10 @@ impl List {
             statuses: Vec::new(),
             refreshing: 0,
             opened: std::time::Instant::now(),
+            hovered: false,
+            gone: BTreeSet::new(),
+            fresh: Vec::new(),
+            waiting: 0,
             _handles: handles,
             scope,
         };
@@ -279,6 +317,7 @@ impl List {
         if !self.scope.keeps(object.metadata.namespace.as_deref()) {
             return;
         }
+        self.gone.remove(&ObjKey::of(&object));
         let key = ObjKey::of(&object);
         let cells = self.view.cells(&object);
         let haystack = cells.iter().map(CellValue::text).collect::<Vec<_>>().join(" ").to_lowercase();
@@ -286,8 +325,9 @@ impl List {
         match self.index.get(&key) {
             Some(&at) => self.rows[at] = row,
             None => {
-                self.index.insert(key, self.rows.len());
+                self.index.insert(key.clone(), self.rows.len());
                 self.rows.push(row);
+                self.fresh.push(key);
             }
         }
     }
@@ -308,7 +348,13 @@ impl List {
             self.upsert(object.clone());
         }
         for key in &update.deleted {
-            self.remove(key);
+            // Under the pointer a deleted row stays where it is, dimmed,
+            // so nothing moves; it goes when the list is next put in order.
+            if self.hovered && self.index.contains_key(key) {
+                self.gone.insert(key.clone());
+            } else {
+                self.remove(key);
+            }
         }
         if let Some(status) = &update.status {
             self.statuses[at] = status.clone();
@@ -320,24 +366,127 @@ impl List {
         true
     }
 
+    /// Show the columns as `layout` says.
+    fn lay_out(&mut self, layout: &ColumnLayout) {
+        (self.shown, self.columns) = table_columns(&self.view, layout).into_iter().unzip();
+    }
+
+    /// The sort as the table shows it: by a shown column, or none when the
+    /// sorted column is hidden.
+    pub fn shown_sort(&self) -> Option<Sort> {
+        let sort = self.sort?;
+        let column = self.shown.iter().position(|&index| index == sort.column)?;
+        Some(Sort { column, descending: sort.descending })
+    }
+
+    /// The width that fits the content of a column of the view: its title
+    /// and the longest text in it.
+    fn fitted_width(&self, column: usize, now: i64) -> f32 {
+        let title = self.view.columns[column].title.chars().count() + 3;
+        let longest = self
+            .rows
+            .iter()
+            .map(|row| match &row.cells[column] {
+                CellValue::Time(at) => age(now - at).chars().count(),
+                // A status has its mark before the word.
+                cell @ CellValue::Status { .. } => cell.text().chars().count() + 3,
+                cell => cell.text().chars().count(),
+            })
+            .max()
+            .unwrap_or(0);
+        plancia_ui::table::width_for(title.max(longest) + 1)
+    }
+
     /// Recompute which rows show and in what order: the filter, then the
     /// sorted column, with namespace and name breaking ties (and ordering
     /// an unsorted list).
     fn reorder(&mut self) {
+        for key in std::mem::take(&mut self.gone) {
+            self.remove(&key);
+        }
+        self.fresh.clear();
+        self.waiting = 0;
         let mut order: Vec<u32> = (0..self.rows.len() as u32)
             .filter(|&i| self.filter.is_empty() || self.rows[i as usize].haystack.contains(&self.filter))
             .collect();
-        let rows = &self.rows;
+        order.sort_by(|&a, &b| self.compare(a, b));
+        self.order = order;
+    }
+
+    /// The order of two rows: by the sorted column, then by namespace and
+    /// name, which also orders an unsorted list.
+    fn compare(&self, a: u32, b: u32) -> std::cmp::Ordering {
+        let (a, b) = (&self.rows[a as usize], &self.rows[b as usize]);
         match self.sort {
-            Some(Sort { column, descending }) => order.sort_by(|&a, &b| {
-                let (a, b) = (&rows[a as usize], &rows[b as usize]);
+            Some(Sort { column, descending }) => {
                 let by_cell = a.cells[column].sort_cmp(&b.cells[column]);
                 let by_cell = if descending { by_cell.reverse() } else { by_cell };
                 by_cell.then_with(|| a.key.cmp(&b.key))
-            }),
-            None => order.sort_by(|&a, &b| rows[a as usize].key.cmp(&rows[b as usize].key)),
+            }
+            None => a.key.cmp(&b.key),
         }
-        self.order = order;
+    }
+
+    /// After a batch of changes. With the pointer away the list is simply
+    /// put in order again. Under the pointer nothing may move: changed
+    /// rows were updated in place, deleted ones stay dimmed, and a new row
+    /// joins at its place only if that is below what shows; otherwise it
+    /// waits, and the table says how many do.
+    fn after_batch(&mut self) {
+        if !self.hovered {
+            return self.reorder();
+        }
+        let below = ((self.offset + self.viewport) / plancia_ui::space::ROW_HEIGHT).ceil() as usize;
+        for key in std::mem::take(&mut self.fresh) {
+            let Some(&at) = self.index.get(&key) else { continue };
+            if !self.filter.is_empty() && !self.rows[at].haystack.contains(&self.filter) {
+                continue;
+            }
+            let at = at as u32;
+            let position = self.order.partition_point(|&other| self.compare(other, at).is_lt());
+            if position >= below {
+                self.order.insert(position, at);
+            } else {
+                self.waiting += 1;
+            }
+        }
+    }
+
+    /// The pointer came over the table or left it. When it leaves, the
+    /// rows that waited join and the deleted ones go.
+    fn hover(&mut self, hovered: bool) {
+        self.hovered = hovered;
+        if !hovered && (self.waiting > 0 || !self.gone.is_empty()) {
+            self.reorder();
+        }
+    }
+
+    /// The number of objects per namespace, when this list is of a
+    /// namespaced kind and watches every namespace; `None` otherwise,
+    /// since then the other namespaces are not being watched.
+    pub fn namespace_counts(&self) -> Option<HashMap<&str, usize>> {
+        let all = self.scope.queries.iter().all(|query| query.namespace.is_none()) && self.scope.only.is_none();
+        if !self.kind.namespaced || !all {
+            return None;
+        }
+        let mut counts = HashMap::new();
+        for row in self.rows.iter().filter(|row| !self.gone.contains(&row.key)) {
+            if let Some(namespace) = &row.key.namespace {
+                *counts.entry(namespace.as_str()).or_insert(0) += 1;
+            }
+        }
+        Some(counts)
+    }
+
+    /// How many new rows wait to join the list because the pointer is on it.
+    pub fn waiting(&self) -> usize {
+        self.waiting
+    }
+
+    /// Whether the row at a display position was deleted and only stays
+    /// until the list is put in order again.
+    pub fn is_gone(&self, position: usize) -> bool {
+        self.row(position).is_some_and(|row| self.gone.contains(&row.key))
     }
 
     /// The first list has been loading for longer than [`LOADING_DELAY`]:
@@ -358,7 +507,7 @@ impl List {
 
     /// The number of objects, before the filter.
     pub fn total(&self) -> usize {
-        self.rows.len()
+        self.rows.len() - self.gone.len()
     }
 
     /// The row at a display position.
@@ -431,6 +580,11 @@ impl List {
     }
 }
 
+fn fold(detail: &mut Detail, fold: bool) -> Effect {
+    detail.yaml.fold_at_caret(fold);
+    Effect::None
+}
+
 /// A command of the context menu of the list. They come in a fixed order:
 /// opening, copying, changing, and deleting last; only copying exists yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +643,16 @@ pub enum Action {
     /// A command of the context menu was chosen.
     Run(Command),
     ClearSelection,
+    /// The edge of a shown column of the table.
+    Resize(usize, plancia_ui::table::Resize),
+    /// Open or close the column chooser.
+    Chooser(bool),
+    /// The pointer came over the table or left it.
+    TableHover(bool),
+    /// Let the new rows that wait join the list now.
+    ShowNew,
+    /// Show or hide a column, by its index among the columns of the view.
+    ToggleColumn(usize),
     /// The edge of the detail drawer.
     Drawer(drawer::Event),
     /// A cursor or selection action in the YAML view.
@@ -547,6 +711,11 @@ pub struct Browser {
     detail_tab: DetailTab,
     /// The context menu of the list, while it is open.
     pub context: Option<ContextMenu>,
+    /// The column chooser while it is open: the row the keyboard is on.
+    pub chooser: Option<Option<usize>>,
+    /// The columns as the user arranged them, by kind (`pods`,
+    /// `deployments.apps`). Kept while the app runs.
+    pub layouts: HashMap<String, ColumnLayout>,
     /// Where the pointer is over the list.
     pointer: iced::Point,
     /// The context of the cluster, for kubectl commands.
@@ -579,6 +748,8 @@ impl Default for Browser {
             panel_open: false,
             detail_tab: DetailTab::Summary,
             context: None,
+            chooser: None,
+            layouts: HashMap::new(),
             pointer: iced::Point::ORIGIN,
             context_name: String::new(),
             toasts: Toasts::default(),
@@ -619,6 +790,7 @@ impl Browser {
         self.detail = None;
         self.panel_open = false;
         self.context = None;
+        self.chooser = None;
         self.opening = None;
     }
 
@@ -651,7 +823,8 @@ impl Browser {
             return Effect::LoadColumns(kind);
         }
         let printer = self.printer.get(&kind).map(Vec::as_slice).unwrap_or_default();
-        self.list = Some(List::open(store, kind, &self.namespaces, printer, &self.filter));
+        let layout = self.layouts.get(&kind.id()).cloned().unwrap_or_default();
+        self.list = Some(List::open(store, kind, &self.namespaces, printer, &self.filter, &layout));
         Effect::ListOpened
     }
 
@@ -709,6 +882,11 @@ impl Browser {
                 | Action::CloseContext
                 | Action::Run(_)
                 | Action::ClearSelection
+                | Action::Resize(..)
+                | Action::TableHover(_)
+                | Action::ShowNew
+                | Action::Chooser(_)
+                | Action::ToggleColumn(_)
                 | Action::YamlScrolled(_)
                 | Action::Woke
                 | Action::Refresh
@@ -731,7 +909,7 @@ impl Browser {
                     (false, false) => Effect::None,
                 }
             }
-            Action::Key(key, modifiers) => self.key(key, modifiers, now),
+            Action::Key(key, modifiers) => self.key(key, modifiers, names, now),
             Action::Modifiers(modifiers) => {
                 self.modifiers = modifiers;
                 Effect::None
@@ -768,6 +946,31 @@ impl Browser {
                 Effect::None
             }
             Action::Run(command) => self.run(command, now),
+            Action::Resize(column, event) => {
+                self.resize(column, event, now);
+                Effect::None
+            }
+            Action::TableHover(hovered) => {
+                if let Some(list) = &mut self.list {
+                    list.hover(hovered);
+                }
+                Effect::None
+            }
+            Action::ShowNew => {
+                if let Some(list) = &mut self.list {
+                    list.reorder();
+                }
+                Effect::None
+            }
+            Action::Chooser(open) => {
+                self.chooser = open.then_some(None);
+                self.context = None;
+                Effect::None
+            }
+            Action::ToggleColumn(column) => {
+                self.toggle_column(column);
+                Effect::None
+            }
             Action::ClearSelection => {
                 if let Some(list) = &mut self.list {
                     list.selection.clear();
@@ -871,14 +1074,76 @@ impl Browser {
         self.filter = filter;
     }
 
-    /// The header of `column` was pressed.
+    /// The header of the shown column at `column` was pressed.
     pub fn sort_by(&mut self, column: usize) {
         if let Some(list) = &mut self.list
-            && column < list.columns.len()
+            && let Some(&column) = list.shown.get(column)
         {
             list.sort = Sort::toggled(list.sort, column);
             list.reorder();
         }
+    }
+
+    /// The rows of the column chooser: every column of the list in order,
+    /// checked when shown. The name cannot be hidden.
+    pub fn chooser_items(&self) -> Vec<plancia_ui::menu::MenuItem<usize>> {
+        use plancia_ui::menu::MenuItem;
+        let Some(list) = &self.list else { return Vec::new() };
+        list.view
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| match index {
+                0 => MenuItem::disabled(column.title.clone()).check(true),
+                _ => MenuItem::checked(column.title.clone(), list.shown.contains(&index), index),
+            })
+            .collect()
+    }
+
+    /// Show or hide a column of the list, by its index in the view.
+    fn toggle_column(&mut self, column: usize) {
+        let Some(list) = &mut self.list else { return };
+        let Some(title) = list.view.columns.get(column).map(|c| c.title.clone()).filter(|_| column > 0) else {
+            return;
+        };
+        let layout = self.layouts.entry(list.kind.id()).or_default();
+        if !layout.hidden.remove(&title) {
+            layout.hidden.insert(title);
+        }
+        list.lay_out(layout);
+    }
+
+    /// The edge of a shown column was grabbed, dragged, dropped or
+    /// double-clicked.
+    fn resize(&mut self, shown: usize, event: plancia_ui::table::Resize, now: i64) {
+        use plancia_ui::table::{Resize, dragged_width};
+        let Some(list) = &mut self.list else { return };
+        let Some(&column) = list.shown.get(shown) else { return };
+        let title = list.view.columns[column].title.clone();
+        let width = match event {
+            Resize::Grab(width) => {
+                list.resizing = Some(shown);
+                list.drag = Some((None, width));
+                return;
+            }
+            Resize::Drop => {
+                list.resizing = None;
+                list.drag = None;
+                return;
+            }
+            Resize::Drag(x) => match &mut list.drag {
+                Some((anchor, start)) => dragged_width(*start, *anchor.get_or_insert(x), x),
+                None => return,
+            },
+            Resize::Fit => {
+                list.resizing = None;
+                list.drag = None;
+                list.fitted_width(column, now)
+            }
+        };
+        let layout = self.layouts.entry(list.kind.id()).or_default();
+        layout.widths.insert(title, width);
+        list.lay_out(layout);
     }
 
     /// The row at a display position was pressed. Alone it selects that
@@ -997,7 +1262,7 @@ impl Browser {
     /// A key no widget used. It goes to whatever is open on top: the
     /// namespace picker, the context menu, else the table when it has the
     /// keyboard.
-    fn key(&mut self, key: keyboard::Key, modifiers: keyboard::Modifiers, now: i64) -> Effect {
+    fn key(&mut self, key: keyboard::Key, modifiers: keyboard::Modifiers, names: Vec<String>, now: i64) -> Effect {
         use keyboard::Key;
         use keyboard::key::Named;
         if self.picker.open {
@@ -1008,6 +1273,29 @@ impl Browser {
                 _ => return Effect::None,
             };
             self.picker.update(event, &self.namespace_names, &mut self.namespaces);
+            return Effect::None;
+        }
+        if let Some(highlighted) = self.chooser {
+            use plancia_ui::menu::{MenuKey, MenuOutcome, handle_key};
+            let menu_key = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => MenuKey::Down,
+                Key::Named(Named::ArrowUp) => MenuKey::Up,
+                Key::Named(Named::Home) => MenuKey::Home,
+                Key::Named(Named::End) => MenuKey::End,
+                Key::Named(Named::Enter | Named::Space) => MenuKey::Enter,
+                Key::Named(Named::Escape) => MenuKey::Escape,
+                _ => return Effect::None,
+            };
+            let mut highlighted = highlighted;
+            match handle_key(&mut highlighted, &self.chooser_items(), menu_key) {
+                MenuOutcome::Moved => self.chooser = Some(highlighted),
+                // A checkbox menu stays open: several columns can be set.
+                MenuOutcome::Run(column) => {
+                    self.toggle_column(column);
+                    self.chooser = Some(highlighted);
+                }
+                MenuOutcome::Close => self.chooser = None,
+            }
             return Effect::None;
         }
         if let Some(menu) = &mut self.context {
@@ -1038,6 +1326,23 @@ impl Browser {
                     Effect::None
                 }
             };
+        }
+        // Ctrl+Shift+N opens the namespace checklist from anywhere.
+        if modifiers.command() && modifiers.shift() && matches!(key.as_ref(), Key::Character("n" | "N")) {
+            self.namespace_names = names;
+            self.picker.update(picker::Event::Open, &self.namespace_names, &mut self.namespaces);
+            return Effect::FocusPicker;
+        }
+        // Ctrl+Shift+[ folds and Ctrl+Shift+] unfolds the YAML block at the caret.
+        if modifiers.command()
+            && modifiers.shift()
+            && let Some(detail) = self.detail.as_mut().filter(|detail| detail.tab == DetailTab::Yaml)
+        {
+            match key.as_ref() {
+                Key::Character("[" | "{") => return fold(detail, true),
+                Key::Character("]" | "}") => return fold(detail, false),
+                _ => {}
+            }
         }
         if matches!(key.as_ref(), Key::Named(Named::Escape)) {
             // Escape closes the side panel and the row has the keyboard
@@ -1156,7 +1461,7 @@ impl Browser {
             }
         }
         if changed {
-            list.reorder();
+            list.after_batch();
         }
         effect
     }

@@ -112,6 +112,35 @@ impl Sort {
     }
 }
 
+/// What happened to the resize handle on the right edge of a header cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Resize {
+    /// It was pressed: a drag starts. Carries the column's width now.
+    Grab(f32),
+    /// The pointer moved to this x of the table while dragging.
+    Drag(f32),
+    /// The button was released.
+    Drop,
+    /// It was double-clicked: fit the column to its content.
+    Fit,
+}
+
+/// The narrowest and the widest a column can be dragged.
+pub const MIN_COLUMN: f32 = 48.0;
+pub const MAX_COLUMN: f32 = 900.0;
+
+/// The width of a column being dragged: it started `start` wide when the
+/// pointer was at `anchor`, and the pointer is at `x` now.
+pub fn dragged_width(start: f32, anchor: f32, x: f32) -> f32 {
+    (start + x - anchor).clamp(MIN_COLUMN, MAX_COLUMN)
+}
+
+/// The width that shows `chars` characters of UI text in a cell, for
+/// fitting a column to its content.
+pub fn width_for(chars: usize) -> f32 {
+    (chars as f32 * UI * UI_ADVANCE + SPACE_2).ceil().clamp(MIN_COLUMN, MAX_COLUMN)
+}
+
 /// The rows to build for a viewport `height` pixels tall scrolled down by
 /// `offset` pixels, out of `rows`: the visible ones plus the overscan.
 pub fn visible_rows(offset: f32, height: f32, rows: usize) -> Range<usize> {
@@ -162,6 +191,13 @@ pub struct Table<'a, M> {
     focused: bool,
     /// The row with the focus ring: the one the keyboard is on.
     ring: Option<usize>,
+    /// The column whose edge is being dragged.
+    resizing: Option<usize>,
+    /// Rows drawn dimmed: gone, and only kept so that nothing moves.
+    dimmed: Box<dyn Fn(usize) -> bool + 'a>,
+    /// A line under the header, e.g. "4 new", and what pressing it sends.
+    notice: Option<(String, M)>,
+    on_hover: Option<Rc<dyn Fn(bool) -> M + 'a>>,
     /// Draw bars in place of rows: the first list is still being read.
     loading: bool,
     /// Draw a line along the top: the list is being read again.
@@ -172,6 +208,7 @@ pub struct Table<'a, M> {
     on_scroll: Option<Rc<dyn Fn(f32, f32) -> M + 'a>>,
     on_context: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_pointer: Option<Rc<dyn Fn(Point) -> M + 'a>>,
+    on_resize: Option<Rc<dyn Fn(usize, Resize) -> M + 'a>>,
 }
 
 impl<'a, M: Clone + 'a> Table<'a, M> {
@@ -193,6 +230,10 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             selected: Box::new(|_| false),
             focused: true,
             ring: None,
+            resizing: None,
+            dimmed: Box::new(|_| false),
+            notice: None,
+            on_hover: None,
             loading: false,
             refreshing: false,
             id: None,
@@ -201,6 +242,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             on_scroll: None,
             on_context: None,
             on_pointer: None,
+            on_resize: None,
         }
     }
 
@@ -260,6 +302,41 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
         self
     }
 
+    /// Which rows are dimmed to 45 %; asked only for the rows in view.
+    pub fn dimmed(mut self, dimmed: impl Fn(usize) -> bool + 'a) -> Self {
+        self.dimmed = Box::new(dimmed);
+        self
+    }
+
+    /// A line under the header that says something about the list, e.g.
+    /// how many new rows wait, and the message pressing it sends.
+    pub fn notice(mut self, notice: Option<(String, M)>) -> Self {
+        self.notice = notice;
+        self
+    }
+
+    /// Called when the pointer comes over the table and when it leaves,
+    /// so the application can keep rows from moving under it.
+    pub fn on_hover(mut self, f: impl Fn(bool) -> M + 'a) -> Self {
+        self.on_hover = Some(Rc::new(f));
+        self
+    }
+
+    /// Make the columns resizable: the right edge of each header cell is
+    /// a handle that reports what happens to it. The application keeps
+    /// the widths and says with [`Table::resizing`] which column is being
+    /// dragged.
+    pub fn on_resize(mut self, f: impl Fn(usize, Resize) -> M + 'a) -> Self {
+        self.on_resize = Some(Rc::new(f));
+        self
+    }
+
+    /// The column whose edge is being dragged, if any.
+    pub fn resizing(mut self, column: Option<usize>) -> Self {
+        self.resizing = column;
+        self
+    }
+
     /// Show the table as loading for the first time: the header, and in
     /// place of rows as many skeleton rows as fit, with flat bars where
     /// the cells will be. Rows that are already shown are never replaced
@@ -309,6 +386,10 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             selected,
             focused,
             ring,
+            resizing,
+            dimmed,
+            notice,
+            on_hover,
             loading,
             refreshing,
             id,
@@ -317,6 +398,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             on_scroll,
             on_context,
             on_pointer,
+            on_resize,
         } = self;
         let padding = Padding::from([0.0, SPACE_3]);
 
@@ -363,7 +445,32 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 } else {
                     title
                 };
-                header = header.push(container(title).width(*width).clip(true));
+                // The right edge of the cell resizes the column.
+                let cell: Element<'a, M> = match &on_resize {
+                    Some(on_resize) => {
+                        let line = container(Space::new())
+                            .width(BORDER_WIDTH)
+                            .height(TABLE_HEADER_HEIGHT * 0.5)
+                            .style(style::resize_line(theme, true, resizing == Some(index)));
+                        let handle = mouse_area(
+                            container(line)
+                                .width(RESIZE_HANDLE_WIDTH)
+                                .height(Length::Fill)
+                                .align_right(RESIZE_HANDLE_WIDTH)
+                                .center_y(Length::Fill),
+                        )
+                        .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                        .on_press(on_resize(index, Resize::Grab(*width)))
+                        .on_double_click(on_resize(index, Resize::Fit));
+                        iced::widget::stack![
+                            container(title).width(*width).clip(true),
+                            container(handle).width(*width).align_right(*width)
+                        ]
+                        .into()
+                    }
+                    None => container(title).width(*width).clip(true).into(),
+                };
+                header = header.push(cell);
             }
             let header = container(header).width(Length::Fill).style(style::table_head(theme));
             // The edge under the header: a hairline, or the refresh line.
@@ -400,8 +507,9 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             for index in range {
                 let state = RowState { selected: selected(index), focused };
                 let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
+                let alpha = if dimmed(index) { DISABLED_ALPHA } else { 1.0 };
                 for ((column, width), cell) in columns.iter().zip(&widths).zip(cells(index)) {
-                    let cell = container(cell_view(theme, cell, *width)).width(*width).clip(true);
+                    let cell = container(cell_view(theme, cell, *width, alpha)).width(*width).clip(true);
                     line = line.push(match column.align {
                         Align::Left => cell,
                         Align::Right => cell.align_right(*width),
@@ -442,7 +550,35 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     .into(),
                 None => body.into(),
             };
-            column![header, edge, body].width(Length::Fill).height(Length::Fill).into()
+            // What the list has to say goes between the header and the rows.
+            let mut table = column![header, edge].width(Length::Fill).height(Length::Fill);
+            if let Some((label, on_press)) = notice.clone() {
+                let line = button(text(label).size(UI_SMALL).font(font::UI_MEDIUM).color(theme.color(T::AccentText)))
+                    .width(Length::Fill)
+                    .padding(Padding::from([SPACE_1, SPACE_3]))
+                    .style(style::table_header(theme, false))
+                    .on_press(on_press);
+                table = table.push(line).push(widget::divider_h(theme));
+            }
+            let table: Element<'a, M> = table.push(body).into();
+            let table: Element<'a, M> = match on_hover.clone() {
+                Some(on_hover) => mouse_area(table).on_enter(on_hover(true)).on_exit(on_hover(false)).into(),
+                None => table,
+            };
+            // While a column is dragged the whole table follows the
+            // pointer, so the drag goes on when it leaves the handle.
+            match on_resize.clone().filter(|_| resizing.is_some()) {
+                Some(on_resize) => {
+                    let column = resizing.unwrap_or_default();
+                    let release = on_resize(column, Resize::Drop);
+                    let tracker = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                        .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                        .on_release(release)
+                        .on_move(move |point| on_resize(column, Resize::Drag(point.x)));
+                    iced::widget::stack![table, tracker].into()
+                }
+                None => table,
+            }
         })
         .into()
     }
@@ -450,8 +586,11 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
 
 /// A cell `width` pixels wide. Text that does not fit is cut, and the
 /// whole of it shows in a tooltip.
-fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>, width: f32) -> Element<'a, M> {
-    let plain = |value: Cow<'a, str>, token: T| text(value).size(UI).color(theme.color(token)).wrapping(Wrapping::None);
+fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>, width: f32, alpha: f32) -> Element<'a, M> {
+    let plain = |value: Cow<'a, str>, token: T| {
+        let color = theme.color(token);
+        text(value).size(UI).color(iced::Color { a: color.a * alpha, ..color }).wrapping(Wrapping::None)
+    };
     let (shown, whole): (Element<'a, M>, Option<String>) = match cell {
         Cell::Empty => (Space::new().into(), None),
         Cell::Text(value) | Cell::Secondary(value) if value.is_empty() => {
@@ -525,6 +664,16 @@ mod tests {
         assert_eq!(shown.chars().count(), 10, "ten characters fit in 70 px at 7 px each");
         let (shown, cut) = fit(Cow::Borrowed("abc"), 1.0, 7.0);
         assert_eq!((shown.as_ref(), cut), ("\u{2026}", true));
+    }
+
+    #[test]
+    fn a_dragged_column_follows_the_pointer_within_limits() {
+        assert_eq!(dragged_width(120.0, 400.0, 460.0), 180.0);
+        assert_eq!(dragged_width(120.0, 400.0, 300.0), MIN_COLUMN);
+        assert_eq!(dragged_width(120.0, 400.0, 5000.0), MAX_COLUMN);
+        // Fitting: wide enough for the longest text, never below the minimum.
+        assert!(width_for(40) > 40.0 * UI * 0.5);
+        assert_eq!(width_for(1), MIN_COLUMN);
     }
 
     #[test]
