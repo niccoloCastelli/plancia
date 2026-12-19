@@ -51,7 +51,30 @@ pub fn heading<'a, M: 'a>(theme: &'a Theme, label: impl Into<String>) -> Element
     text(label.into()).size(HEADING).font(font::UI_SEMIBOLD).color(theme.color(T::Text)).into()
 }
 
-/// An uppercase group label.
+/// A caption or section title: 12 px semibold in `text-secondary`, written
+/// as given (sentence case).
+pub fn label<'a, M: 'a>(theme: &'a Theme, label: impl Into<String>) -> Element<'a, M> {
+    text(label.into())
+        .size(LABEL)
+        .font(font::UI_SEMIBOLD)
+        .color(theme.color(T::TextSecondary))
+        .wrapping(Wrapping::None)
+        .into()
+}
+
+/// The header of a table column: 11 px semibold uppercase in `text-muted`.
+/// For table columns only; captions use [`label`].
+pub fn table_header<'a, M: 'a>(theme: &'a Theme, label: &str) -> Element<'a, M> {
+    text(label.to_uppercase())
+        .size(TABLE_HEADER)
+        .font(font::UI_SEMIBOLD)
+        .color(theme.color(T::TextMuted))
+        .wrapping(Wrapping::None)
+        .into()
+}
+
+/// Deprecated: the eyebrow style is gone. Use [`label`] for captions and
+/// section titles, [`table_header`] for table column headers.
 pub fn eyebrow<'a, M: 'a>(theme: &'a Theme, label: &str) -> Element<'a, M> {
     text(label.to_uppercase()).size(EYEBROW).font(font::UI_SEMIBOLD).color(theme.color(T::TextMuted)).into()
 }

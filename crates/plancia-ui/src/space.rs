@@ -9,8 +9,10 @@ pub const SPACE_6: f32 = 32.0;
 pub const SPACE_7: f32 = 48.0;
 
 pub const RADIUS_SM: f32 = 4.0;
-pub const RADIUS_MD: f32 = 8.0;
-pub const RADIUS_LG: f32 = 12.0;
+/// Controls, cards, menus, tiles.
+pub const RADIUS_MD: f32 = 6.0;
+/// Deprecated: there is no large radius any more; cards use [`RADIUS_MD`].
+pub const RADIUS_LG: f32 = RADIUS_MD;
 pub const RADIUS_FULL: f32 = 9999.0;
 
 pub const BORDER_WIDTH: f32 = 1.0;
@@ -31,8 +33,33 @@ pub const TITLE_BAR_HEIGHT: f32 = 32.0;
 pub const WINDOW_BUTTON_WIDTH: f32 = 44.0;
 pub const MENU_ITEM_HEIGHT: f32 = 28.0;
 pub const MENU_WIDTH: f32 = 248.0;
-/// Width of the cluster rail at the far left.
-pub const RAIL_WIDTH: f32 = 56.0;
+/// Width of the cluster bar at the far left.
+pub const CLUSTER_BAR_WIDTH: f32 = 48.0;
+/// Deprecated: use [`CLUSTER_BAR_WIDTH`].
+pub const RAIL_WIDTH: f32 = CLUSTER_BAR_WIDTH;
+/// Side of a cluster tile in the cluster bar, and the gap between tiles.
+pub const CLUSTER_TILE: f32 = 32.0;
+pub const CLUSTER_TILE_GAP: f32 = 6.0;
+/// The sidebar can be dragged between these widths; below the minimum it
+/// collapses to icons.
+pub const SIDEBAR_MIN_WIDTH: f32 = 176.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 360.0;
+pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 44.0;
+/// Height of buttons, fields and drop-downs.
+pub const CONTROL_HEIGHT: f32 = 28.0;
+/// The keyboard focus outline: its width, and how far outside the control
+/// it sits.
+pub const FOCUS_RING_WIDTH: f32 = 2.0;
+pub const FOCUS_RING_OFFSET: f32 = 1.0;
+/// The shadow under floating things: how far down it falls and its blur.
+pub const SHADOW_OFFSET_Y: f32 = 6.0;
+pub const SHADOW_BLUR: f32 = 20.0;
+/// Opacity of a disabled control.
+pub const DISABLED_ALPHA: f32 = 0.45;
+/// Height of the title bar the app draws.
+pub const TITLE_BAR: f32 = 34.0;
+/// Width of a scrollbar.
+pub const SCROLLBAR_WIDTH: f32 = 8.0;
 /// Side of a cluster avatar in the rail.
 pub const AVATAR: f32 = 36.0;
 /// Small glyphs: window buttons, check marks, dialog close.
