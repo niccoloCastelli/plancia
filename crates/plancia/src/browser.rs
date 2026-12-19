@@ -1296,6 +1296,14 @@ impl Browser {
     fn key(&mut self, key: keyboard::Key, modifiers: keyboard::Modifiers, names: Vec<String>, now: i64) -> Effect {
         use keyboard::Key;
         use keyboard::key::Named;
+        // Ctrl+Shift+N opens the namespace checklist from anywhere, also
+        // over another pop-up of the view, which closes.
+        if modifiers.command() && modifiers.shift() && matches!(key.as_ref(), Key::Character("n" | "N")) {
+            self.close_popups();
+            self.namespace_names = names;
+            self.picker.update(picker::Event::Open, &self.namespace_names, &mut self.namespaces);
+            return Effect::FocusPicker;
+        }
         if self.picker.open {
             let event = match key.as_ref() {
                 Key::Named(Named::ArrowDown) => picker::Event::Move(1),
@@ -1338,7 +1346,9 @@ impl Browser {
                 Key::Named(Named::End) => MenuKey::End,
                 Key::Named(Named::Enter) => MenuKey::Enter,
                 Key::Named(Named::Escape) => MenuKey::Escape,
-                Key::Character(c) => match c.chars().next() {
+                // A letter alone jumps to a row; with Ctrl, Cmd or Alt it
+                // is a shortcut, not a letter.
+                Key::Character(c) if !modifiers.command() && !modifiers.alt() => match c.chars().next() {
                     Some(letter) => MenuKey::Char(letter),
                     None => return Effect::None,
                 },
@@ -1357,12 +1367,6 @@ impl Browser {
                     Effect::None
                 }
             };
-        }
-        // Ctrl+Shift+N opens the namespace checklist from anywhere.
-        if modifiers.command() && modifiers.shift() && matches!(key.as_ref(), Key::Character("n" | "N")) {
-            self.namespace_names = names;
-            self.picker.update(picker::Event::Open, &self.namespace_names, &mut self.namespaces);
-            return Effect::FocusPicker;
         }
         // Ctrl+Shift+[ folds and Ctrl+Shift+] unfolds the YAML block at the caret.
         if modifiers.command()
@@ -1392,6 +1396,16 @@ impl Browser {
     /// column chooser or the menu of a row. It has the keys while it is.
     pub fn popup_open(&self) -> bool {
         self.picker.open || self.chooser.is_some() || self.context.is_some()
+    }
+
+    /// Close every pop-up of the view, e.g. before a shortcut of the app
+    /// acts behind it.
+    pub fn close_popups(&mut self) {
+        if self.picker.open {
+            self.picker.update(picker::Event::Close, &self.namespace_names, &mut self.namespaces);
+        }
+        self.chooser = None;
+        self.context = None;
     }
 
     /// Whether [`Action::Key`] is for this key: a pop-up is open, or it is

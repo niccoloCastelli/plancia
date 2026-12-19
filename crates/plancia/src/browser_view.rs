@@ -642,6 +642,15 @@ impl App {
     ) -> Option<iced::Task<Message>> {
         let tab = self.active_tab().filter(|tab| tab.section.browses())?;
         if !tab.browser.takes_key(key, modifiers, captured) {
+            // A shortcut of the app closes a pop-up of the view and runs.
+            let shortcut = keys::command_of(key, modifiers).is_some_and(|command| !keys::is_reserved(command));
+            let id = tab.id;
+            if shortcut
+                && tab.browser.popup_open()
+                && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+            {
+                tab.browser.close_popups();
+            }
             return None;
         }
         Some(self.update(Message::Browse(tab.id, Action::Key(key.clone(), modifiers))))

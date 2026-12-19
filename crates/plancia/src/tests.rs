@@ -1842,6 +1842,29 @@ fn the_table_and_the_side_panel_share_the_shells_focus() {
     assert!(app.tab(id).unwrap().browser.detail.is_none(), "Enter went to the menu only");
     assert!(app.shell.focus.is_current(TABLE));
 
+    // With Ctrl held a letter is not a jump to a row of the menu:
+    // Ctrl+Shift+N opens the namespace checklist over it.
+    let chord = |app: &mut App, character: &str, modifiers| {
+        let key = Key::Character(character.into());
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(key, modifiers, false)));
+    };
+    let ctrl = iced::keyboard::Modifiers::CTRL;
+    let _ = app.update(Message::Browse(id, Action::Context(3)));
+    chord(&mut app, "N", ctrl | iced::keyboard::Modifiers::SHIFT);
+    let browser = &app.tab(id).unwrap().browser;
+    assert!(browser.picker.open && browser.context.is_none());
+    // A shortcut of the app closes the pop-up and runs.
+    let collapsed = app.settings.sidebar_collapsed;
+    chord(&mut app, "b", ctrl);
+    assert!(!app.tab(id).unwrap().browser.popup_open(), "Ctrl+B closed the namespace list");
+    assert_ne!(app.settings.sidebar_collapsed, collapsed);
+    chord(&mut app, "b", ctrl);
+    let _ = app.update(Message::Browse(id, Action::Chooser(true)));
+    chord(&mut app, "b", ctrl);
+    assert!(!app.tab(id).unwrap().browser.popup_open(), "and the column chooser");
+    chord(&mut app, "b", ctrl);
+    app.shell.focus.pointer(TABLE);
+
     // Enter opens the side panel and the keyboard goes with it: Left and
     // Right move its edge by a step.
     press(&mut app, Named::Enter);
@@ -1943,6 +1966,10 @@ fn the_resource_view_leaves_the_shells_shortcuts_alone() {
     assert!(app.tab(id).unwrap().browser.picker.open);
     free(&app, "namespace list", false);
     acts(&mut app, "namespace list");
+    // A shortcut that ran closed the pop-up; with it open again, Tab
+    // stays inside.
+    assert!(!app.tab(id).unwrap().browser.picker.open);
+    press(&mut app, character("N"), ctrl | Modifiers::SHIFT);
     let before = app.shell.focus.current();
     press(&mut app, Key::Named(Named::Tab), none);
     assert_eq!(app.shell.focus.current(), before, "Tab stays in the pop-up");
