@@ -44,6 +44,7 @@ pub mod style;
 pub mod table;
 pub mod theme;
 pub mod tip;
+pub mod toast;
 pub mod typography;
 pub mod widget;
 

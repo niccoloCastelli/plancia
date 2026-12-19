@@ -19,7 +19,7 @@ use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
-use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, drawer, font, input, picker};
+use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, drawer, font, input, picker, toast};
 
 pub const NAV: [&str; 10] = [
     "Badges",
@@ -49,6 +49,11 @@ pub const GROUPS: [(&str, Option<Icon>, GroupItems); 3] = [
 
 /// The width of the gallery's page, for the drawer's limits.
 const PAGE_WIDTH: f32 = 1000.0 - SIDEBAR_WIDTH;
+
+/// The time in Unix seconds, for the toasts.
+fn seconds() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
 
 /// The id of the YAML view's scrolling body.
 pub fn yaml_id() -> Id {
@@ -80,6 +85,10 @@ pub enum Message {
     /// The wheel turned by this many pixels over the YAML's gutter.
     YamlWheel(f32),
     Drawer(drawer::Event),
+    /// Show a toast of this kind.
+    Toast(toast::Kind),
+    DismissToast(u64),
+    HoverToast(u64, bool),
     /// Open the title-bar menu at this index, or close the open one.
     Menu(Option<usize>),
     MenuHover(usize),
@@ -111,6 +120,7 @@ pub struct Gallery {
     pub yaml: CodeDoc,
     pub yaml_offset: f32,
     pub drawer: drawer::State,
+    pub toasts: toast::Toasts,
     pub menu: Option<usize>,
     pub rail_menu: Option<usize>,
     pub dialog: bool,
@@ -145,6 +155,7 @@ impl Default for Gallery {
             yaml: CodeDoc::new(YAML),
             yaml_offset: 0.0,
             drawer: drawer::State::default(),
+            toasts: toast::Toasts::default(),
             menu: None,
             rail_menu: None,
             dialog: false,
@@ -167,6 +178,7 @@ impl Gallery {
     }
 
     pub fn update(&mut self, message: Message) {
+        self.toasts.tick(seconds());
         let message_kind = match &message {
             Message::Menu(_) | Message::MenuHover(_) => Kind::Menu,
             Message::RailMenu(_) => Kind::RailMenu,
@@ -201,6 +213,16 @@ impl Gallery {
             Message::YamlScrolled(offset) => self.yaml_offset = offset,
             Message::YamlWheel(_) => {}
             Message::Drawer(event) => self.drawer.update(event, PAGE_WIDTH),
+            Message::Toast(kind) => {
+                let text = match kind {
+                    toast::Kind::Running => "Copying 3 pods",
+                    toast::Kind::Success => "Copied web-7d4b9c-x2x9p",
+                    toast::Kind::Failure => "Could not reach the clipboard",
+                };
+                self.toasts.push(kind, text, seconds());
+            }
+            Message::DismissToast(id) => self.toasts.dismiss(id),
+            Message::HoverToast(id, hovered) => self.toasts.hover(id, hovered, seconds()),
             Message::Menu(open) => self.menu = if self.menu == open { None } else { open },
             Message::MenuHover(index) => {
                 if self.menu.is_some() {
@@ -632,7 +654,16 @@ impl Gallery {
             )
         };
         let head = container(tabs).padding(iced::Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });
-        let panel = detail::side_panel(t, "Pod", "web-7d4b9c-x2x9p", Message::Pressed("Close"), column![head, content]);
+        let meta = detail::meta_line(
+            t,
+            Some(Icon::Pod),
+            "Pod",
+            Some("shop".to_string()),
+            Some((Status::Ok, "Running".to_string())),
+        );
+        let width = self.drawer.width_in(PAGE_WIDTH);
+        let panel =
+            detail::side_panel(t, "web-7d4b9c-x2x9p", meta, width, Message::Pressed("Close"), column![head, content]);
         let page = container(widget::muted(t, "A side panel lies over the right of a page. Drag its edge."))
             .padding(SPACE_5)
             .width(Length::Fill)
@@ -684,7 +715,7 @@ impl Gallery {
     fn banners(&self) -> Element<'_, Message> {
         let t = self.theme();
         let retry = widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Pressed("Retry")));
-        column![
+        let banners = column![
             widget::banner(t, Banner::Info, "2 kubeconfig files loaded.", None),
             widget::banner(t, Banner::Warning, "~/.kube/broken.yaml was skipped: it is not valid YAML.", None),
             widget::banner(
@@ -694,8 +725,18 @@ impl Gallery {
                 Some(retry)
             ),
         ]
-        .spacing(SPACE_2)
-        .into()
+        .spacing(SPACE_2);
+        // Toasts stack in the corner of the view; a success goes away
+        // after five seconds (here: on the next press after that).
+        let show = row![
+            widget::text_button(t, "Toast: success", Btn::Secondary, Some(Message::Toast(toast::Kind::Success))),
+            widget::text_button(t, "Toast: running", Btn::Secondary, Some(Message::Toast(toast::Kind::Running))),
+            widget::text_button(t, "Toast: failure", Btn::Secondary, Some(Message::Toast(toast::Kind::Failure))),
+        ]
+        .spacing(SPACE_2);
+        let page = column![banners, widget::card(t, widget::heading(t, "Toasts"), show)].spacing(SPACE_4).height(420);
+        stack![page, toast::stack(t, &self.toasts, Message::DismissToast, Message::HoverToast, Message::DismissToast)]
+            .into()
     }
 
     fn details(&self) -> Element<'_, Message> {

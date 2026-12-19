@@ -759,3 +759,18 @@ pub fn count_badge(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style +
         ..Default::default()
     }
 }
+
+/// The small copy button beside a value in a panel: no fill until the
+/// pointer is on it.
+pub fn copy_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(theme.color(if hovered { T::SurfaceHover } else { T::Surface }).into()),
+            text_color: theme.color(T::TextSecondary),
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}

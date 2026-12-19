@@ -369,9 +369,10 @@ fn detail_widgets_show_their_data() -> Result<(), Error> {
             detail::section(theme, "Conditions", detail::conditions(theme, conditions)),
         ],
     );
-    let panel: Element<'_, &str> = detail::side_panel(theme, "Pod", "web-1", "close", body);
+    let meta = detail::meta_line(theme, None, "Pod", Some("shop".into()), Some((Status::Ok, "Running".into())));
+    let panel: Element<'_, &str> = detail::side_panel(theme, "web-1", meta, 460.0, "close", body);
     let mut ui = simulator(panel);
-    for text in ["Pod", "web-1", "Labels", "app=web", "flag", "None", "Ready", "True", "3d ago"] {
+    for text in ["Pod", "in shop", "Running", "web-1", "Labels", "app=web", "flag", "None", "Ready", "True", "3d ago"] {
         ui.find(text).unwrap_or_else(|_| panic!("the panel should show {text}"));
     }
     ui.find(format!("note={}...", "x".repeat(12)).as_str())?;
@@ -440,4 +441,21 @@ fn gallery_accordion_opens_groups_and_selects_items() {
     // Selecting an item of a closed group opens the group.
     gallery.update(Message::GroupItem("Widget"));
     assert_eq!(gallery.groups_open, ["Access Control", "Custom Resources"]);
+}
+
+#[test]
+fn toasts_stack_and_can_be_dismissed() {
+    let mut gallery = Gallery { nav: 2, ..Gallery::default() };
+    drive(&mut gallery, |ui| {
+        ui.click("Toast: success").expect("button");
+        ui.click("Toast: failure").expect("button");
+    });
+    assert_eq!(gallery.toasts.shown().len(), 2);
+    let failure = gallery.toasts.shown()[1].id;
+    drive(&mut gallery, |ui| {
+        ui.find("Copied web-7d4b9c-x2x9p").expect("the success");
+        ui.find("Could not reach the clipboard").expect("the failure");
+    });
+    gallery.update(Message::DismissToast(failure));
+    assert_eq!(gallery.toasts.shown().len(), 1);
 }

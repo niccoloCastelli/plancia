@@ -17,7 +17,7 @@ use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Table};
 use plancia_ui::typography::*;
 use plancia_ui::widget;
-use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, font, input, picker};
+use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, font, input, picker, toast};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id, yaml_id};
 use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, List};
@@ -97,24 +97,35 @@ impl App {
             .padding(Padding { top: SPACE_4, bottom: 0.0, left: SPACE_5, right: SPACE_5 })
             .width(Length::Fill)
             .height(Length::Fill);
-        match (&tab.browser.detail, &tab.browser.list) {
-            // The drawer lies over the right of the list, which stays
-            // usable beside it and is shielded from the pointer under it.
-            (Some(panel), Some(list)) => {
-                let id = tab.id;
-                let drawer = responsive(move |page| {
+        let mut layers = vec![Element::from(main)];
+        // The drawer lies over the right of the list, which stays usable
+        // beside it and is shielded from the pointer under it.
+        if let (Some(panel), Some(list)) = (&tab.browser.detail, &tab.browser.list) {
+            let id = tab.id;
+            layers.push(
+                responsive(move |page| {
                     drawer::layer(
                         t,
                         &self.drawer,
                         page.width,
                         move |event| Message::Browse(id, Action::Drawer(event)),
-                        self.detail_panel(tab, list, panel),
+                        self.detail_panel(tab, list, panel, self.drawer.width_in(page.width)),
                     )
-                });
-                stack![main, drawer].into()
-            }
-            _ => main.into(),
+                })
+                .into(),
+            );
         }
+        if !tab.browser.toasts.is_empty() {
+            let id = tab.id;
+            layers.push(toast::stack(
+                t,
+                &tab.browser.toasts,
+                move |toast| Message::Browse(id, Action::DismissToast(toast)),
+                move |toast, hovered| Message::Browse(id, Action::HoverToast(toast, hovered)),
+                move |toast| Message::Browse(id, Action::DismissToast(toast)),
+            ));
+        }
+        if layers.len() == 1 { layers.remove(0) } else { stack(layers).into() }
     }
 
     fn kinds_and_list<'a>(&'a self, tab: &'a ClusterTab, catalog: &'a ApiCatalog) -> Element<'a, Message> {
@@ -255,9 +266,6 @@ impl App {
         let search =
             input::search(t, "Filter this list", &tab.browser.filter, move |value| Message::SetFilter(id, value));
         let mut right = row![].spacing(SPACE_2).align_y(Alignment::Center);
-        if let Some(note) = tab.browser.copied_note(self.now) {
-            right = right.push(text(note).size(UI_SMALL).color(t.color(T::TextSecondary)));
-        }
         right = right.push(container(search).width(260)).push(widget::icon_button(
             t,
             Icon::Refresh,
@@ -344,7 +352,13 @@ impl App {
         area.push(body).into()
     }
 
-    fn detail_panel<'a>(&'a self, tab: &'a ClusterTab, list: &'a List, panel: &'a Detail) -> Element<'a, Message> {
+    fn detail_panel<'a>(
+        &'a self,
+        tab: &'a ClusterTab,
+        list: &'a List,
+        panel: &'a Detail,
+        width: f32,
+    ) -> Element<'a, Message> {
         let t = self.theme();
         let id = tab.id;
         let tabs = detail::segmented(
@@ -355,9 +369,6 @@ impl App {
             ],
         );
         let mut bar = row![tabs, Space::new().width(Length::Fill)].spacing(SPACE_2).align_y(Alignment::Center);
-        if let Some(note) = tab.browser.copied_note(self.now) {
-            bar = bar.push(text(note).size(UI_SMALL).color(t.color(T::TextSecondary)));
-        }
         if panel.tab == DetailTab::Yaml {
             let (label, fold) = if panel.yaml.has_folds() { ("Expand all", false) } else { ("Collapse all", true) };
             bar = bar
@@ -391,7 +402,14 @@ impl App {
             .height(Length::Fill)
             .into(),
         };
-        detail::side_panel(t, &list.kind.kind, panel.key.name.clone(), Message::CloseDetail(id), column![head, content])
+        let meta = detail::meta_line(
+            t,
+            crate::icons::kind_icon(&list.kind.kind),
+            list.kind.kind.clone(),
+            panel.key.namespace.clone(),
+            panel.status.clone().map(|(level, word)| (status_of(level), word)),
+        );
+        detail::side_panel(t, panel.key.name.clone(), meta, width, Message::CloseDetail(id), column![head, content])
     }
 
     fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail) -> Element<'a, Message> {
@@ -407,7 +425,7 @@ impl App {
             let value = detail::selectable(t, &property.value, property.mono, move |action| {
                 Message::Browse(id, Action::Property(index, action))
             });
-            (label, value)
+            (label, value, Some(Message::Browse(id, Action::CopyProperty(index))))
         });
 
         let conditions = summary.conditions.iter().map(|condition| {

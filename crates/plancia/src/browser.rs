@@ -12,11 +12,12 @@ use iced::keyboard;
 use iced::widget::text_editor;
 use plancia_core::object::{self, Summary, age};
 use plancia_core::{
-    ApiCatalog, CellValue, DynamicObject, ListView, ObjKey, PrinterColumn, ResourceKind, ResourceStore, Scope, Size,
-    Update, WatchHandle, WatchStatus, yaml,
+    ApiCatalog, CellValue, DynamicObject, Level, ListView, ObjKey, PrinterColumn, ResourceKind, ResourceStore, Scope,
+    Size, Update, WatchHandle, WatchStatus, yaml,
 };
 use plancia_ui::code::CodeDoc;
 use plancia_ui::table::{Column, ColumnWidth, Sort};
+use plancia_ui::toast::{self, Toasts};
 use plancia_ui::{drawer, picker};
 
 use crate::section::Section;
@@ -64,6 +65,9 @@ pub struct Detail {
     pub tab: DetailTab,
     pub state: DetailState,
     pub summary: Summary,
+    /// How the object stands, in the words of its list: the first status
+    /// cell of its row.
+    pub status: Option<(Level, String)>,
     /// The properties of `summary`, as selectable text.
     pub properties: Vec<Property>,
     pub yaml: CodeDoc,
@@ -82,6 +86,7 @@ impl Detail {
             tab,
             state: DetailState::Loading,
             summary: Summary::default(),
+            status: None,
             properties: Vec::new(),
             yaml: CodeDoc::default(),
             yaml_offset: 0.0,
@@ -147,6 +152,16 @@ pub struct Row {
     pub cells: Vec<CellValue>,
     /// The row's text in lower case, for the filter.
     haystack: String,
+}
+
+impl Row {
+    /// How the object stands: its first status cell.
+    pub fn status(&self) -> Option<(Level, String)> {
+        self.cells.iter().find_map(|cell| match cell {
+            CellValue::Status { label, level } => Some((*level, label.clone())),
+            _ => None,
+        })
+    }
 }
 
 /// The list on screen: one kind, live, in the chosen namespaces.
@@ -383,6 +398,12 @@ pub enum Action {
     ClearFilter,
     /// Copy the whole YAML.
     CopyYaml,
+    /// Copy the value of a property of the selected object.
+    CopyProperty(usize),
+    /// A toast was dismissed.
+    DismissToast(u64),
+    /// The pointer came onto a toast or left it.
+    HoverToast(u64, bool),
     /// Copy this text (a label, an annotation).
     Copy(String),
     /// Copy the text of a cell: the row's display position and the column.
@@ -404,8 +425,8 @@ pub struct Browser {
     /// The table has the keyboard: the last thing used was a row, not the
     /// filter field, the drawer or the picker.
     pub table_focused: bool,
-    /// What was copied last and when (Unix seconds), to say so for a moment.
-    pub copied: Option<(String, i64)>,
+    /// Notes about what just happened, e.g. "Copied".
+    pub toasts: Toasts,
     /// The text filter, as typed.
     pub filter: String,
     pub list: Option<List>,
@@ -427,7 +448,7 @@ impl Default for Browser {
             picker: picker::State::default(),
             namespace_names: Vec::new(),
             table_focused: true,
-            copied: None,
+            toasts: Toasts::default(),
             filter: String::new(),
             list: None,
             detail: None,
@@ -543,7 +564,16 @@ impl Browser {
     pub fn act(&mut self, section: Section, action: Action, names: Vec<String>, now: i64) -> Effect {
         // Copying a cell is done from the table; everything else here is
         // the picker or the drawer taking the keyboard.
-        if !matches!(action, Action::CopyCell(..) | Action::Key(_) | Action::YamlScrolled(_)) {
+        let keeps_focus = matches!(
+            action,
+            Action::CopyCell(..)
+                | Action::Key(_)
+                | Action::YamlScrolled(_)
+                | Action::Refresh
+                | Action::DismissToast(_)
+                | Action::HoverToast(..)
+        );
+        if !keeps_focus {
             self.table_focused = false;
         }
         match action {
@@ -569,6 +599,9 @@ impl Browser {
                 };
                 if self.picker.open {
                     self.picker.update(event, &self.namespace_names, &mut self.namespaces);
+                } else if event == picker::Event::Close && self.detail.is_some() {
+                    // Escape closes the drawer and the row has the keyboard again.
+                    self.close_detail();
                 }
                 Effect::None
             }
@@ -621,10 +654,25 @@ impl Browser {
                 self.set_filter(String::new());
                 Effect::None
             }
-            Action::CopyYaml => match &self.detail {
-                Some(detail) => self.copy("YAML", detail.yaml.source(), now),
+            Action::CopyYaml => match self.detail.as_ref().map(|d| d.yaml.source()) {
+                Some(yaml) => self.copy("the YAML", yaml, now),
                 None => Effect::None,
             },
+            Action::CopyProperty(index) => match self.detail.as_ref().and_then(|d| d.properties.get(index)) {
+                Some(property) => {
+                    let value = property.value.text().trim_end().to_string();
+                    self.copy(&property.label.to_lowercase(), value, now)
+                }
+                None => Effect::None,
+            },
+            Action::DismissToast(id) => {
+                self.toasts.dismiss(id);
+                Effect::None
+            }
+            Action::HoverToast(id, hovered) => {
+                self.toasts.hover(id, hovered, now);
+                Effect::None
+            }
             Action::Copy(text) => self.copy(&text.clone(), text, now),
             Action::CopyCell(position, column) => {
                 let cell = self.list.as_ref().and_then(|l| l.row(position)).and_then(|row| row.cells.get(column));
@@ -639,19 +687,18 @@ impl Browser {
     }
 
     fn copy(&mut self, what: &str, text: String, now: i64) -> Effect {
-        self.copied = Some((what.to_string(), now));
+        let what = if what.chars().count() > 32 {
+            format!("{}\u{2026}", what.chars().take(31).collect::<String>())
+        } else {
+            what.to_string()
+        };
+        self.toasts.push(toast::Kind::Success, format!("Copied {what}"), now);
         Effect::Copy(text)
     }
 
-    /// What to say was copied, for a few seconds after copying.
-    pub fn copied_note(&self, now: i64) -> Option<String> {
-        let (what, at) = self.copied.as_ref()?;
-        let what = if what.chars().count() > 40 {
-            format!("{}...", what.chars().take(37).collect::<String>())
-        } else {
-            what.clone()
-        };
-        (now - at < 3).then(|| format!("Copied {what}"))
+    /// Time passed: toasts whose time is up go away.
+    pub fn tick(&mut self, now: i64) {
+        self.toasts.tick(now);
     }
 
     pub fn set_filter(&mut self, filter: String) {
@@ -677,11 +724,12 @@ impl Browser {
     pub fn select(&mut self, position: usize, now: i64) -> Effect {
         let Some(list) = &mut self.list else { return Effect::None };
         let Some(row) = list.row(position) else { return Effect::None };
-        let (key, object) = (row.key.clone(), row.object.clone());
+        let (key, object, status) = (row.key.clone(), row.object.clone(), row.status());
         list.selected = Some(key.clone());
         self.table_focused = true;
         let tab = self.detail.as_ref().map_or(DetailTab::Summary, |d| d.tab);
         let mut detail = Detail::new(key.clone(), tab);
+        detail.status = status;
         let effect = if list.view.metadata_only {
             // Show what the list knows while the whole object is read.
             detail.summarise(&list.kind, &object, now);
@@ -728,6 +776,7 @@ impl Browser {
                 detail.deleted = true;
             }
             if let Some(object) = update.applied.iter().find(|o| ObjKey::of(o) == detail.key) {
+                detail.status = list.index.get(&detail.key).and_then(|&at| list.rows[at].status());
                 if list.view.metadata_only {
                     if detail.version != object.metadata.resource_version {
                         effect = Effect::Fetch(list.kind.clone(), detail.key.clone());

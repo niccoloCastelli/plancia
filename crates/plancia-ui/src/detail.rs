@@ -3,7 +3,7 @@
 //! be selected. Like every widget here they take plain data.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, row, scrollable, text, text_editor};
+use iced::widget::{Space, button, column, container, hover, row, scrollable, text, text_editor};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::icon::Icon;
@@ -11,32 +11,66 @@ use crate::space::*;
 use crate::status::Status;
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
-use crate::{font, style, widget};
+use crate::{font, style, tip, widget};
 
-/// A panel beside the page: a title row with a close button, then `body`.
-/// It fills the width it is given; a [`crate::drawer`] decides that width.
+/// A panel beside the page: a header with a close button, then `body`.
+/// The header is the `title` in the heading style, cut with an ellipsis
+/// when it does not fit, and under it `meta`, one line about the thing
+/// (see [`meta_line`]). The panel fills the width it is given, which the
+/// caller states as `width` so the title can be cut to it; a
+/// [`crate::drawer`] decides that width.
 pub fn side_panel<'a, M: Clone + 'a>(
     theme: &'a Theme,
-    eyebrow: &str,
     title: impl Into<String>,
+    meta: impl Into<Element<'a, M>>,
+    width: f32,
     on_close: M,
     body: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    let heading = column![
-        widget::label(theme, eyebrow),
-        text(title.into()).size(HEADING).font(font::UI_SEMIBOLD).color(theme.color(T::Text)),
-    ]
-    .spacing(2)
-    .width(Length::Fill);
+    let title = title.into();
+    let room = width - SPACE_4 - SPACE_3 - ICON_BUTTON - SPACE_2;
+    let (shown, cut) = crate::table::fit(title.clone().into(), room, HEADING * 0.56);
+    let name: Element<'a, M> = text(shown.into_owned())
+        .size(HEADING)
+        .font(font::UI_SEMIBOLD)
+        .color(theme.color(T::Text))
+        .wrapping(Wrapping::None)
+        .into();
+    let name = if cut { tip::tip(theme, name, title) } else { name };
+    let heading = column![name, meta.into()].spacing(SPACE_1).width(Length::Fill);
     let header = row![heading, widget::icon_button(theme, Icon::Close, "Close", Some(on_close))]
         .spacing(SPACE_3)
-        .align_y(Alignment::Center)
+        .align_y(Alignment::Start)
         .padding(Padding { top: SPACE_3, bottom: SPACE_3, left: SPACE_4, right: SPACE_2 });
     container(column![header, widget::divider_h(theme), body.into()])
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::side_panel(theme))
         .into()
+}
+
+/// The line under a panel's title: an icon and what kind of thing it is,
+/// where it lives, and how it stands as a status mark and word.
+pub fn meta_line<'a, M: 'a>(
+    theme: &'a Theme,
+    icon: Option<Icon>,
+    kind: impl Into<String>,
+    place: Option<String>,
+    state: Option<(Status, String)>,
+) -> Element<'a, M> {
+    let secondary = |value: String| text(value).size(UI).color(theme.color(T::TextSecondary)).wrapping(Wrapping::None);
+    let mut line = row![].spacing(6).align_y(Alignment::Center);
+    if let Some(icon) = icon {
+        line = line.push(widget::icon(theme, icon, ICON_SM, T::TextSecondary));
+    }
+    line = line.push(secondary(kind.into()));
+    if let Some(place) = place {
+        line = line.push(secondary(format!("in {place}")));
+    }
+    if let Some((status, word)) = state {
+        line = line.push(Space::new().width(SPACE_1)).push(crate::status::status(theme, status, word));
+    }
+    line.into()
 }
 
 /// A titled block of a detail panel.
@@ -71,7 +105,7 @@ pub fn pairs<'a, M: Clone + 'a>(
             } else {
                 whole.clone()
             };
-            let label = text(label).size(UI_SMALL).font(font::MONO).wrapping(Wrapping::None);
+            let label = text(label).size(TABLE_HEADER).font(font::MONO).wrapping(Wrapping::None);
             match on_copy {
                 Some(on_copy) => button(label)
                     .padding(Padding::from([2.0, 6.0]))
@@ -108,11 +142,12 @@ pub fn conditions<'a, M: 'a>(theme: &'a Theme, rows: impl IntoIterator<Item = Co
         .into_iter()
         .map(|condition| {
             let head = row![
-                widget::status_dot(theme, condition.status),
+                crate::status::mark(theme, condition.status),
                 text(condition.name).size(UI).font(font::UI_MEDIUM).color(theme.color(T::Text)),
                 text(condition.state).size(UI).color(theme.color(T::TextSecondary)),
                 Space::new().width(Length::Fill),
-                text(condition.since).size(UI_SMALL).color(theme.color(T::TextMuted)),
+                // Figures of one width, so ages line up down the list.
+                text(condition.since).size(MONO).font(font::MONO).color(theme.color(T::TextSecondary)),
             ]
             .spacing(SPACE_2)
             .align_y(Alignment::Center);
@@ -172,18 +207,36 @@ pub fn selectable<'a, M: Clone + 'a>(
         .into()
 }
 
-/// A two-column grid of labels and values, where a value is any element,
-/// e.g. a [`selectable`] one.
-pub fn fields<'a, M: 'a>(
+/// A two-column grid of keys and values, where a value is any element,
+/// e.g. a [`selectable`] one. With a message in `on_copy`, a copy button
+/// shows at the right of the row while the pointer is on it.
+pub fn fields<'a, M: Clone + 'a>(
     theme: &'a Theme,
-    fields: impl IntoIterator<Item = (String, Element<'a, M>)>,
+    fields: impl IntoIterator<Item = (String, Element<'a, M>, Option<M>)>,
 ) -> Element<'a, M> {
-    let rows = fields.into_iter().map(|(label, value)| {
-        row![text(label).size(UI).color(theme.color(T::TextSecondary)).width(160), container(value).width(Length::Fill)]
-            .spacing(SPACE_3)
-            .into()
+    let rows = fields.into_iter().map(|(label, value, on_copy)| {
+        let line: Element<'a, M> = row![
+            text(label).size(UI).color(theme.color(T::TextSecondary)).width(FIELD_KEY_WIDTH),
+            // Room on the right for the copy button.
+            container(value).width(Length::Fill).padding(Padding { right: COPY_BUTTON + SPACE_1, ..Padding::ZERO })
+        ]
+        .spacing(SPACE_3)
+        .into();
+        match on_copy {
+            Some(on_copy) => {
+                let copy =
+                    button(container(widget::icon(theme, Icon::Copy, ICON_XS, T::TextSecondary)).center(Length::Fill))
+                        .width(COPY_BUTTON)
+                        .height(COPY_BUTTON)
+                        .padding(0)
+                        .style(style::copy_button(theme))
+                        .on_press(on_copy);
+                hover(line, container(copy).align_right(Length::Fill))
+            }
+            None => line,
+        }
     });
-    column(rows).spacing(SPACE_2).width(Length::Fill).into()
+    column(rows).spacing(6).width(Length::Fill).into()
 }
 
 /// Apply an action of a [`selectable`] value to its content, unless it

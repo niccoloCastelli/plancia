@@ -362,8 +362,10 @@ impl App {
         if self.active_tab().is_some_and(|tab| tab.browser.list.is_some()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
-        // The keys of the namespace picker, while it is open.
-        if let Some(tab) = self.active_tab().filter(|tab| tab.browser.picker.open) {
+        // The keys of the resource browser: the namespace picker while it
+        // is open, the list and its drawer otherwise.
+        let listens = |tab: &&ClusterTab| tab.browser.picker.open || tab.browser.list.is_some();
+        if let Some(tab) = self.active_tab().filter(listens) {
             subs.push(iced::keyboard::listen().with(tab.id).filter_map(|(id, event)| match event {
                 iced::keyboard::Event::KeyPressed { key, .. } => Some(Message::Browse(id, Action::Key(key))),
                 _ => None,
@@ -499,6 +501,11 @@ impl App {
                     self.drawer.update(event, f32::INFINITY);
                     return Task::none();
                 }
+                // Keys belong to a menu or a dialog while one is open.
+                let floating = self.menu.is_some() || self.rail_menu.is_some() || self.dialog.is_some();
+                if floating && matches!(action, Action::Key(_)) {
+                    return Task::none();
+                }
                 let now = self.now;
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 let names = match &tab.namespaces {
@@ -552,6 +559,9 @@ impl App {
             }
             Message::Tick => {
                 self.now = object::now();
+                for tab in &mut self.tabs {
+                    tab.browser.tick(self.now);
+                }
                 Task::none()
             }
             Message::Reconnect(id) => self.connect(id),

@@ -113,3 +113,7 @@ pub const FOLD_MARKER: f32 = 16.0;
 pub const ICON_XS: f32 = 12.0;
 /// Side of the picker's compact button.
 pub const COMPACT_PICKER: f32 = 32.0;
+/// Width of the key column of a key-value grid in a panel.
+pub const FIELD_KEY_WIDTH: f32 = 120.0;
+/// Side of the copy button beside a value.
+pub const COPY_BUTTON: f32 = 20.0;

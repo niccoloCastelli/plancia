@@ -1383,9 +1383,27 @@ fn text_can_be_selected_or_copied_and_yaml_folds() {
     assert_eq!(act(&mut app, Action::CopyCell(0, 0)), Effect::Copy(name.clone()));
     assert_eq!(act(&mut app, Action::CopyCell(0, 1)), Effect::Copy("batch".into()));
     assert_eq!(act(&mut app, Action::CopyCell(999, 0)), Effect::None);
-    assert_eq!(app.tab(id).unwrap().browser.copied_note(now).as_deref(), Some("Copied batch"));
-    assert_eq!(app.tab(id).unwrap().browser.copied_note(now + 5), None);
-    shows(&app, &["Copied batch"]);
+    // Each copy says so in a toast; the newest three show, and they go
+    // away after five seconds.
+    shows(&app, &["Copied app=web", "Copied batch"]);
+    assert_eq!(app.tab(id).unwrap().browser.toasts.shown().len(), 3);
+    assert_eq!(act(&mut app, Action::CopyProperty(0)), Effect::Copy(name.clone()));
+    shows(&app, &["Copied name"]);
+    app.tabs[0].browser.tick(now + 5);
+    assert!(app.tab(id).unwrap().browser.toasts.is_empty());
+    hides(&app, &["Copied batch"]);
+
+    // The header says what the object is and how it stands.
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!(detail.status.as_ref().map(|(_, word)| word.as_str()), Some("Running"));
+    shows(&app, &["Pod", "in batch", &name]);
+
+    // Escape closes the drawer; the row keeps the selection and the keyboard.
+    let escape = Action::Key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape));
+    let _ = app.update(Message::Browse(id, escape));
+    assert!(app.tab(id).unwrap().browser.detail.is_none());
+    assert!(app.tab(id).unwrap().browser.table_focused);
+    let _ = app.update(Message::SelectRow(id, 0));
 
     // The YAML: selectable, read-only, copied whole, and its blocks fold.
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
