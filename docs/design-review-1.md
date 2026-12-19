@@ -317,9 +317,82 @@ the Linux app icon SVG. PNG and ICO exports do not exist yet.
 
 ## Where the code differs
 
-This section is filled in as the work lands.
+What the code does differently from the text above, and why. Most of it is
+what iced 0.14 cannot do.
+
+**Theme**
 
 - Contrast: with the corrected values all 63 pairs of the crate test pass in
   both themes.
 - Tabular figures: iced 0.14 has no way to set a font feature, so `tnum`
   cannot be switched on. Number columns can use the mono face instead.
+
+**Focus and keyboard**
+
+- iced has no focus for buttons, rows or tiles, only for text fields. So
+  keyboard focus is application state (`plancia_ui::focus::Focus`): regions
+  in reading order, a current one, and whether focus came by keyboard. The
+  ring is drawn by `focus::ring` around the current item of the current
+  region.
+- A text field's ring is its own outline (2 px in focus-ring), not a ring
+  1 px outside it: a text field cannot report its focus to a wrapper, and
+  iced draws nothing outside a field.
+- Tab moves between regions, including out of a text field: iced's text
+  field does not use Tab.
+- When a menu or dialog closes, focus returns to the region it was in. The
+  rows inside a dialog (buttons, fields) are not walked with Tab.
+- Single letters are never taken by the shell. The shortcuts with Ctrl are;
+  Ctrl+Shift+N, Ctrl+K and Ctrl+F are reserved: listed, kept free, and left
+  to their owners.
+
+**Shell**
+
+- Cluster bar: the tiles are the favourites, then the other open clusters,
+  both in kubeconfig order. Contexts that are neither a favourite nor open
+  have no tile; they are opened from the Clusters page.
+- Cluster bar menu: Connect or Disconnect and the favourite toggle are
+  built. Rename, per-cluster Settings and Remove are not. Drag to reorder is
+  not built.
+- Tooltips: iced's tooltip follows the pointer only. It cannot appear when
+  its target gets keyboard focus, Escape does not dismiss it, and it is kept
+  inside the window but does not flip above its target when there is no
+  room below.
+- Menus: there are no submenus yet, so Right does not open one; in the menu
+  bar Left and Right move between the menus.
+- Title bar: 34 px with the mark, the menus, the title, the sidebar toggle
+  and the theme button, then the window buttons.
+- Scrollbars: the thumb is border-strong, text-muted under the pointer, with
+  no track. The 8 px width is not a style in iced: each scrollable sets its
+  own, and they still use iced's default of 10 px.
+- Pointer shapes: iced shows the text cursor over fields and the resize
+  cursors over the handles; other text is not selectable, so it has no text
+  cursor.
+- Theme: the system's light or dark setting is read through the XDG desktop
+  portal (iced uses the `mundy` crate) and followed live. When the desktop
+  reports no preference, or there is no portal, Plancia uses the dark theme.
+
+**Left menu**
+
+- Chevron: one chevron-right icon, turned a quarter when the group is open,
+  rather than two icons.
+- Collapsed: the namespace footer is left out while collapsed, until the
+  picker has a compact form. The slot is ready: `App::sidebar_footer` gets
+  `collapsed: bool` and returns what to mount.
+- Counts: the numbers come from the app per kind; a group shows them only
+  while it is open, because its items are only shown then.
+
+**Buttons and inputs**
+
+- An icon keeps its resting colour when its button or row is hovered,
+  except on the quiet Delete, whose icon turns with its label.
+- Disabled buttons cannot be pressed; they cannot take focus because
+  buttons have no focus at all.
+- Checkbox, drop-down, segmented control and filter field are widgets of
+  the resource UI. The foundation provides their styles (`style::field`,
+  `style::segment`, `style::segment_track`, `style::select`) and the key
+  cap (`tip::key_cap`).
+
+**Logo**
+
+- The window icon is the Linux app icon rasterised at start with resvg, at
+  128 px. PNG and ICO exports and the macOS app icon are pending.
