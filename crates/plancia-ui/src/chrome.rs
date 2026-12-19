@@ -247,7 +247,9 @@ pub fn dialog<'a, M: Clone + 'a>(
         column![
             container(header).padding(Padding { top: SPACE_3, right: SPACE_3, bottom: SPACE_3, left: SPACE_4 }),
             widget::divider_h(theme),
-            scrollable(container(body.into()).padding(SPACE_4)).style(style::scroll(theme)),
+            scrollable(container(body.into()).padding(SPACE_4))
+                .direction(crate::scroll::vertical())
+                .style(style::scroll(theme)),
         ]
         .width(Length::Fill),
     )
@@ -569,6 +571,7 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
     let mut bar = column![
         scrollable(list.padding(Padding::from([SPACE_2, 0.0])).width(CLUSTER_BAR_WIDTH))
             .height(Length::Fill)
+            .direction(crate::scroll::vertical())
             .style(style::scroll(theme))
     ];
     if actions.on_settings.is_some() {

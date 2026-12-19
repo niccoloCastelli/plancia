@@ -240,20 +240,10 @@ pub fn icon(theme: &Theme, token: T) -> impl Fn(&iced::Theme, svg::Status) -> sv
     move |_, _| svg::Style { color: Some(theme.color(token)) }
 }
 
-/// Thin scrollbars in theme colours.
+/// The style of a scrollable: [`crate::scroll::style`]. A scrollable also
+/// takes its direction from [`crate::scroll`], which sets the 8 px width.
 pub fn scroll(theme: &Theme) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style + '_ {
-    move |base, status| {
-        let mut style = scrollable::default(base, status);
-        let active = matches!(status, scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. });
-        let scroller = theme.color(if active { T::TextMuted } else { T::BorderStrong });
-        for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
-            rail.background = None;
-            rail.border = border::rounded(RADIUS_FULL);
-            rail.scroller.background = scroller.into();
-            rail.scroller.border = border::rounded(RADIUS_FULL);
-        }
-        style
-    }
+    crate::scroll::style(theme)
 }
 
 /// The background of a whole tab (label and close button).

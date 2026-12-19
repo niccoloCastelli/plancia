@@ -40,6 +40,7 @@ pub mod input;
 pub mod menu;
 pub mod nav;
 pub mod picker;
+pub mod scroll;
 pub mod space;
 pub mod status;
 pub mod style;

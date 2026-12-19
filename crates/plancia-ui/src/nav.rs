@@ -488,7 +488,7 @@ fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cu
     }
     // Room under the last row, so it can scroll clear of the window edge.
     list = list.push(Space::new().height(SPACE_2));
-    scrollable(list).height(Length::Fill).style(style::scroll(theme)).into()
+    scrollable(list).height(Length::Fill).direction(crate::scroll::vertical()).style(style::scroll(theme)).into()
 }
 
 /// The vertical position, from the top of a collapsed sidebar, of the icon
@@ -538,7 +538,7 @@ fn collapsed_list<'a, M: Clone + 'a>(
             tip::DELAY,
         ));
     }
-    scrollable(list).height(Length::Fill).style(style::scroll(theme)).into()
+    scrollable(list).height(Length::Fill).direction(crate::scroll::vertical()).style(style::scroll(theme)).into()
 }
 
 /// The accordion alone: `nodes` from top to bottom, scrolling when it is

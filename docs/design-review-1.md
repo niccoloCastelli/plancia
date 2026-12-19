@@ -188,7 +188,9 @@ live when it changes; Settings can pin Dark or Light (three options: System,
 Dark, Light).
 
 **Scrollbars.** 8px, no track, a fully rounded border-strong thumb that
-becomes text-muted on hover. Pointer: text cursor over selectable text,
+becomes text-muted under the pointer. The thumb shows only while the pointer
+is over the scrolling area or while it is dragged, never when the content
+fits, and is at least 24px long. Pointer: text cursor over selectable text,
 resize cursor over resize handles, normal arrow over buttons and rows. Menus
 and tooltips appear without animation.
 
@@ -367,9 +369,16 @@ what iced 0.14 cannot do.
   bar Left and Right move between the menus.
 - Title bar: 34 px with the mark, the menus, the title, the sidebar toggle
   and the theme button, then the window buttons.
-- Scrollbars: the thumb is border-strong, text-muted under the pointer, with
-  no track. The 8 px width is not a style in iced: each scrollable sets its
-  own, and they still use iced's default of 10 px.
+- Scrollbars: `plancia_ui::scroll` holds the rules. A scrollable takes its
+  direction (`scroll::vertical()`, `horizontal()`, `both()`: 8 px) and its
+  style (`scroll::style`) from there; in iced the width belongs to the
+  direction, not to the style. The thumb shows while the pointer is over
+  the scrolling area, which covers scrolling with the wheel; iced does not
+  tell a style that a scrollable is being scrolled, so a list scrolled from
+  the keyboard with the pointer elsewhere shows no thumb. iced's scrollable
+  has no minimum thumb length (its own floor is 2 px); `scroll::MIN_THUMB`
+  and `scroll::thumb` give the 24 px minimum to widgets that draw their own
+  scrollbar.
 - Pointer shapes: iced shows the text cursor over fields and the resize
   cursors over the handles; other text is not selectable, so it has no text
   cursor.
