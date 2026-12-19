@@ -27,10 +27,14 @@ Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
   the sidebar sections (Nodes, Workloads, Config, Network, Storage,
   Namespaces, Access Control, Custom Resources) list their kinds, and the
   chosen one shows as a table that follows the cluster through a watch.
-- Lists have a namespace filter, a text filter and sortable columns. Custom
-  resources show the printer columns their definition declares.
-- Selecting a row opens a read-only detail panel: properties, labels,
-  annotations, conditions and the YAML. Secret values are not shown.
+- One namespace choice per cluster, at the foot of the sidebar, limits every
+  namespaced list to any number of namespaces; its menu can be searched.
+  Lists also have a text filter and sortable columns. Custom resources show
+  the printer columns their definition declares.
+- Selecting a row opens a read-only detail drawer that can be dragged wider:
+  properties, labels, annotations, conditions and the YAML, which scrolls
+  sideways and folds by block. Values and YAML can be selected and copied;
+  the right mouse button copies a table cell. Secret values are not shown.
 - Only what is on screen is watched. A watch stops 30 seconds after its
   list was left, and changes reach the window in batches, at most one
   every 100 ms.
