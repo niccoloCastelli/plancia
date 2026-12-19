@@ -196,7 +196,7 @@ impl Field {
 /// A two-column grid of labels and values.
 pub fn key_value<'a, M: 'a>(theme: &'a Theme, fields: impl IntoIterator<Item = Field>) -> Element<'a, M> {
     let rows = fields.into_iter().map(|field| {
-        let value = text(field.value).color(theme.color(T::Text)).width(Length::Fill);
+        let value = text(field.value).color(theme.color(T::Text)).width(Length::Fill).wrapping(Wrapping::WordOrGlyph);
         let value = if field.mono { value.size(MONO).font(font::MONO) } else { value.size(UI) };
         row![text(field.label).size(UI).color(theme.color(T::TextSecondary)).width(160), value]
             .spacing(SPACE_3)

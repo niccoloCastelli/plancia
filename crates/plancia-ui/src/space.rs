@@ -20,3 +20,7 @@ pub const TAB_HEIGHT: f32 = 36.0;
 pub const NAV_ITEM_HEIGHT: f32 = 30.0;
 pub const ROW_HEIGHT: f32 = 32.0;
 pub const STATUS_DOT: f32 = 8.0;
+/// Height of a table's header row.
+pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
+/// Width of a side panel, e.g. the detail of a selected row.
+pub const SIDE_PANEL_WIDTH: f32 = 460.0;

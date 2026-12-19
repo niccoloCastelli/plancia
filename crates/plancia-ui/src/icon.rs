@@ -41,6 +41,8 @@ icons! {
     Info => "info",
     ChevronRight => "chevron-right",
     Search => "search",
+    ArrowUp => "arrow-up",
+    ArrowDown => "arrow-down",
 }
 
 impl Icon {

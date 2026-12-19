@@ -1,7 +1,8 @@
 //! iced styles built from theme tokens. Widgets and screens never use a
 //! literal colour; they go through these helpers.
 
-use iced::widget::{button, container, scrollable, svg};
+use iced::overlay::menu;
+use iced::widget::{button, container, pick_list, scrollable, svg, text_editor, text_input};
 use iced::{Background, Border, Color, Shadow, Vector, border};
 
 use crate::space::{RADIUS_FULL, RADIUS_LG, RADIUS_MD, RADIUS_SM};
@@ -247,5 +248,147 @@ pub fn tab_surface(theme: &Theme, active: bool) -> impl Fn(&iced::Theme) -> cont
     move |_| container::Style {
         background: Some(theme.color(if active { T::Bg } else { T::BgSubtle }).into()),
         ..Default::default()
+    }
+}
+
+/// A row of a table: the selected row is tinted, others only when hovered.
+pub fn table_row(theme: &Theme, selected: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if selected {
+            Some(theme.color(T::AccentSoft))
+        } else if hovered {
+            Some(theme.color(T::SurfaceRaised))
+        } else {
+            None
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: theme.color(T::Text),
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A column header: muted text that brightens when hovered.
+pub fn table_header(theme: &Theme, sorted: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: theme.color(if hovered || sorted { T::Text } else { T::TextMuted }),
+            border: border::rounded(0),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A neutral chip for a label or annotation.
+pub fn tag(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::BgSubtle).into()),
+        text_color: Some(theme.color(T::TextSecondary)),
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_SM.into() },
+        ..Default::default()
+    }
+}
+
+/// A panel beside the page, e.g. the detail of a selected row.
+pub fn side_panel(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::Surface).into()),
+        text_color: Some(theme.color(T::Text)),
+        ..Default::default()
+    }
+}
+
+/// One option of a segmented control.
+pub fn segment(theme: &Theme, active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if active {
+            Some(theme.color(T::AccentSoft))
+        } else if hovered {
+            Some(theme.color(T::SurfaceRaised))
+        } else {
+            None
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: theme.color(if active || hovered { T::Text } else { T::TextSecondary }),
+            border: border::rounded(RADIUS_MD),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A single-line text field.
+pub fn text_field(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style + '_ {
+    move |_, status| {
+        let focused = matches!(status, text_input::Status::Focused { .. });
+        let hovered = matches!(status, text_input::Status::Hovered);
+        text_input::Style {
+            background: theme.color(T::Surface).into(),
+            border: Border {
+                color: theme.color(if focused {
+                    T::Accent
+                } else if hovered {
+                    T::BorderStrong
+                } else {
+                    T::Border
+                }),
+                width: 1.0,
+                radius: RADIUS_MD.into(),
+            },
+            icon: theme.color(T::TextMuted),
+            placeholder: theme.color(T::TextMuted),
+            value: theme.color(T::Text),
+            selection: theme.color(T::Selection),
+        }
+    }
+}
+
+/// A drop-down for choosing one of a few options.
+pub fn select(theme: &Theme) -> impl Fn(&iced::Theme, pick_list::Status) -> pick_list::Style + '_ {
+    move |_, status| {
+        let active = !matches!(status, pick_list::Status::Active);
+        pick_list::Style {
+            text_color: theme.color(T::Text),
+            placeholder_color: theme.color(T::TextMuted),
+            handle_color: theme.color(T::TextSecondary),
+            background: theme.color(T::Surface).into(),
+            border: Border {
+                color: theme.color(if active { T::BorderStrong } else { T::Border }),
+                width: 1.0,
+                radius: RADIUS_MD.into(),
+            },
+        }
+    }
+}
+
+/// The list a [`select`] opens.
+pub fn select_menu(theme: &Theme) -> impl Fn(&iced::Theme) -> menu::Style + '_ {
+    move |_| menu::Style {
+        background: theme.color(T::SurfaceRaised).into(),
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_MD.into() },
+        text_color: theme.color(T::Text),
+        selected_text_color: theme.color(T::Text),
+        selected_background: theme.color(T::AccentSoft).into(),
+        shadow: Shadow { color: theme.shadow, offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
+    }
+}
+
+/// A read-only block of code: no border, the panel's background.
+pub fn code(theme: &Theme) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style + '_ {
+    move |_, _| text_editor::Style {
+        background: theme.color(T::Bg).into(),
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_MD.into() },
+        placeholder: theme.color(T::TextMuted),
+        value: theme.color(T::Text),
+        selection: theme.color(T::Selection),
     }
 }

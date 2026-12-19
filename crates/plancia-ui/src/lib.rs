@@ -15,12 +15,20 @@
 //! - [`Status`]: the one vocabulary for phase, health and sync state.
 //! - [`widget`]: badge, tabs, navigation list, cards, key-value grid,
 //!   banners and empty states.
+//! - [`table`]: the resource table, virtualised, sortable, with one
+//!   selected row.
+//! - [`detail`]: side panel, sections, label chips, condition list,
+//!   segmented control and a read-only code view.
+//! - [`input`]: search field and drop-down.
 
+pub mod detail;
 pub mod font;
 pub mod icon;
+pub mod input;
 pub mod space;
 pub mod status;
 pub mod style;
+pub mod table;
 pub mod theme;
 pub mod typography;
 pub mod widget;
