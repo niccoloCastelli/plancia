@@ -689,3 +689,29 @@ fn tiles_are_arranged_within_their_group_and_the_order_is_kept() {
     let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
     assert_eq!(order(&app), ["orphan", "alpha", "beta", "shared"]);
 }
+
+/// Before a cluster says what it serves, or when it never answers, the
+/// left menu lists the usual kinds with the icons they always have.
+#[test]
+fn the_kinds_of_a_cluster_that_did_not_answer_keep_their_icons() {
+    use plancia_ui::nav::{NavChild, NavNode};
+    let mut app = app_with(&["first.yaml"]);
+    let id = open(&mut app, "alpha");
+    let error = plancia_core::SessionError::Unreachable {
+        server: "https://127.0.0.1:1".into(),
+        message: "Connection refused".into(),
+    };
+    let _ = app.update(Message::Connected(id, app.pending_request(id), Err(error)));
+    let nodes = app.sidebar_nodes(app.tab(id).unwrap());
+    let mut kinds = 0;
+    for node in &nodes {
+        let NavNode::Group(group) = node else { continue };
+        for child in &group.children {
+            if let NavChild::Item(item) = child {
+                kinds += 1;
+                assert!(item.icon.is_some(), "{} has no icon", item.label);
+            }
+        }
+    }
+    assert!(kinds >= 7, "the open group lists its kinds: {kinds}");
+}

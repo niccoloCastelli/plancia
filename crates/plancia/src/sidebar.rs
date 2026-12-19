@@ -94,9 +94,10 @@ impl App {
             // Before the cluster has said what it serves: the usual kinds,
             // which lead to the section; it opens its first kind when it can.
             _ => {
-                for (_, _, label) in section.builtin_kinds() {
+                for (_, kind, label) in section.builtin_kinds() {
                     let on_press = Message::SelectSection(tab.id, section);
-                    children.push(NavChild::Item(NavLeaf::new(*label, None, false, on_press)));
+                    // The same icons as when the cluster answers.
+                    children.push(NavChild::Item(NavLeaf::new(*label, icon_of(kind, false), false, on_press)));
                 }
             }
         }

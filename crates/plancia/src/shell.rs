@@ -6,7 +6,7 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::{Space, column, container, row, text};
 use iced::{Alignment, Element, Length, Point, Subscription, Task};
-use plancia_core::{TitleBar, display_path};
+use plancia_core::display_path;
 use plancia_ui::chrome::{self, ClusterBarActions, ClusterTile, MenuItem, WindowControls};
 use plancia_ui::focus::Focus;
 use plancia_ui::menu::{self, MenuKey, MenuOutcome};
@@ -130,10 +130,12 @@ impl App {
 
     pub(crate) fn title_bar(&self) -> Element<'_, Message> {
         let t = self.theme();
+        // The button shows where a press goes, not where the theme is:
+        // it walks System, Light, Dark and round again.
         let (glyph, tip) = match self.appearance {
-            Appearance::System => (Icon::Monitor, "Theme: follows the system"),
-            Appearance::Light => (Icon::Sun, "Theme: light"),
-            Appearance::Dark => (Icon::Moon, "Theme: dark"),
+            Appearance::System => (Icon::Sun, "Switch to the light theme"),
+            Appearance::Light => (Icon::Moon, "Switch to the dark theme"),
+            Appearance::Dark => (Icon::Monitor, "Follow the system theme"),
         };
         let appearance = widget::icon_button(t, glyph, tip, Some(Message::CycleAppearance));
         let toggle = widget::icon_button_with_keys(
@@ -440,14 +442,21 @@ impl App {
             defaults.join(", ")
         );
 
-        let title_bar = match self.settings.title_bar {
-            TitleBar::Auto | TitleBar::Custom => "Drawn by Plancia",
-            TitleBar::System => "Drawn by the desktop",
-        };
         let about_file = Field::new(
             "Settings file",
             self.settings_path().map(|p| display_path(&p)).unwrap_or_else(|| "not saved".to_string()),
         );
+        #[cfg_attr(not(feature = "screenshot"), allow(unused_mut))]
+        let mut files_rows = vec![about_file];
+        // For development only: how the title bar came to be drawn.
+        #[cfg(feature = "screenshot")]
+        files_rows.push(Field::new(
+            "Title bar",
+            match self.settings.title_bar {
+                plancia_core::TitleBar::Auto | plancia_core::TitleBar::Custom => "Drawn by Plancia",
+                plancia_core::TitleBar::System => "Drawn by the desktop",
+            },
+        ));
         let mut body = column![
             detail::section(t, "Theme", theme),
             detail::section(t, "Kubeconfig files", column![widget::muted(t, explain), files, add].spacing(SPACE_3)),
@@ -456,12 +465,10 @@ impl App {
         if let Some(hidden) = self.hidden_clusters() {
             body = body.push(detail::section(t, "Hidden clusters", hidden));
         }
-        let body = body
-            .push(detail::section(t, "Files", widget::key_value(t, [about_file, Field::new("Title bar", title_bar)])))
-            .push(row![
-                Space::new().width(Length::Fill),
-                chrome::dialog_button(t, "Done", Btn::Primary, self.dialog_ring(0), Some(close.clone()))
-            ]);
+        let body = body.push(detail::section(t, "Files", widget::key_value(t, files_rows))).push(row![
+            Space::new().width(Length::Fill),
+            chrome::dialog_button(t, "Done", Btn::Primary, self.dialog_ring(0), Some(close.clone()))
+        ]);
         chrome::modal(t, chrome::dialog(t, "Settings", 620.0, body, close.clone()), close)
     }
 
