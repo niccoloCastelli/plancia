@@ -22,7 +22,7 @@ pub const REGIONS: [Region; 3] = [Region("first"), Region("second"), Region("thi
 pub const ITEMS: usize = 3;
 /// The region a pop-up menu is while it has focus.
 pub const MENU: Region = Region("menu");
-pub const WINDOW: iced::Size = iced::Size::new(1000.0, 760.0);
+pub const WINDOW: iced::Size = iced::Size::new(1000.0, 900.0);
 
 /// The menu shown in place on the page, with the second row highlighted.
 fn card_items() -> Vec<MenuItem<Message>> {
@@ -228,6 +228,32 @@ impl Foundation {
         .into()
     }
 
+    /// The mark for this theme, the application icon, and the icons of the
+    /// window buttons and the favourite star.
+    pub fn logo(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let on_light = self.kind == ThemeKind::Light;
+        let app_icon = iced::widget::svg::Handle::from_memory(plancia_ui::icon::APP_ICON_SVG);
+        let glyphs = [
+            Icon::Minus,
+            Icon::Square,
+            Icon::WindowRestore,
+            Icon::Close,
+            Icon::Star,
+            Icon::StarFilled,
+            Icon::LayoutGrid,
+        ];
+        row![
+            iced::widget::svg(plancia_ui::icon::mark(on_light)).width(16).height(16),
+            iced::widget::svg(plancia_ui::icon::mark(on_light)).width(64).height(64),
+            iced::widget::svg(app_icon).width(96).height(96),
+            row(glyphs.map(|glyph| widget::icon(t, glyph, 24.0, plancia_ui::ColorToken::Text))).spacing(SPACE_3),
+        ]
+        .spacing(SPACE_5)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         let t = self.theme();
         let toggle = widget::text_button(t, "Switch theme", Btn::Secondary, Some(Message::ToggleTheme));
@@ -239,6 +265,7 @@ impl Foundation {
                 widget::card(t, widget::heading(t, "Focus regions and the ring"), self.regions()),
                 widget::card(t, widget::heading(t, "Tooltips"), self.tooltips()),
                 widget::card(t, widget::heading(t, "Key caps"), keys),
+                widget::card(t, widget::heading(t, "Logo and window icons"), self.logo()),
                 widget::card(
                     t,
                     widget::heading(t, "Menu"),

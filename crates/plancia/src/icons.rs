@@ -59,6 +59,12 @@ pub fn kind_icon_name(kind: &str) -> Option<&'static str> {
         "ServiceAccount" => "user-round-cog",
         "Role" | "ClusterRole" => "id-card",
         "RoleBinding" | "ClusterRoleBinding" => "link",
+        "PodDisruptionBudget" => "shield-check",
+        "PriorityClass" => "list-ordered",
+        "RuntimeClass" => "cog",
+        "Lease" => "timer",
+        "MutatingWebhookConfiguration" | "ValidatingWebhookConfiguration" => "webhook",
+        "IngressClass" => "signpost",
         _ => return None,
     })
 }
@@ -73,11 +79,11 @@ pub mod action {
     pub const THEME_SYSTEM: &str = "monitor";
     pub const THEME_LIGHT: &str = "sun";
     pub const THEME_DARK: &str = "moon";
-    // No icon in the set yet (docs/icons.md, "Gaps"): the rows show text.
-    pub const IMPORT: &str = "import-kubeconfig";
-    pub const QUIT: &str = "quit";
-    pub const ABOUT: &str = "about";
-    pub const CATALOG: &str = "catalog";
+    pub const IMPORT: &str = "import";
+    pub const QUIT: &str = "log-out";
+    pub const ABOUT: &str = "info";
+    /// The Clusters entry of the View menu.
+    pub const CATALOG: &str = "boxes";
 }
 
 /// The icon with this file name, if it is bundled.
@@ -85,8 +91,15 @@ pub fn named(name: &str) -> Option<Icon> {
     Icon::by_name(name)
 }
 
+/// The icon of a kind by name alone; `None` for a kind without its own.
 pub fn kind_icon(kind: &str) -> Option<Icon> {
     kind_icon_name(kind).and_then(Icon::by_name)
+}
+
+/// The icon of any kind: its own, or the generic one for a custom
+/// resource kind or for a built-in kind without one.
+pub fn icon_of(kind: &str, custom: bool) -> Option<Icon> {
+    kind_icon(kind).or_else(|| Icon::by_name(if custom { "component" } else { "box" }))
 }
 
 #[cfg(test)]
@@ -104,12 +117,27 @@ mod tests {
         assert_eq!(kind_icon("CronJob"), Some(Icon::CronJob));
         assert_eq!(kind_icon("RoleBinding"), Some(Icon::Link));
         assert_eq!(kind_icon("SomethingCustom"), None);
+        assert_eq!(kind_icon("Lease"), Some(Icon::Timer));
+        assert_eq!(kind_icon("ValidatingWebhookConfiguration"), Some(Icon::Webhook));
+        // Every kind gets an icon: its own, or the generic one.
+        assert_eq!(icon_of("Pod", false), Some(Icon::Pod));
+        assert_eq!(icon_of("Widget", true), Some(Icon::Component));
+        assert_eq!(icon_of("ComponentStatus", false), Some(Icon::Box));
     }
 
     #[test]
     fn every_section_names_an_icon() {
         for section in Section::ALL {
-            assert!(!section_icon_name(section).is_empty());
+            assert!(section_icon(section).is_some(), "{section:?}");
+            for (_, kind, _) in section.builtin_kinds() {
+                assert!(kind_icon(kind).is_some(), "{kind} has no icon of its own");
+            }
+        }
+        for name in [action::RELOAD, action::SETTINGS, action::CONNECT, action::DISCONNECT, action::FAVOURITE] {
+            assert!(named(name).is_some(), "{name}");
+        }
+        for name in [action::IMPORT, action::QUIT, action::ABOUT, action::CATALOG] {
+            assert!(named(name).is_some(), "{name}");
         }
         assert_eq!(section_icon(Section::AccessControl), Some(Icon::Lock));
     }

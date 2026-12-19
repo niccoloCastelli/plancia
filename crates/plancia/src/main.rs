@@ -67,6 +67,7 @@ fn gui(open_context: Option<String>) -> iced::Result {
             size: iced::Size::new(1200.0, 800.0),
             min_size: Some(iced::Size::new(720.0, 480.0)),
             decorations: !custom_title_bar,
+            icon: window_icon(),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
                 application_id: "plancia".into(),
@@ -75,6 +76,22 @@ fn gui(open_context: Option<String>) -> iced::Result {
             ..Default::default()
         });
     plancia_ui::font::files().fold(app, |app, bytes| app.font(bytes)).run()
+}
+
+/// The application icon for the window and the taskbar, rasterised from
+/// its SVG. `None` if that fails, which leaves the desktop's default.
+fn window_icon() -> Option<iced::window::Icon> {
+    const SIDE: u32 = 128;
+    let tree = resvg::usvg::Tree::from_data(plancia_ui::icon::APP_ICON_SVG, &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(SIDE, SIDE)?;
+    let scale = SIDE as f32 / tree.size().width();
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    // The pixmap is premultiplied; the window wants straight alpha.
+    let rgba = pixmap.pixels().iter().flat_map(|p| {
+        let c = p.demultiply();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    });
+    iced::window::icon::from_rgba(rgba.collect(), SIDE, SIDE).ok()
 }
 
 /// wgpu's default is every backend, and on Linux bringing up EGL next to

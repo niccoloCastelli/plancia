@@ -9,7 +9,8 @@ its licence file next to it.
 | `fonts/hanken-grotesk/` | Hanken Grotesk: Regular, Medium, SemiBold | 3.014 | https://github.com/marcologous/hanken-grotesk (`fonts/ttf`) | OFL-1.1, `OFL.txt` |
 | `fonts/jetbrains-mono/` | JetBrains Mono: Regular | 2.304 | https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304 | OFL-1.1, `OFL.txt` |
 | `icons/lucide/` | Lucide icons, a subset, stroke 1.5 px | 1.66.0 | https://github.com/lucide-icons/lucide/releases/tag/1.66.0 | ISC, `icons/LICENSE` |
-| `icons/plancia/` | Icons drawn for Plancia in the Lucide style: the resource kinds (pod, deployment, replica-set, stateful-set, daemon-set, job, cron-job), oom-killed, and two stand-ins (star-filled, clusters) | - | this repo | project licence |
+| `icons/plancia/` | Icons drawn for Plancia in the Lucide style: the resource kinds (pod, deployment, replica-set, stateful-set, daemon-set, job, cron-job), oom-killed, window-restore, and star-filled (Lucide's star with a fill) | - | this repo | project licence |
+| `logo/` | The Plancia mark at 16 px for dark and for light grounds, and the Linux application icon | - | this repo | project licence |
 
 The files are the same ones the mdedit project bundles, so the two apps share
 a look. To add an icon, copy its SVG into `icons/lucide/` (or draw one into

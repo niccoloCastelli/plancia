@@ -3317,6 +3317,7 @@ dependencies = [
  "plancia-helm",
  "plancia-ui",
  "png 0.18.1",
+ "resvg",
  "rfd",
  "serde_json",
  "tempfile",

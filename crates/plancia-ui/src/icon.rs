@@ -58,7 +58,6 @@ icons! {
     ArrowDown => "lucide" / "arrow-down",
     Minus => "lucide" / "minus",
     Maximize => "lucide" / "maximize-2",
-    Restore => "lucide" / "minimize-2",
     Settings => "lucide" / "settings",
     Check => "lucide" / "check",
     Copy => "lucide" / "copy",
@@ -135,6 +134,17 @@ icons! {
     UserRoundCog => "lucide" / "user-round-cog",
     Waypoints => "lucide" / "waypoints",
     Workflow => "lucide" / "workflow",
+    LayoutGrid => "lucide" / "layout-grid",
+    Import => "lucide" / "import",
+    LogOut => "lucide" / "log-out",
+    ShieldCheck => "lucide" / "shield-check",
+    ListOrdered => "lucide" / "list-ordered",
+    Cog => "lucide" / "cog",
+    Timer => "lucide" / "timer",
+    Webhook => "lucide" / "webhook",
+    Signpost => "lucide" / "signpost",
+    Component => "lucide" / "component",
+    Box => "lucide" / "box",
     Pod => "plancia" / "pod",
     Deployment => "plancia" / "deployment",
     ReplicaSet => "plancia" / "replica-set",
@@ -145,7 +155,7 @@ icons! {
     OomKilled => "plancia" / "oom-killed",
     Star => "lucide" / "star",
     StarFilled => "plancia" / "star-filled",
-    Clusters => "plancia" / "clusters",
+    WindowRestore => "plancia" / "window-restore",
 }
 
 impl Icon {
@@ -153,6 +163,20 @@ impl Icon {
         svg::Handle::from_memory(self.bytes())
     }
 }
+
+/// The Plancia mark, 16 px: a hexagon outline with an ember compass needle.
+/// One file for dark grounds and one for light; unlike the icons it has
+/// its own colours.
+pub fn mark(on_light: bool) -> svg::Handle {
+    svg::Handle::from_memory(if on_light {
+        include_bytes!("../../../assets/logo/plancia-mark-16-on-light.svg").as_slice()
+    } else {
+        include_bytes!("../../../assets/logo/plancia-mark-16.svg").as_slice()
+    })
+}
+
+/// The application icon as SVG source, to be rasterised for the window.
+pub const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/logo/plancia-app-icon-linux.svg");
 
 #[cfg(test)]
 mod tests {

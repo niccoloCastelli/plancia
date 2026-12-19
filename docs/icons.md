@@ -28,14 +28,19 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (94): the 78 icons of the design system's set, the 14 that were
-bundled before it, and two stand-ins (`minus`, `minimize-2`; see "Gaps").
-They were taken from the `lucide-static` 1.66.0 package on npm; the
-conversion to the bundled format (no licence comment, no `class`, stroke
-width 1.5) reproduces the files that were already here byte for byte.
+Lucide (104): the icons of the design system's set, all from the
+`lucide-static` 1.66.0 package on npm. The conversion to the bundled format
+(no licence comment, no `class`, stroke width 1.5) reproduces the files that
+were here before byte for byte.
 
 Plancia (10): pod, deployment, replica-set, stateful-set, daemon-set, job,
-cron-job, oom-killed, and the stand-ins star-filled and clusters.
+cron-job, oom-killed, window-restore, and star-filled (Lucide's star path
+with a fill).
+
+The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
+`plancia-mark-16-on-light.svg` for light ones, and
+`plancia-app-icon-linux.svg`. The window icon is the app icon rasterised at
+start with resvg. PNG and ICO exports and the macOS app icon are pending.
 
 Every name in the mapping below is bundled.
 
@@ -156,51 +161,42 @@ Every name in the mapping below is bundled.
 | Warning message | triangle-alert |
 | Info message | info |
 
-## Gaps: uses with no icon in the set
+### Window, shell and kinds added by design review 1
 
-Nothing below has an icon in the design system's set. Each needs one
-designed (or an existing one confirmed) before it is used.
-
-### Filled by a stand-in today
-
-These were added while the title bar and the cluster rail were built, before
-the rule above. Replacing the file is all it takes.
-
-| Use | Where | Stand-in |
-|---|---|---|
-| Minimise window | Title bar | Lucide `minus` |
-| Maximise window | Title bar | Lucide `maximize-2` (in the set as "Expand panel") |
-| Restore window | Title bar, when the window is maximised | Lucide `minimize-2` |
-| Favourite, set | Star in the catalog | `plancia/star-filled`, drawn in this repo |
-| Catalog, home | Top of the cluster rail | `plancia/clusters`, drawn in this repo |
-
-### Shown as text only
-
-| Use | Where |
+| Use | Icon |
 |---|---|
-| Import kubeconfig | File menu, button on the Clusters page |
-| Quit | File menu |
-| Clusters (go to the catalog) | View menu |
-| About | Help menu |
-| PodDisruptionBudget | Sidebar, Config group |
-| PriorityClass | Sidebar, Config group |
-| RuntimeClass | Sidebar, Config group |
-| Lease | Sidebar, Config group |
-| MutatingWebhookConfiguration | Sidebar, Config group |
-| ValidatingWebhookConfiguration | Sidebar, Config group |
-| IngressClass | Sidebar, Network group |
-| A custom resource kind (generic) | Sidebar, Custom Resources group |
-| A built-in kind no section lists (generic) | Sidebar, Custom Resources group, "Other built-in kinds" |
+| Minimise window | minus |
+| Maximise window | square |
+| Restore window | window-restore |
+| Favourite, set | star-filled |
+| Favourite, not set | star |
+| Catalog, home | layout-grid |
+| Import kubeconfig | import |
+| Quit | log-out |
+| Clusters (View menu) | boxes |
+| About | info |
+| Close cluster | unplug |
+| Open cluster | plug-zap |
+| Reload kubeconfig | refresh-cw |
+| EndpointSlice | route |
+| PodDisruptionBudget | shield-check |
+| PriorityClass | list-ordered |
+| RuntimeClass | cog |
+| Lease | timer |
+| MutatingWebhookConfiguration, ValidatingWebhookConfiguration | webhook |
+| IngressClass | signpost |
+| A custom resource kind | component |
+| Any other built-in kind | box |
 
-An entry without an icon keeps the icon's slot empty, so its label lines up
-with its neighbours.
+## Gaps
 
-### Chosen here, to confirm
+No use in the app is without an icon in the set any more: the stand-ins
+(`minimize-2`, the hand-drawn `clusters` and outline star) are gone.
 
-| Use | Where | Icon used |
-|---|---|---|
-| Close cluster | File menu, rail menu | `unplug` (Disconnect) |
-| Open cluster | Rail menu | `plug-zap` (Connect) |
-| Reload kubeconfig | File menu | `refresh-cw` (Refresh) |
-| EndpointSlice | Sidebar, Network group | `route` (Endpoints) |
-| Add to or remove from favourites | Rail menu | `star` |
+Bundled and not used yet: the action and interface icons for features that
+do not exist yet (logs, shell, edit, delete, scale and so on), and
+`maximize-2` (Expand panel).
+
+An icon keeps its resting colour when its row is hovered, and an entry
+without an icon keeps the slot empty so labels line up; both are accepted
+by the design.

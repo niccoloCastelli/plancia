@@ -106,7 +106,7 @@ pub fn title_bar<'a, M: Clone + 'a>(
                     .style(style::window_button(theme, close))
                     .on_press(on_press)
             };
-            let maximize = if controls.maximized { Icon::Restore } else { Icon::Maximize };
+            let maximize = if controls.maximized { Icon::WindowRestore } else { Icon::Square };
             bar = bar
                 .push(window_button(Icon::Minus, MINIMIZE_ID, controls.on_minimize, false))
                 .push(window_button(maximize, MAXIMIZE_ID, controls.on_toggle_maximize, false))
@@ -306,7 +306,7 @@ pub fn rail<'a, M: Clone + 'a>(
     };
 
     let home = button(
-        container(widget::icon(theme, Icon::Clusters, RAIL_ICON, T::TextSecondary))
+        container(widget::icon(theme, Icon::LayoutGrid, RAIL_ICON, T::TextSecondary))
             .id(RAIL_HOME_ID)
             .center(Length::Fill),
     )

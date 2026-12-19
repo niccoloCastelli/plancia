@@ -7,7 +7,7 @@ use plancia_ui::nav::{self, NavChild, NavFooter, NavGroup, NavLeaf, NavNode};
 
 use crate::app::{App, ClusterTab, Message};
 use crate::browser::Api;
-use crate::icons::{kind_icon, section_icon};
+use crate::icons::{icon_of, section_icon};
 use crate::section::Section;
 
 impl App {
@@ -60,7 +60,7 @@ impl App {
                         let count = tab.browser.count(&kind);
                         let mut leaf = NavLeaf::new(
                             label,
-                            kind_icon(&kind.kind),
+                            icon_of(&kind.kind, kind.custom),
                             selected,
                             Message::OpenKind(tab.id, section, kind),
                         );

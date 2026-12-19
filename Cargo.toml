@@ -55,6 +55,8 @@ toml = "1"
 rfd = "0.17"
 # YAML output; the same crate kube reads kubeconfigs with.
 serde-saphyr = "2"
+# Rasterises the application icon for the window; the version iced uses.
+resvg = { version = "0.45", default-features = false }
 # Only for the `screenshot` development feature of the app.
 png = "0.18"
 
