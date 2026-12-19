@@ -1,0 +1,294 @@
+//! The screens: tab strip, cluster catalog, and the pages of a cluster tab.
+//! Everything is assembled from `plancia-ui` widgets; the only work done
+//! here is mapping `plancia-core` data onto them.
+
+use iced::widget::text::Wrapping;
+use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length, Padding};
+use plancia_core::{ClusterEntry, ConnectionState, NamespacePhase, display_path};
+use plancia_ui::space::*;
+use plancia_ui::style::{self, Banner, Btn};
+use plancia_ui::typography::*;
+use plancia_ui::widget::{self, Field, NavItem, Tab};
+use plancia_ui::{ColorToken as T, Icon, Status, Theme, font};
+
+use crate::app::{Active, App, Appearance, ClusterTab, Message, Namespaces};
+use crate::section::Section;
+
+/// The connection state in the shared status vocabulary.
+pub fn connection_status(state: &ConnectionState) -> (Status, &'static str) {
+    match state {
+        ConnectionState::Disconnected => (Status::Inactive, "Disconnected"),
+        ConnectionState::Connecting => (Status::Progress, "Connecting"),
+        ConnectionState::Connected { .. } => (Status::Ok, "Connected"),
+        ConnectionState::Failed { .. } => (Status::Error, "Failed"),
+    }
+}
+
+fn namespace_status(phase: NamespacePhase) -> Status {
+    match phase {
+        NamespacePhase::Active => Status::Ok,
+        NamespacePhase::Terminating => Status::Progress,
+        NamespacePhase::Unknown => Status::Unknown,
+    }
+}
+
+/// One line of text that is cut off rather than wrapped.
+fn cell<'a>(content: impl Into<Element<'a, Message>>, width: Length) -> Element<'a, Message> {
+    container(content).width(width).clip(true).into()
+}
+
+fn line<'a>(t: &'a Theme, value: impl Into<String>, token: T) -> iced::widget::Text<'a> {
+    text(value.into()).size(UI).color(t.color(token)).wrapping(Wrapping::None)
+}
+
+const CATALOG_COLUMNS: [(&str, u16); 5] =
+    [("Context", 3), ("Cluster", 2), ("Server", 4), ("Namespace", 2), ("Kubeconfig", 3)];
+const STATUS_COLUMN: f32 = 132.0;
+
+impl App {
+    pub fn view(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let body = match self.active_tab() {
+            Some(tab) => self.cluster_view(tab),
+            None => self.catalog_view(),
+        };
+        container(column![self.tab_strip(), body])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(style::app_bg(t))
+            .into()
+    }
+
+    fn tab_strip(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let home = Tab {
+            label: "Clusters".to_string(),
+            status: None,
+            active: self.active == Active::Catalog,
+            on_select: Message::ShowCatalog,
+            on_close: None,
+        };
+        let clusters = self.tabs.iter().map(|tab| Tab {
+            label: tab.context.clone(),
+            status: Some(connection_status(&tab.state).0),
+            active: self.active == Active::Cluster(tab.id),
+            on_select: Message::SelectTab(tab.id),
+            on_close: Some(Message::CloseTab(tab.id)),
+        });
+        let (glyph, tip) = match self.appearance {
+            Appearance::System => (Icon::Monitor, "Theme: follows the system"),
+            Appearance::Light => (Icon::Sun, "Theme: light"),
+            Appearance::Dark => (Icon::Moon, "Theme: dark"),
+        };
+        let appearance = widget::icon_button(t, glyph, tip, Some(Message::CycleAppearance));
+        widget::tab_bar(t, std::iter::once(home).chain(clusters), Some(appearance))
+    }
+
+    fn catalog_view(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let files: Vec<String> = self.catalog.files().iter().map(|p| display_path(p)).collect();
+        let subtitle = if !self.catalog_loaded {
+            "Reading kubeconfig...".to_string()
+        } else if files.is_empty() {
+            "No kubeconfig file found".to_string()
+        } else {
+            format!("{} from {}", plural(self.catalog.entries().len(), "context"), files.join(", "))
+        };
+        let header = row![
+            column![widget::title(t, "Clusters"), widget::muted(t, subtitle)].spacing(SPACE_1).width(Length::Fill),
+            widget::text_button(t, "Reload kubeconfig", Btn::Secondary, Some(Message::ReloadCatalog)),
+        ]
+        .spacing(SPACE_4)
+        .align_y(Alignment::Center);
+
+        let mut page = column![header].spacing(SPACE_4).padding(SPACE_5);
+        for warning in self.catalog.warnings() {
+            let message = format!("{} was skipped: {}", display_path(&warning.path), warning.message);
+            page = page.push(widget::banner(t, Banner::Warning, message, None));
+        }
+
+        if !self.catalog_loaded {
+            return page.into();
+        }
+        if self.catalog.is_empty() {
+            let searched: Vec<String> = self.catalog.searched().iter().map(|p| display_path(p)).collect();
+            let detail = format!(
+                "Plancia lists the contexts of your kubeconfig. It looked in: {}. \
+                 Set KUBECONFIG or create that file, then reload.",
+                searched.join(", ")
+            );
+            return page.push(widget::placeholder(t, "No clusters yet", detail)).into();
+        }
+
+        let mut head = row![].spacing(SPACE_3).padding(Padding::from([0.0, SPACE_3]));
+        for (label, portion) in CATALOG_COLUMNS {
+            head = head.push(cell(widget::eyebrow(t, label), Length::FillPortion(portion)));
+        }
+        head = head.push(cell(widget::eyebrow(t, "Status"), Length::Fixed(STATUS_COLUMN)));
+
+        let mut table = column![head, widget::divider_h(t)].spacing(SPACE_1);
+        for entry in self.catalog.entries() {
+            table = table.push(self.catalog_row(entry));
+        }
+        page.push(scrollable(table).height(Length::Fill).style(style::scroll(t))).into()
+    }
+
+    fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry) -> Element<'a, Message> {
+        let t = self.theme();
+        let mut name = row![text(entry.context.clone()).size(UI).font(font::UI_SEMIBOLD).wrapping(Wrapping::None)]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center);
+        if entry.is_current {
+            name = name.push(widget::chip(t, "current"));
+        }
+        let server = match &entry.server {
+            Some(server) => line(t, server.clone(), T::TextSecondary).size(MONO).font(font::MONO),
+            None => line(t, "not defined", T::TextMuted),
+        };
+        let (status, label) = connection_status(&entry.state);
+        let [(_, context), (_, cluster), (_, server_w), (_, namespace), (_, source)] = CATALOG_COLUMNS;
+        let cells = row![
+            cell(name, Length::FillPortion(context)),
+            cell(line(t, entry.cluster.clone(), T::TextSecondary), Length::FillPortion(cluster)),
+            cell(server, Length::FillPortion(server_w)),
+            cell(
+                line(t, entry.namespace.clone().unwrap_or_else(|| "-".into()), T::TextSecondary),
+                Length::FillPortion(namespace)
+            ),
+            cell(line(t, display_path(&entry.source), T::TextMuted), Length::FillPortion(source)),
+            cell(widget::status_badge(t, status, label), Length::Fixed(STATUS_COLUMN)),
+        ]
+        .spacing(SPACE_3)
+        .align_y(Alignment::Center);
+        button(container(cells).center_y(Length::Fill).padding(Padding::from([0.0, SPACE_3])))
+            .width(Length::Fill)
+            .height(ROW_HEIGHT + SPACE_2)
+            .padding(0)
+            .style(style::row_button(t))
+            .on_press(Message::Open(entry.context.clone()))
+            .into()
+    }
+
+    fn cluster_view<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
+        let t = self.theme();
+        let nav = Section::ALL.into_iter().map(|section| NavItem {
+            label: section.label().to_string(),
+            selected: section == tab.section,
+            on_press: Message::SelectSection(tab.id, section),
+        });
+        let sidebar =
+            container(widget::nav_list(t, nav)).width(SIDEBAR_WIDTH).height(Length::Fill).style(style::chrome(t));
+        let page = match (tab.section, tab.section.planned()) {
+            (section, Some(milestone)) => widget::placeholder(
+                t,
+                section.label(),
+                format!("This section is not built yet. It arrives with milestone {milestone}."),
+            ),
+            (Section::Namespaces, None) => self.namespaces_page(tab),
+            (_, None) => self.cluster_page(tab),
+        };
+        row![sidebar, widget::divider_v(t), page].height(Length::Fill).into()
+    }
+
+    fn page<'a>(&'a self, content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
+        scrollable(content.spacing(SPACE_4).padding(SPACE_5).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(style::scroll(self.theme()))
+            .into()
+    }
+
+    /// Title, connection badge, and the error with a retry when it failed.
+    fn page_header<'a>(&'a self, tab: &'a ClusterTab, heading: &str) -> iced::widget::Column<'a, Message> {
+        let t = self.theme();
+        let (status, label) = connection_status(&tab.state);
+        let title = row![widget::title(t, heading), widget::status_badge(t, status, label)]
+            .spacing(SPACE_3)
+            .align_y(Alignment::Center);
+        let mut content = column![title];
+        if let ConnectionState::Failed { error } = &tab.state {
+            let retry = widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Reconnect(tab.id)));
+            content = content.push(widget::banner(t, Banner::Error, error.clone(), Some(retry)));
+        }
+        content
+    }
+
+    fn cluster_page<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
+        let t = self.theme();
+        let entry = self.catalog.get(&tab.context);
+        let or_dash = |value: Option<&String>| value.cloned().unwrap_or_else(|| "-".to_string());
+        let version = tab.session.as_ref().map(|s| s.version());
+        let fields = [
+            Field::new("Context", tab.context.clone()),
+            Field::new("Cluster", or_dash(entry.map(|e| &e.cluster))),
+            Field::mono("Server", or_dash(entry.and_then(|e| e.server.as_ref()))),
+            Field::new("User", or_dash(entry.and_then(|e| e.user.as_ref()))),
+            Field::new("Default namespace", or_dash(entry.and_then(|e| e.namespace.as_ref()))),
+            Field::new("Kubeconfig", entry.map(|e| display_path(&e.source)).unwrap_or_else(|| "-".into())),
+            Field::mono("Kubernetes version", or_dash(version.map(|v| &v.git_version))),
+            Field::mono("Platform", or_dash(version.map(|v| &v.platform))),
+        ];
+        let connection = widget::card(t, widget::heading(t, "Connection"), widget::key_value(t, fields));
+        self.page(self.page_header(tab, &tab.context).push(connection).push(self.namespaces_card(tab)))
+    }
+
+    fn namespaces_page<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
+        self.page(self.page_header(tab, "Namespaces").push(self.namespaces_card(tab)))
+    }
+
+    fn namespaces_card<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
+        let t = self.theme();
+        let count = match &tab.namespaces {
+            Namespaces::Loaded(list) => format!("Namespaces ({})", list.len()),
+            _ => "Namespaces".to_string(),
+        };
+        let can_refresh = tab.session.is_some() && tab.namespaces != Namespaces::Loading;
+        let refresh = widget::icon_button(
+            t,
+            Icon::Refresh,
+            "Refresh namespaces",
+            can_refresh.then_some(Message::RefreshNamespaces(tab.id)),
+        );
+        let header =
+            row![widget::heading(t, count), Space::new().width(Length::Fill), refresh].align_y(Alignment::Center);
+        let body: Element<'_, Message> = match &tab.namespaces {
+            Namespaces::NotLoaded => widget::muted(
+                t,
+                match tab.state {
+                    ConnectionState::Connecting => "Waiting for the connection...",
+                    _ => "Not connected.",
+                },
+            ),
+            Namespaces::Loading => widget::muted(t, "Loading namespaces..."),
+            Namespaces::Failed(error) => widget::banner(t, Banner::Error, error.clone(), None),
+            Namespaces::Loaded(list) if list.is_empty() => widget::muted(t, "This cluster has no namespaces."),
+            Namespaces::Loaded(list) => {
+                let mut rows = column![];
+                for (i, ns) in list.iter().enumerate() {
+                    if i > 0 {
+                        rows = rows.push(widget::divider_h(t));
+                    }
+                    rows = rows.push(
+                        row![
+                            text(ns.name.clone())
+                                .size(MONO)
+                                .font(font::MONO)
+                                .color(t.color(T::Text))
+                                .width(Length::Fill),
+                            widget::status_badge(t, namespace_status(ns.phase), ns.phase.label()),
+                        ]
+                        .height(ROW_HEIGHT)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                rows.into()
+            }
+        };
+        widget::card(t, header, body)
+    }
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") }
+}

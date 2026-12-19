@@ -1,0 +1,81 @@
+//! Plancia: a lightweight native Kubernetes desktop UI.
+//!
+//! This is the only crate where the Kubernetes logic (`plancia-core`) and
+//! the widgets (`plancia-ui`) meet.
+
+mod app;
+mod cli;
+mod devtools;
+mod section;
+mod trace;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::process::ExitCode;
+
+use app::App;
+
+fn main() -> ExitCode {
+    trace::start();
+    match cli::parse(std::env::args().skip(1)) {
+        Ok(cli::Command::Help) => {
+            print!("{}", cli::USAGE);
+            ExitCode::SUCCESS
+        }
+        Ok(cli::Command::Version) => {
+            println!("plancia {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Ok(cli::Command::Check { context, list_only }) => cli::check(context, list_only),
+        Ok(cli::Command::Gui { context }) => match gui(context) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("plancia: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(message) => {
+            eprintln!("plancia: {message}\n\n{}", cli::USAGE);
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn gui(open_context: Option<String>) -> iced::Result {
+    prefer_vulkan();
+    let app = iced::application(move || App::new(open_context.clone()), App::update, App::view)
+        .title(App::title)
+        .theme(App::iced_theme)
+        .subscription(App::subscription)
+        .default_font(plancia_ui::font::UI)
+        .window(iced::window::Settings {
+            size: iced::Size::new(1200.0, 800.0),
+            min_size: Some(iced::Size::new(720.0, 480.0)),
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "plancia".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    plancia_ui::font::files().fold(app, |app, bytes| app.font(bytes)).run()
+}
+
+/// wgpu's default is every backend, and on Linux bringing up EGL next to
+/// Vulkan costs about 150 ms before the first frame, so use Vulkan alone
+/// when a driver for it is installed. `WGPU_BACKEND` still overrides.
+/// (Measured in the mdedit project, which shares this stack.)
+fn prefer_vulkan() {
+    if !cfg!(target_os = "linux") || std::env::var_os("WGPU_BACKEND").is_some() {
+        return;
+    }
+    let has_icd = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]
+        .iter()
+        .any(|d| std::fs::read_dir(d).is_ok_and(|mut e| e.next().is_some()));
+    if has_icd {
+        // SAFETY: called at the start of `gui`, before iced starts any thread.
+        unsafe { std::env::set_var("WGPU_BACKEND", "vulkan") };
+    }
+}

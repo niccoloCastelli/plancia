@@ -31,6 +31,8 @@ pub struct LoadWarning {
 pub struct LoadedKubeconfig {
     /// All files merged, first definition wins.
     pub kubeconfig: Kubeconfig,
+    /// Every path that was looked at, in order, whether or not it exists.
+    pub searched: Vec<PathBuf>,
     /// The files that were read and merged, in order.
     pub files: Vec<PathBuf>,
     /// For each context name, the file that defined it.
@@ -82,7 +84,7 @@ pub fn paths_from(kubeconfig_env: Option<&OsStr>, home: Option<&Path>) -> Vec<Pa
 ///
 /// This reads files, so call it off the UI thread.
 pub fn load(paths: &[PathBuf]) -> LoadedKubeconfig {
-    let mut loaded = LoadedKubeconfig::default();
+    let mut loaded = LoadedKubeconfig { searched: paths.to_vec(), ..Default::default() };
     let mut merged: Option<Kubeconfig> = None;
     for path in paths {
         if !path.exists() {

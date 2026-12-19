@@ -106,6 +106,7 @@ fn missing_files_are_skipped_silently() {
 fn nothing_to_load_gives_an_empty_catalog() {
     let catalog = Catalog::from_paths(&[fixture("no-such-file.yaml")]);
     assert!(catalog.is_empty());
+    assert_eq!(catalog.searched(), [fixture("no-such-file.yaml")]);
     assert!(catalog.files().is_empty());
     assert_eq!(catalog.current_context(), None);
     assert!(catalog.current().is_none());

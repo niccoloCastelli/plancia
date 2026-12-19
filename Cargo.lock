@@ -3304,6 +3304,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "plancia"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_test",
+ "plancia-argocd",
+ "plancia-automation",
+ "plancia-core",
+ "plancia-helm",
+ "plancia-ui",
+ "png 0.18.1",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "plancia-argocd"
 version = "0.1.0"
 dependencies = [

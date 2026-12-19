@@ -1,0 +1,30 @@
+[package]
+name = "plancia"
+description = "A lightweight native Kubernetes desktop UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "plancia"
+path = "src/main.rs"
+
+[features]
+# Development aid: `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the
+# window once the first cluster tab has settled, then exits.
+screenshot = ["dep:png"]
+
+[dependencies]
+plancia-core.workspace = true
+plancia-ui.workspace = true
+plancia-helm.workspace = true
+plancia-argocd.workspace = true
+plancia-automation.workspace = true
+iced.workspace = true
+tokio.workspace = true
+png = { workspace = true, optional = true }
+
+[dev-dependencies]
+iced_test.workspace = true
+tempfile.workspace = true

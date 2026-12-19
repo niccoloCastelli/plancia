@@ -54,6 +54,7 @@ pub struct ClusterEntry {
 pub struct Catalog {
     entries: Vec<ClusterEntry>,
     current_context: Option<String>,
+    searched: Vec<PathBuf>,
     files: Vec<PathBuf>,
     warnings: Vec<LoadWarning>,
     credentials: Credentials,
@@ -82,7 +83,7 @@ impl Catalog {
     }
 
     pub fn from_loaded(loaded: LoadedKubeconfig) -> Self {
-        let LoadedKubeconfig { kubeconfig, files, context_sources, warnings } = loaded;
+        let LoadedKubeconfig { kubeconfig, searched, files, context_sources, warnings } = loaded;
         let current_context = kubeconfig.current_context.clone().filter(|c| !c.is_empty());
         let entries = kubeconfig
             .contexts
@@ -108,7 +109,7 @@ impl Catalog {
                 }
             })
             .collect();
-        Self { entries, current_context, files, warnings, credentials: Credentials(Arc::new(kubeconfig)) }
+        Self { entries, current_context, searched, files, warnings, credentials: Credentials(Arc::new(kubeconfig)) }
     }
 
     pub fn entries(&self) -> &[ClusterEntry] {
@@ -131,6 +132,11 @@ impl Catalog {
     /// The `current-context` value as written, even if no such context exists.
     pub fn current_context(&self) -> Option<&str> {
         self.current_context.as_deref()
+    }
+
+    /// Every kubeconfig path that was looked at, existing or not.
+    pub fn searched(&self) -> &[PathBuf] {
+        &self.searched
     }
 
     /// The kubeconfig files that were merged, in order.

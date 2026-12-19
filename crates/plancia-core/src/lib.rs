@@ -15,6 +15,6 @@ pub mod catalog;
 pub mod kubeconfig;
 pub mod session;
 
-pub use catalog::{Catalog, ClusterEntry, ConnectionState};
+pub use catalog::{Catalog, ClusterEntry, ConnectionState, display_path};
 pub use kubeconfig::{LoadWarning, LoadedKubeconfig};
 pub use session::{ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ServerVersion, SessionError};
