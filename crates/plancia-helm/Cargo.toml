@@ -1,0 +1,10 @@
+[package]
+name = "plancia-helm"
+description = "Helm release inspection for Plancia (stub until M5)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+plancia-core.workspace = true

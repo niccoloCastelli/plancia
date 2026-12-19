@@ -1,0 +1,239 @@
+# Kubernetes UI: name, spec and roadmap
+
+Dec 19, 2026 · @Niccolo
+
+## Name
+
+The project name is **Plancia**, with the project at `/home/nicco/rust/plancia` and the binary called `plancia`. Plancia is the Italian word for a ship’s bridge and also for a dashboard. Kubernetes is Greek for helmsman, so the name says what the app is: the place the helmsman steers from.
+
+All candidates below except the last two were free on crates.io on 19 December 2026. GitHub was not checked, because no GitHub account is linked to this project yet. A web search found no Kubernetes tool called Plancia.
+
+| Name | Meaning | For | Against | crates.io |
+| --- | --- | --- | --- | --- |
+| **Plancia** | Ship’s bridge, dashboard | Short, easy to type, fits both the nautical theme and the product | Not self-explanatory outside Italian | Free |
+| Nocchiero | Helmsman, a literal Italian translation of Kubernetes | Strong meaning | Long to type, hard to spell for non-Italians | Free |
+| Lente | Lens | Clear nod to OpenLens | Reads as a Lens clone, close to an existing brand | Free |
+| Coffa | Crow’s nest | Five letters, lookout metaphor | Obscure word | Free |
+| Vedetta | Lookout | Fits the monitoring side | Suggests monitoring only | Free |
+| Sestante | Sextant | Navigation instrument | Longer, less direct | Free |
+| Timone | Rudder, helm | Good metaphor | Confusing next to Helm, taken on crates.io | Taken |
+| Loupe | Small magnifying lens | Light, lens theme | Taken by a Rust profiling tool | Taken |
+
+Plancia was approved on 19 December 2026. The other rows record the alternatives considered.
+
+## Project goals
+
+The project delivers a native desktop Kubernetes client that covers the daily workflow of OpenLens, starts in well under a second, and stays light on memory. The targets below are proposals to measure against from the first milestone.
+
+| Goal | Target for 1.0 |
+| --- | --- |
+| Fast to load | Window visible in under 300 ms; first resource list from a reachable cluster in under 1.5 s |
+| Lightweight | One native binary, no Electron or webview; under 150 MB RAM with one cluster open and idle |
+| Feature rich | Browse, inspect, edit, delete, scale, restart, logs, exec and port-forward for every built-in kind and every CRD |
+| Hierarchical everywhere | Any resource row expands into its related resources, to any depth, from one shared relation graph |
+| Reusable UI | Every screen is assembled from one widget library; a new resource view needs configuration, not new widgets |
+| Automations | Saved, parameterised CLI recipes that run against a selected resource, locally or inside the cluster |
+| GitOps and packaging | Interactive Argo CD and Helm views that work with cluster access alone |
+| Cluster status | One dashboard for health, capacity, consumption and current problems |
+
+### Non-goals for 1.0
+
+- A plugin or extension marketplace.
+- A web or hosted version, accounts, or cloud sync.
+- Installing or managing monitoring stacks. The app reads metrics-server and, when present, Prometheus.
+- Replacing the `helm` CLI for chart rendering and installs.
+
+## Technical stack and architecture
+
+Plancia is a Cargo workspace in which the Kubernetes logic has no dependency on iced and the widget library has no dependency on Kubernetes. The app crate is the only place the two meet.
+
+*Diagram: Kubernetes logic and widgets meet only in the app crate (workspace architecture · 6 crates, 3 external layers)*
+
+Arrows point from a crate to what it depends on. The three integration crates build on `plancia-core`, and `plancia-ui` builds only on iced.
+
+### Stack
+
+Versions are the latest stable releases on crates.io on 19 December 2026.
+
+| Crate | Version | Role | Notes |
+| --- | --- | --- | --- |
+| [kube](https://crates.io/crates/kube) | 5.3.0 | Kubernetes client, watchers, exec, port-forward | Features `client`, `config`, `runtime`, `ws`, `rustls-tls`, `oidc`, `gzip`. Needs Rust 1.95 |
+| [k8s-openapi](https://crates.io/crates/k8s-openapi) | 0.29.0 | Typed Kubernetes API objects | Covers Kubernetes 1.33 to 1.37 ([kube.rs](https://kube.rs/kubernetes-version/)) |
+| [iced](https://crates.io/crates/iced) | 0.14.0 | UI | Features `tokio`, `canvas`, `highlighter`, `lazy`, `advanced`, `svg`. 0.14 adds a `table` widget, reactive rendering and headless testing ([release notes](https://github.com/iced-rs/iced/releases)) |
+| [iced\_term](https://crates.io/crates/iced_term) | 0.8.0 | Terminal widget for exec and automations | Built on iced 0.14 and alacritty\_terminal. To be evaluated in M3 |
+| tokio | 1.x | Async runtime shared by kube and iced |  |
+
+### Workspace crates
+
+| Crate | Depends on | Holds |
+| --- | --- | --- |
+| `plancia-core` | kube, k8s-openapi | Cluster sessions, API discovery, resource store, relation graph, metrics, logs, exec, port-forward |
+| `plancia-helm` | plancia-core | Release decoding, revision history, calls to the `helm` CLI |
+| `plancia-argocd` | plancia-core | Typed Argo CD custom resources, sync and rollback operations |
+| `plancia-automation` | plancia-core | Automation file format, parameter resolution, runners, run history |
+| `plancia-ui` | iced | Reusable widgets and theme. No Kubernetes types |
+| `plancia` | all of the above | The application: screens, navigation, settings, wiring |
+
+### Design rules
+
+1. **Everything is a dynamic resource first.** The store is keyed by cluster, group-version-kind and namespace, and holds `DynamicObject` values found through API discovery. Built-in kinds and CRDs take the same path. Typed structs are used only where a view needs specific fields.
+2. **Watch only what is on screen.** A watcher starts when a view or an expanded tree row needs a kind, and stops after a grace period once nothing uses it. Lists use metadata-only watches where the columns allow it. This is the main lever for startup time and memory.
+3. **Updates reach the UI in batches.** Watch events are merged in the store and delivered to iced through a subscription at most every 100 ms, so a rollout of hundreds of pods does not trigger hundreds of redraws.
+4. **Relations are data, not view code.** One relation graph answers the question of which resources are related to a given one. Every hierarchical view asks the graph, so a new relation shows up everywhere at once.
+5. **Views are descriptions.** A resource view is a declaration of columns, child relations, detail sections and actions. The generic table, tree and detail widgets render it.
+6. **No required external binaries for reading.** Browsing, logs, exec, port-forward, Helm release inspection and Argo CD status all go through the Kubernetes API. Kubeconfig exec plugins such as cloud login helpers are honoured through kube-rs.
+
+## Functional specification
+
+### Clusters and navigation
+
+- Clusters come from the default kubeconfig, `KUBECONFIG`, and any extra files or folders added in settings. Each context is one entry in a cluster catalog with a connection state.
+- Several clusters can be open at once, each in its own tab with its own watchers. Closing a tab stops them.
+- The sidebar follows the OpenLens grouping: Cluster, Nodes, Workloads, Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Access Control, Custom Resources, Automations.
+- A namespace filter and a text filter apply to every list. A command palette jumps to any kind, resource or action from the keyboard.
+
+### Resource views
+
+- Every kind gets a list with sortable and configurable columns, multi-select, age and status, updated live from watches.
+- Selecting a row opens a detail panel with a summary, conditions, labels and annotations, related resources, events for that object, and the YAML.
+- Actions on any resource: edit YAML with validation by server dry-run, apply, delete, copy name, and open related resources. Kind-specific actions: scale, restart rollout, pause and resume, trigger a CronJob, cordon and drain a node, reveal a Secret value.
+- Pods add live logs (follow, search, previous container, all containers of a workload), a shell through exec, and port-forward with a list of active forwards.
+- CRDs are listed by group, and their instances use the printer columns the CRD declares.
+
+### Hierarchical views
+
+Any row in any list expands in place into its related resources, and those rows expand again. The relation graph in `plancia-core` supplies the children, so the same accordion works on every screen.
+
+| Starting from | Expands to | Relation used |
+| --- | --- | --- |
+| Deployment | ReplicaSets, then Pods, then containers | Owner references |
+| StatefulSet, DaemonSet | Pods, then containers and PersistentVolumeClaims | Owner references, volume references |
+| CronJob | Jobs, then Pods | Owner references |
+| Service | EndpointSlices and Pods | Label selector |
+| Ingress, Gateway API routes | Services, then Pods | Backend references |
+| Pod | Containers, ConfigMaps, Secrets, PersistentVolumeClaims, ServiceAccount, Node | Spec references |
+| PersistentVolumeClaim | PersistentVolume, StorageClass, Pods that mount it | Binding, volume references |
+| HorizontalPodAutoscaler, PodDisruptionBudget | Target workload, then its tree | Scale target, selector |
+| Node | Pods on the node | `spec.nodeName` |
+| Namespace | Workloads, then their trees | Namespace |
+| RoleBinding, ClusterRoleBinding | Role and subjects | Role and subject references |
+| Custom resource | Anything it owns | Owner references |
+| Helm release | Resources in its manifest, then their trees | Release manifest |
+| Argo CD ApplicationSet | Applications, then managed resources, then their trees | Owner references, `status.resources` |
+
+A parent row shows a rolled-up status of its children, for example 3 of 4 pods ready with one in CrashLoopBackOff, so problems are visible before expanding.
+
+### Reusable UI components
+
+`plancia-ui` is a standalone widget crate with a gallery example for developing widgets without a cluster.
+
+| Component | Used for |
+| --- | --- |
+| Resource table | Every list. Virtualised rows, sorting, column chooser, multi-select |
+| Tree row and accordion | Hierarchy inside any table, with lazy loading of children |
+| Detail panel | Sections, key-value grids, condition lists, label chips |
+| YAML editor | View, edit and diff, with syntax highlighting |
+| Log viewer | Virtualised, follow mode, search, timestamps, wrap |
+| Terminal | Exec sessions and automation output |
+| Charts | Sparkline, gauge, stacked bar, time series, drawn on canvas |
+| Status badge and health roll-up | One vocabulary for phase, health and sync state on every screen |
+| Command palette, toasts, confirm dialog, tabs and split panes | Application chrome |
+
+### Automations
+
+An automation is a saved, parameterised command recipe that can be run again on any matching resource. This section reads “CLI automations to run in cluster” as covering four run modes.
+
+| Run mode | What it does | Example |
+| --- | --- | --- |
+| Local | Runs a local command with the selected cluster context and namespace set | `kubectl`, `stern`, a custom script |
+| Exec | Runs a command in a container of the selected Pod | Dump environment, open a database shell |
+| Ephemeral pod | Starts a temporary Pod or Job from an image, streams output, cleans up | Network debugging, a one-off migration |
+| Debug container | Attaches an ephemeral container to a running Pod | Tools for a distroless image |
+
+- Automations are YAML files in `~/.config/plancia/automations/`, so they can be kept in Git and shared. That folder holds global automations, which are available in every cluster. An automation can instead be scoped to one cluster, in which case it lives in a folder for that cluster context and shows only there. The automation list marks each entry as global or per cluster, and one action copies an automation to another cluster, promotes it to global, or copies its YAML to the clipboard for pasting elsewhere. When a cluster automation has the same name as a global one, the cluster version wins.
+- Parameters are typed inputs with defaults taken from the selected resource, such as its name, namespace, labels or a container name.
+- An automation declares which kinds it applies to and then appears in the context menu of those resources and in the command palette.
+- Output streams to a terminal panel. Every run is recorded with its parameters, exit code and output.
+- An automation marked destructive asks for confirmation and shows the fully resolved command first.
+
+```yaml
+name: Postgres shell
+appliesTo: [Pod]
+matchLabels: { app.kubernetes.io/name: postgresql }
+mode: exec
+params:
+  - name: database
+    default: postgres
+command: ["psql", "-U", "postgres", "{{ params.database }}"]
+interactive: true
+```
+
+### Argo CD view
+
+Argo CD stores Applications, ApplicationSets and AppProjects as custom resources, so the view needs only Kubernetes access to the cluster where Argo CD runs. No Argo CD token or API endpoint is needed for the first version.
+
+- Application list with sync status, health, project, destination, target revision and last sync result, grouped by project or ApplicationSet.
+- Application detail with the resource tree, per-resource sync and health, the current operation and its messages, and deployment history.
+- Actions: sync with options for prune, selected resources and dry run, hard and normal refresh, terminate a running operation, rollback to a history entry. These work by patching the Application resource, the same mechanism Argo CD itself uses.
+- When an Application deploys to a cluster that is also in the catalog, its resources open in that cluster’s views.
+- A rendered diff of desired against live state needs the Argo CD API server. It is planned after 1.0, through a port-forward to that server.
+
+### Helm view
+
+Helm keeps each release revision as a Secret of type `helm.sh/release.v1`, and Helm 4 kept the same format ([migration notes](https://computingforgeeks.com/migrate-helm-3-to-helm-4-kubernetes/)). Plancia decodes those Secrets directly, so reading needs no `helm` binary.
+
+- Release list across namespaces with chart, chart version, app version, status, revision and last update.
+- Release detail with revision history, user-supplied and computed values, rendered manifest, notes, and the live resource tree.
+- Diff of values and manifest between any two revisions.
+- Actions: rollback, uninstall, upgrade with edited values. These call the `helm` CLI when it is installed and are disabled with an explanation when it is not.
+- Installing new charts from repositories or OCI registries is planned after 1.0.
+
+### Cluster status view
+
+The cluster page answers three questions on one screen: is the cluster healthy, how full is it, and what is wrong right now.
+
+- **Health**: API server readiness checks, Kubernetes version, node conditions, and counts of unhealthy workloads.
+- **Capacity and consumption**: CPU and memory per cluster and per node as capacity, requests, limits and actual usage, plus pod counts against node limits. Usage comes from metrics-server.
+- **History**: sparklines from samples kept in memory while the app is open. When a Prometheus endpoint is configured, history comes from Prometheus instead. Prometheus support is the last feature milestone, M8, built once everything else works.
+- **Problems**: a live list of warning events, pods that were OOM-killed, are crash-looping, pending or failing to pull images, and workloads below their desired replica count. Each entry opens the resource. OOM kills get their own group at the top of the list, with the container, its memory limit, last usage, restart count and time of the last kill. A container counts as OOM-killed when its last termination reason is OOMKilled, and node-level kills are picked up from OOM events. An OOM badge also shows on the pod row in every list and rolls up to its ReplicaSet, workload, node and namespace, and every pod list has an OOM-killed filter.
+- **Top consumers**: namespaces, workloads and pods ranked by CPU and memory.
+- The page degrades gracefully without metrics-server: capacity and requests still show, and usage is marked unavailable.
+
+## Development steps
+
+Development runs in ten milestones, each ending in something usable and each with one exit test. The engine and the reusable widgets come first, because Helm, Argo CD, automations and the cluster page are all built from them.
+
+| Milestone | Scope | Done when |
+| --- | --- | --- |
+| M0 Foundation | Workspace and crates, CI with fmt, clippy and tests, app shell with sidebar and tabs, kubeconfig loading, cluster catalog, connection state, theme | The app opens, connects to a chosen context and shows its version and namespaces |
+| M1 Resource engine | API discovery, dynamic watcher store with on-demand start and stop, batched updates, resource table, namespace and text filters, read-only detail panel and YAML | Any built-in kind or CRD can be browsed live, and a list of 5,000 pods scrolls smoothly |
+| M2 Hierarchy | Relation graph, tree rows, status roll-up, view descriptions for workloads, network, storage and nodes | Deployment to ReplicaSet to Pod, CronJob to Job to Pod, Service to Pod and Node to Pod all expand in place |
+| M3 Operations | YAML edit with dry-run and apply, delete, scale, restart, cordon and drain, logs, exec terminal, port-forward, events | A normal working day needs no `kubectl` for these tasks |
+| M4 Cluster status | Health checks, capacity against requests, limits and usage, in-memory history, problems list, top consumers | The cluster page loads in under 2 s and matches `kubectl top` |
+| M5 Helm | Release decoding, list, detail, revision diff, resource tree, rollback, uninstall and upgrade through the CLI | A release can be inspected without `helm` installed and rolled back with it |
+| M6 Argo CD | Applications, ApplicationSets and projects, resource tree, sync, refresh, terminate, rollback | An out-of-sync Application can be found, synced and watched to healthy |
+| M7 Automations | File format, parameters, four run modes, global and per-cluster scope with copy between clusters, context menu and palette entries, run history, editor | A saved automation runs on a selected Pod with one action |
+| M8 Prometheus | Prometheus endpoint per cluster in settings, auto-detection of an in-cluster Prometheus through a port-forward, history charts for cluster, node, workload and pod from Prometheus queries, fallback to in-memory samples | With Prometheus configured, the cluster page and pod details show at least 24 hours of CPU and memory history |
+| M9 Release 1.0 | Settings, keyboard shortcuts, command palette polish, performance budget checks in CI, packaging for Linux and then macOS, user documentation | The performance targets hold on a real cluster and an installable package exists |
+
+Testing follows the crate split. `plancia-core` is tested against a local kind or k3d cluster in CI. `plancia-ui` uses the headless testing that iced 0.14 provides. Startup time and memory are measured from M1 onward so regressions show early.
+
+## Risks and open questions
+
+| Risk | Effect | Mitigation |
+| --- | --- | --- |
+| iced is pre-1.0 and changes its API between releases | Upgrades cost rework | Pin 0.14 and keep all iced code in `plancia-ui` and the app crate |
+| Very large lists | Slow scrolling or high memory | Virtualised table built in M1 with the 5,000 pod test, metadata-only watches |
+| Terminal widget maturity | Exec and automation output depend on it | Evaluate `iced_term` early in M3, with a plain log-style fallback |
+| Helm write actions need the `helm` CLI | Rollback and upgrade are unavailable without it | Read path is native, and the UI states clearly when the CLI is missing |
+| Argo CD diff needs its API server | No rendered diff in 1.0 | Show per-resource sync state first and add the diff after 1.0 |
+| No metrics-server in a cluster | No usage figures | Show capacity and requests, and mark usage as unavailable |
+
+### Open questions
+
+- [x] Name: decided, Plancia.
+- [ ] Platforms: decided. Linux first, then macOS. Windows is not a target unless requested later.
+- [ ] iced version: decided. mdedit uses iced 0.14, the same as Plancia, so widgets and theme code can be shared between the two projects.
+- [ ] Automations: decided. The four-mode reading of automations is confirmed, with global and per-cluster scope and easy copying between clusters.
+- [ ] Licence: decided, GPL-3.0. Plancia is open source, closed-source forks are not allowed, and anyone may sell copies as long as they pass on the source under the GPL. A source-available non-commercial licence was considered and not chosen. A contributor agreement keeps the author free to relicense. The dependencies (kube under Apache-2.0, iced under MIT) are compatible. The name can now be reserved on crates.io and GitHub.
+- [ ] Prometheus: decided. A Prometheus connection is in 1.0, as the last feature milestone after everything else works.

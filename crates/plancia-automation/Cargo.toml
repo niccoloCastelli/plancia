@@ -1,0 +1,10 @@
+[package]
+name = "plancia-automation"
+description = "Saved, parameterised command recipes for Plancia (stub until M7)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+plancia-core.workspace = true
