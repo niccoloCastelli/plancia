@@ -29,8 +29,9 @@ pub fn side_panel<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let title = title.into();
     let room = width - SPACE_4 - SPACE_3 - ICON_BUTTON - SPACE_2;
-    let (shown, cut) = crate::table::fit(title.clone().into(), room, HEADING * 0.56);
-    let name: Element<'a, M> = text(shown.into_owned())
+    // Measured with the font, not estimated: one title is cheap.
+    let (shown, cut) = crate::measure::fit(&title, HEADING, font::UI_SEMIBOLD, room);
+    let name: Element<'a, M> = text(shown)
         .size(HEADING)
         .font(font::UI_SEMIBOLD)
         .color(theme.color(T::Text))
