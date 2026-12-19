@@ -2,7 +2,7 @@
 //! to an [`Element`], generic over the application's message type.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, row, scrollable, svg, text, tooltip};
+use iced::widget::{Space, button, column, container, row, scrollable, svg, text};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::font;
@@ -101,9 +101,45 @@ pub fn text_button<'a, M: Clone + 'a>(
     kind: Btn,
     on_press: Option<M>,
 ) -> Element<'a, M> {
+    // A destructive button always carries the bin before its label.
+    let glyph = (kind == Btn::Danger).then_some(Icon::Trash2);
+    labelled_button(theme, glyph, label, kind, on_press)
+}
+
+/// A button with a 16 px icon before its label: 28 px tall, `space-3` at
+/// the sides. The icon takes the label's colour, hover included.
+pub fn labelled_button<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    glyph: Option<Icon>,
+    label: impl Into<String>,
+    kind: Btn,
+    on_press: Option<M>,
+) -> Element<'a, M> {
     let weight = if matches!(kind, Btn::Primary | Btn::Danger) { font::UI_SEMIBOLD } else { font::UI_MEDIUM };
-    button(text(label.into()).size(UI).font(weight).wrapping(Wrapping::None))
-        .padding(Padding::from([5.0, SPACE_3]))
+    let enabled = on_press.is_some();
+    let mut content = row![].spacing(SPACE_2).align_y(Alignment::Center);
+    if let Some(glyph) = glyph {
+        // The colour the label has at rest; a filled button's label does
+        // not change on hover, and the quiet Delete's icon follows it.
+        let token = match kind {
+            Btn::Primary => T::OnAccent,
+            Btn::Danger => T::DangerText,
+            Btn::Secondary => T::Text,
+            Btn::Ghost => T::TextSecondary,
+        };
+        let alpha = if enabled { 1.0 } else { DISABLED_ALPHA };
+        let hovered = if kind == Btn::Danger { T::OnDanger } else { token };
+        content = content.push(svg(glyph.handle()).width(ICON_MD).height(ICON_MD).style(move |_, status| svg::Style {
+            color: Some(iced::Color {
+                a: alpha,
+                ..theme.color(if status == svg::Status::Hovered { hovered } else { token })
+            }),
+        }));
+    }
+    content = content.push(text(label.into()).size(UI).font(weight).wrapping(Wrapping::None));
+    button(container(content).center_y(Length::Fill))
+        .height(CONTROL_HEIGHT)
+        .padding(Padding::from([0.0, SPACE_3]))
         .style(style::btn(theme, kind))
         .on_press_maybe(on_press)
         .into()
@@ -116,21 +152,25 @@ pub fn icon_button<'a, M: Clone + 'a>(
     tip: impl Into<String>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let b = button(container(icon(theme, glyph, 16.0, T::TextSecondary)).center(Length::Fill))
-        .width(28)
-        .height(28)
+    icon_button_with_keys(theme, glyph, tip, None, on_press)
+}
+
+/// [`icon_button`] whose tooltip also shows the button's shortcut as key
+/// caps.
+pub fn icon_button_with_keys<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    glyph: Icon,
+    tip: impl Into<String>,
+    shortcut: Option<&str>,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let b = button(container(icon(theme, glyph, ICON_MD, T::TextSecondary)).center(Length::Fill))
+        .width(CONTROL_HEIGHT)
+        .height(CONTROL_HEIGHT)
         .padding(0)
         .style(style::btn(theme, Btn::Ghost))
         .on_press_maybe(on_press);
-    tooltip(
-        b,
-        container(text(tip.into()).size(UI_SMALL))
-            .padding(Padding::from([SPACE_1, SPACE_2]))
-            .style(style::popover(theme, RADIUS_SM)),
-        tooltip::Position::Bottom,
-    )
-    .delay(std::time::Duration::from_millis(500))
-    .into()
+    crate::tip::tip_with_keys(theme, b, tip, shortcut)
 }
 
 /// A bordered panel with a heading row and a body.

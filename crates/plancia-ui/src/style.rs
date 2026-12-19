@@ -5,7 +5,7 @@ use iced::overlay::menu;
 use iced::widget::{button, container, pick_list, scrollable, svg, text_editor, text_input};
 use iced::{Background, Border, Color, Shadow, Vector, border};
 
-use crate::space::{RADIUS_FULL, RADIUS_LG, RADIUS_MD, RADIUS_SM};
+use crate::space::{DISABLED_ALPHA, RADIUS_FULL, RADIUS_MD, RADIUS_SM, SHADOW_BLUR, SHADOW_OFFSET_Y};
 use crate::status::Status;
 use crate::theme::{ColorToken as T, Theme};
 
@@ -52,7 +52,7 @@ pub fn popover(theme: &Theme, radius: f32) -> impl Fn(&iced::Theme) -> container
         background: Some(theme.color(T::SurfaceRaised).into()),
         text_color: Some(theme.color(T::Text)),
         border: Border { color: theme.color(T::Border), width: 1.0, radius: radius.into() },
-        shadow: Shadow { color: theme.shadow, offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
+        shadow: Shadow { color: theme.shadow, offset: Vector::new(0.0, SHADOW_OFFSET_Y), blur_radius: SHADOW_BLUR },
         snap: true,
     }
 }
@@ -135,17 +135,17 @@ pub fn btn(theme: &Theme, kind: Btn) -> impl Fn(&iced::Theme, button::Status) ->
                 Color::TRANSPARENT,
             ),
             Btn::Secondary => (
-                Some(theme.color(if hovered { T::SurfaceRaised } else { T::Surface })),
+                Some(theme.color(if hovered { T::SurfaceHover } else { T::Surface })),
                 theme.color(T::Text),
-                theme.color(if hovered { T::BorderStrong } else { T::Border }),
+                theme.color(T::BorderStrong),
             ),
             // Quiet until hovered: a soft fill and an outline, then solid.
             Btn::Danger if hovered => {
-                (Some(theme.color(T::DangerHover)), theme.color(T::OnAccent), theme.color(T::DangerHover))
+                (Some(theme.color(T::DangerFill)), theme.color(T::OnDanger), theme.color(T::DangerFill))
             }
             Btn::Danger => (Some(theme.color(T::DangerSoft)), theme.color(T::DangerText), theme.color(T::DangerBorder)),
             Btn::Ghost => (
-                hovered.then(|| theme.color(T::SurfaceRaised)),
+                hovered.then(|| theme.color(T::SurfaceHover)),
                 theme.color(if hovered { T::Text } else { T::TextSecondary }),
                 Color::TRANSPARENT,
             ),
@@ -158,8 +158,9 @@ pub fn btn(theme: &Theme, kind: Btn) -> impl Fn(&iced::Theme, button::Status) ->
             snap: true,
         };
         if status == button::Status::Disabled {
-            style.text_color = with_alpha(style.text_color, 0.4);
-            style.background = style.background.map(|b| b.scale_alpha(0.4));
+            style.text_color = with_alpha(style.text_color, DISABLED_ALPHA);
+            style.background = style.background.map(|b| b.scale_alpha(DISABLED_ALPHA));
+            style.border.color = with_alpha(style.border.color, DISABLED_ALPHA);
         }
         style
     }
@@ -200,9 +201,9 @@ pub fn nav_item(theme: &Theme, selected: bool) -> impl Fn(&iced::Theme, button::
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let bg = if selected {
-            Some(theme.color(T::AccentSoft))
+            Some(theme.color(T::Selected))
         } else if hovered {
-            Some(theme.color(T::SurfaceRaised))
+            Some(theme.color(T::ChromeHover))
         } else {
             None
         };
@@ -221,7 +222,7 @@ pub fn row_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> but
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: hovered.then(|| theme.color(T::SurfaceRaised).into()),
+            background: hovered.then(|| theme.color(T::RowHover).into()),
             text_color: theme.color(T::Text),
             border: border::rounded(RADIUS_MD),
             shadow: Shadow::default(),
@@ -320,43 +321,62 @@ pub fn segment(theme: &Theme, active: bool) -> impl Fn(&iced::Theme, button::Sta
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let background = if active {
-            Some(theme.color(T::AccentSoft))
+            Some(theme.color(T::Selected))
         } else if hovered {
-            Some(theme.color(T::SurfaceRaised))
+            Some(theme.color(T::ChromeHover))
         } else {
             None
         };
         button::Style {
             background: background.map(Background::Color),
             text_color: theme.color(if active || hovered { T::Text } else { T::TextSecondary }),
-            border: border::rounded(RADIUS_MD),
+            border: border::rounded(RADIUS_SM),
             shadow: Shadow::default(),
             snap: true,
         }
     }
 }
 
+/// The track a segmented control's segments sit in: `bg-subtle` with a
+/// hairline and `radius-md` corners.
+pub fn segment_track(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::BgSubtle).into()),
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_MD.into() },
+        ..Default::default()
+    }
+}
+
 /// A single-line text field.
 pub fn text_field(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style + '_ {
+    field(theme, false)
+}
+
+/// A text field: `bg` fill and a `border-strong` line at rest, `text-muted`
+/// under the pointer. `invalid` gives it the `danger-border` line. Focus
+/// is the ring: iced draws nothing outside a field, so the ring is the
+/// field's own outline, 2 px in `focus-ring`.
+pub fn field(theme: &Theme, invalid: bool) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style + '_ {
     move |_, status| {
         let focused = matches!(status, text_input::Status::Focused { .. });
         let hovered = matches!(status, text_input::Status::Hovered);
+        let disabled = matches!(status, text_input::Status::Disabled);
+        let (line, width) = if focused {
+            (T::FocusRing, crate::space::FOCUS_RING_WIDTH)
+        } else if invalid {
+            (T::DangerBorder, 1.0)
+        } else if hovered {
+            (T::TextMuted, 1.0)
+        } else {
+            (T::BorderStrong, 1.0)
+        };
+        let fade = |color: Color| if disabled { with_alpha(color, DISABLED_ALPHA) } else { color };
         text_input::Style {
-            background: theme.color(T::Surface).into(),
-            border: Border {
-                color: theme.color(if focused {
-                    T::Accent
-                } else if hovered {
-                    T::BorderStrong
-                } else {
-                    T::Border
-                }),
-                width: 1.0,
-                radius: RADIUS_MD.into(),
-            },
-            icon: theme.color(T::TextMuted),
-            placeholder: theme.color(T::TextMuted),
-            value: theme.color(T::Text),
+            background: theme.color(T::Bg).into(),
+            border: Border { color: fade(theme.color(line)), width, radius: RADIUS_MD.into() },
+            icon: fade(theme.color(T::TextMuted)),
+            placeholder: fade(theme.color(T::TextMuted)),
+            value: fade(theme.color(T::Text)),
             selection: theme.color(T::Selection),
         }
     }
@@ -372,7 +392,7 @@ pub fn select(theme: &Theme) -> impl Fn(&iced::Theme, pick_list::Status) -> pick
             handle_color: theme.color(T::TextSecondary),
             background: theme.color(T::Surface).into(),
             border: Border {
-                color: theme.color(if active { T::BorderStrong } else { T::Border }),
+                color: theme.color(if active { T::TextMuted } else { T::BorderStrong }),
                 width: 1.0,
                 radius: RADIUS_MD.into(),
             },
@@ -387,8 +407,8 @@ pub fn select_menu(theme: &Theme) -> impl Fn(&iced::Theme) -> menu::Style + '_ {
         border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_MD.into() },
         text_color: theme.color(T::Text),
         selected_text_color: theme.color(T::Text),
-        selected_background: theme.color(T::AccentSoft).into(),
-        shadow: Shadow { color: theme.shadow, offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
+        selected_background: theme.color(T::MenuHover).into(),
+        shadow: Shadow { color: theme.shadow, offset: Vector::new(0.0, SHADOW_OFFSET_Y), blur_radius: SHADOW_BLUR },
     }
 }
 
@@ -430,8 +450,8 @@ pub fn menu_item(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> butt
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let disabled = status == button::Status::Disabled;
         button::Style {
-            background: hovered.then(|| theme.color(T::AccentSoft).into()),
-            text_color: if disabled { with_alpha(theme.color(T::Text), 0.4) } else { theme.color(T::Text) },
+            background: hovered.then(|| theme.color(T::MenuHover).into()),
+            text_color: if disabled { with_alpha(theme.color(T::Text), DISABLED_ALPHA) } else { theme.color(T::Text) },
             border: border::rounded(RADIUS_SM),
             shadow: Shadow::default(),
             snap: true,
@@ -478,7 +498,7 @@ pub fn scrim(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
 
 /// A dialog: a raised surface with a shadow.
 pub fn dialog(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
-    popover(theme, RADIUS_LG)
+    popover(theme, RADIUS_MD)
 }
 
 /// An avatar: a rounded square in the colour of its name. `dim` for one
@@ -533,7 +553,7 @@ pub fn rail_button(theme: &Theme, active: bool) -> impl Fn(&iced::Theme, button:
 pub fn star(theme: &Theme, on: bool) -> impl Fn(&iced::Theme, svg::Status) -> svg::Style + '_ {
     move |_, status| svg::Style {
         color: Some(theme.color(match (on, status) {
-            (true, _) => T::WarningText,
+            (true, _) => T::Warning,
             (false, svg::Status::Hovered) => T::Text,
             (false, svg::Status::Idle) => T::TextMuted,
         })),
