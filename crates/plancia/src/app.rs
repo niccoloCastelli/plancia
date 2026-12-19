@@ -907,7 +907,12 @@ impl App {
             }
             Effect::ListOpened => {
                 trace::mark("list opened");
-                operation::scroll_to(table_id(), AbsoluteOffset { x: Some(0.0), y: Some(0.0) })
+                // Draw again once the list has loaded long enough to say so.
+                let delay = crate::browser::LOADING_DELAY + std::time::Duration::from_millis(20);
+                let wake = Task::perform(async move { tokio::time::sleep(delay).await }, move |()| {
+                    Message::Browse(id, Action::Woke)
+                });
+                Task::batch([operation::scroll_to(table_id(), AbsoluteOffset { x: Some(0.0), y: Some(0.0) }), wake])
             }
             Effect::LoadColumns(kind) => Task::perform(
                 async move {

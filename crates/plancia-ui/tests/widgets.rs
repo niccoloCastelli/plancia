@@ -459,3 +459,27 @@ fn toasts_stack_and_can_be_dismissed() {
     gallery.update(Message::DismissToast(failure));
     assert_eq!(gallery.toasts.shown().len(), 1);
 }
+
+#[test]
+fn a_loading_table_shows_its_header_and_an_empty_state_its_way_on() -> Result<(), Error> {
+    let columns = [Column::new("Name", ColumnWidth::Fill(1)), Column::new("Age", ColumnWidth::Fixed(80.0)).right()];
+    let table: Element<'_, ()> = Table::new(Theme::dark(), &columns, 0, |_| Vec::new()).loading(true).view();
+    let mut ui = simulator(table);
+    ui.find("NAME")?;
+    ui.find("AGE")?;
+
+    let clear =
+        widget::text_button(Theme::dark(), "Clear the filter", plancia_ui::style::Btn::Secondary, Some("clear"));
+    let state: Element<'_, &str> = plancia_ui::empty::empty(
+        Theme::dark(),
+        plancia_ui::Icon::Search,
+        "Nothing matches \u{201c}zz\u{201d}",
+        "None of the 40 pods contains it.",
+        Some(clear),
+    );
+    let mut ui = simulator(state);
+    ui.find("None of the 40 pods contains it.")?;
+    ui.click("Clear the filter")?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), ["clear"]);
+    Ok(())
+}

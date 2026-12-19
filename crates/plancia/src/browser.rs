@@ -144,6 +144,10 @@ impl Detail {
     }
 }
 
+/// How long a list loads before it shows as loading: a quick list should
+/// not flash a skeleton.
+pub const LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// One row of the list.
 #[derive(Debug)]
 pub struct Row {
@@ -194,6 +198,8 @@ pub struct List {
     /// How many of the watches are reading their list again after a
     /// refresh. The rows stay while they do.
     refreshing: usize,
+    /// When the list was opened, to show it as loading only after a moment.
+    opened: std::time::Instant,
     /// Keep the watches running; dropping the list releases them.
     _handles: Vec<WatchHandle>,
 }
@@ -253,6 +259,7 @@ impl List {
             filter: filter.trim().to_lowercase(),
             statuses: Vec::new(),
             refreshing: 0,
+            opened: std::time::Instant::now(),
             _handles: handles,
             scope,
         };
@@ -331,6 +338,12 @@ impl List {
             None => order.sort_by(|&a, &b| rows[a as usize].key.cmp(&rows[b as usize].key)),
         }
         self.order = order;
+    }
+
+    /// The first list has been loading for longer than [`LOADING_DELAY`]:
+    /// time to say so.
+    pub fn loading_long(&self) -> bool {
+        self.status == WatchStatus::Loading && self.opened.elapsed() >= LOADING_DELAY
     }
 
     /// The list is being read again after a refresh.
@@ -492,6 +505,9 @@ pub enum Action {
     Property(usize, text_editor::Action),
     /// Read the list on screen from the cluster again.
     Refresh,
+    /// A moment after a list opened: time to draw it again, as loading if
+    /// it still is.
+    Woke,
     /// Empty the text filter.
     ClearFilter,
     /// Copy the whole YAML.
@@ -694,6 +710,7 @@ impl Browser {
                 | Action::Run(_)
                 | Action::ClearSelection
                 | Action::YamlScrolled(_)
+                | Action::Woke
                 | Action::Refresh
                 | Action::DismissToast(_)
                 | Action::HoverToast(..)
@@ -793,6 +810,7 @@ impl Browser {
                 }
                 Effect::None
             }
+            Action::Woke => Effect::None,
             Action::Refresh => {
                 if let (Some(store), Some(list)) = (&self.store, &mut self.list) {
                     for query in &list.scope.queries {

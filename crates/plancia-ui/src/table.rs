@@ -162,6 +162,10 @@ pub struct Table<'a, M> {
     focused: bool,
     /// The row with the focus ring: the one the keyboard is on.
     ring: Option<usize>,
+    /// Draw bars in place of rows: the first list is still being read.
+    loading: bool,
+    /// Draw a line along the top: the list is being read again.
+    refreshing: bool,
     id: Option<Id>,
     on_sort: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_select: Option<Box<dyn Fn(usize) -> M + 'a>>,
@@ -189,6 +193,8 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             selected: Box::new(|_| false),
             focused: true,
             ring: None,
+            loading: false,
+            refreshing: false,
             id: None,
             on_sort: None,
             on_select: None,
@@ -254,6 +260,22 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
         self
     }
 
+    /// Show the table as loading for the first time: the header, and in
+    /// place of rows as many skeleton rows as fit, with flat bars where
+    /// the cells will be. Rows that are already shown are never replaced
+    /// by this: use [`Table::refreshing`] for them.
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// The list is being read again: the rows stay and a line in the info
+    /// colour runs along the top edge.
+    pub fn refreshing(mut self, refreshing: bool) -> Self {
+        self.refreshing = refreshing;
+        self
+    }
+
     /// Called with the new vertical offset and the height of the rows in
     /// view when the body scrolls. Without it the table cannot know which
     /// rows are in view.
@@ -287,6 +309,8 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             selected,
             focused,
             ring,
+            loading,
+            refreshing,
             id,
             on_sort,
             on_select,
@@ -342,6 +366,32 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 header = header.push(container(title).width(*width).clip(true));
             }
             let header = container(header).width(Length::Fill).style(style::table_head(theme));
+            // The edge under the header: a hairline, or the refresh line.
+            let edge: Element<'a, M> = if refreshing {
+                container(Space::new()).width(Length::Fill).height(2).style(style::refresh_line(theme)).into()
+            } else {
+                widget::divider_h(theme)
+            };
+            if loading {
+                let fit = ((size.height - TABLE_HEADER_HEIGHT) / ROW_HEIGHT).floor().max(1.0) as usize;
+                let mut bars = column![];
+                for index in 0..fit {
+                    let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
+                    for (at, (column, width)) in columns.iter().zip(&widths).enumerate() {
+                        // Bars of varied length, the same on every draw.
+                        let share = [0.72, 0.5, 0.86, 0.6, 0.44][(index * 3 + at) % 5];
+                        let bar = container(Space::new()).width(width * share).height(8).style(style::skeleton(theme));
+                        let cell = container(bar).width(*width);
+                        line = line.push(match column.align {
+                            Align::Left => cell,
+                            Align::Right => cell.align_right(*width),
+                        });
+                    }
+                    bars =
+                        bars.push(container(line).center_y(ROW_HEIGHT - BORDER_WIDTH)).push(widget::divider_h(theme));
+                }
+                return column![header, edge, bars].width(Length::Fill).height(Length::Fill).into();
+            }
 
             let range = visible_rows(offset, size.height - TABLE_HEADER_HEIGHT - BORDER_WIDTH, rows);
             let above = range.start as f32 * ROW_HEIGHT;
@@ -392,7 +442,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     .into(),
                 None => body.into(),
             };
-            column![header, widget::divider_h(theme), body].width(Length::Fill).height(Length::Fill).into()
+            column![header, edge, body].width(Length::Fill).height(Length::Fill).into()
         })
         .into()
     }

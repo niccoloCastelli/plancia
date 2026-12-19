@@ -716,6 +716,7 @@ impl Gallery {
         let t = self.theme();
         let retry = widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Pressed("Retry")));
         let banners = column![
+            widget::banner(t, Banner::Success, "The kubeconfig was imported.", None),
             widget::banner(t, Banner::Info, "2 kubeconfig files loaded.", None),
             widget::banner(t, Banner::Warning, "~/.kube/broken.yaml was skipped: it is not valid YAML.", None),
             widget::banner(

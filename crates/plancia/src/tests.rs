@@ -904,7 +904,13 @@ fn a_built_in_kind_is_browsed_live() {
     // The section offers the kinds the cluster serves, and opens the first.
     drive(&mut app, |ui| ui.click("Pods").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
-    shows(&app, &["Pods", "Deployments", "Loading pods..."]);
+    shows(&app, &["Pods", "Deployments"]);
+    // A list that is still loading after a moment shows its header over
+    // bars where the rows will be.
+    std::thread::sleep(crate::browser::LOADING_DELAY);
+    assert!(list(&app, id).loading_long());
+    shows(&app, &["NAME", "NAMESPACE", "STATUS"]);
+    hides(&app, &["No pods"]);
     hides(&app, &["StatefulSets", "CronJobs"]);
     pump_live(&runtime, &mut app, id);
     shows(&app, &["40", "NAME", "NAMESPACE", "READY", "STATUS", "RESTARTS", "NODE", "AGE"]);
@@ -1120,7 +1126,8 @@ fn a_forbidden_kind_says_so_and_discovery_failures_can_be_retried() {
     shows(&app, &["Pods", "0"]);
     let WatchStatus::Failed(error) = &list(&app, id).status else { unreachable!() };
     assert!(error.starts_with("not allowed to watch pods (403 Forbidden)"), "{error}");
-    shows(&app, &[&format!("{error}. Trying again.")]);
+    shows(&app, &[&format!("{error}."), "Retry"]);
+    hides(&app, &["No pods"]);
 
     // A discovery that fails shows why, with a way to try again.
     let failure = SessionError::Timeout { server: server.url.clone(), after: Duration::from_secs(15) };

@@ -202,8 +202,9 @@ pub fn banner<'a, M: 'a>(
 ) -> Element<'a, M> {
     let (glyph, token) = match kind {
         Banner::Info => (Icon::Info, T::Info),
-        Banner::Warning => (Icon::TriangleAlert, T::WarningText),
+        Banner::Warning => (Icon::TriangleAlert, T::Warning),
         Banner::Error => (Icon::CircleAlert, T::Danger),
+        Banner::Success => (Icon::CircleCheck, T::Success),
     };
     let mut content = row![icon(theme, glyph, 16.0, token), text(message.into()).size(UI).width(Length::Fill),]
         .spacing(SPACE_2)

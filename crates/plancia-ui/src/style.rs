@@ -62,23 +62,27 @@ pub enum Banner {
     Info,
     Warning,
     Error,
+    Success,
 }
 
+/// A banner: a solid soft ground in the status colour, text in the text
+/// colour. Only an error is outlined.
 pub fn banner(theme: &Theme, kind: Banner) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| {
-        let (bg, fg, line) = match kind {
-            Banner::Info => (theme.color(T::BgSubtle), theme.color(T::Text), theme.color(T::Border)),
-            Banner::Warning => (theme.color(T::WarningSoft), theme.color(T::Warning), theme.color(T::Border)),
-            Banner::Error => (
-                with_alpha(theme.color(T::Danger), 0.10),
-                theme.color(T::Text),
-                with_alpha(theme.color(T::Danger), 0.45),
-            ),
+        let (ground, line) = match kind {
+            Banner::Info => (T::InfoSoft, None),
+            Banner::Warning => (T::WarningSoft, None),
+            Banner::Error => (T::DangerSoft, Some(T::DangerLine)),
+            Banner::Success => (T::SuccessSoft, None),
         };
         container::Style {
-            background: Some(bg.into()),
-            text_color: Some(fg),
-            border: Border { color: line, width: 1.0, radius: RADIUS_MD.into() },
+            background: Some(theme.color(ground).into()),
+            text_color: Some(theme.color(T::Text)),
+            border: Border {
+                color: line.map_or(Color::TRANSPARENT, |token| theme.color(token)),
+                width: if line.is_some() { 1.0 } else { 0.0 },
+                radius: RADIUS_MD.into(),
+            },
             ..Default::default()
         }
     }
@@ -793,4 +797,18 @@ pub fn copy_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> bu
             snap: true,
         }
     }
+}
+
+/// A flat bar that stands for a cell while a table loads: no shimmer.
+pub fn skeleton(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::NeutralSoft).into()),
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: 2.0.into() },
+        ..Default::default()
+    }
+}
+
+/// The line along the top of a table while it is read again.
+pub fn refresh_line(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style { background: Some(theme.color(T::Info).into()), ..Default::default() }
 }

@@ -18,7 +18,7 @@ use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Table};
 use plancia_ui::typography::*;
 use plancia_ui::widget;
-use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, font, input, picker, toast};
+use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, empty, font, input, picker, toast};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id, yaml_id};
 use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, List};
@@ -302,7 +302,10 @@ impl App {
         let header = self.view_header(tab, list);
         let mut area = column![header].spacing(SPACE_3).width(Length::Fill).height(Length::Fill);
         if let WatchStatus::Failed(error) = &list.status {
-            area = area.push(widget::banner(t, Banner::Error, format!("{error}. Trying again."), None));
+            // Could not be loaded: an error with a way to try now, never
+            // an empty state. The store keeps trying by itself as well.
+            let retry = widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Browse(id, Action::Refresh)));
+            area = area.push(widget::banner(t, Banner::Error, format!("{error}."), Some(retry)));
         }
         let body: Element<'a, Message> = if list.len() > 0 {
             let now = self.now;
@@ -313,6 +316,7 @@ impl App {
                 .selection(move |position| list.is_selected(position))
                 .focused(tab.browser.table_focused)
                 .ring(list.current_position().filter(|_| keyboard))
+                .refreshing(list.is_refreshing())
                 .id(table_id())
                 .on_sort(move |column| Message::SortBy(id, column))
                 .on_select(move |position| Message::SelectRow(id, position))
@@ -329,35 +333,40 @@ impl App {
                 Some(Message::Browse(id, Action::ClearFilter)),
             );
             let detail = format!("None of the {} {} contains it.", list.total(), list.kind.plural);
-            container(
-                column![
-                    widget::heading(t, format!("Nothing matches \u{201c}{}\u{201d}", tab.browser.filter.trim())),
-                    text(detail).size(UI).color(t.color(T::TextSecondary)),
-                    clear,
-                ]
-                .spacing(SPACE_2)
-                .align_x(Alignment::Center),
-            )
-            .center(Length::Fill)
-            .padding(SPACE_6)
-            .into()
+            let heading = format!("Nothing matches \u{201c}{}\u{201d}", tab.browser.filter.trim());
+            empty::empty(t, Icon::Search, heading, detail, Some(clear))
         } else {
             match &list.status {
-                WatchStatus::Loading => widget::muted(t, format!("Loading {}...", list.kind.plural)),
-                WatchStatus::Failed(_) => Space::new().into(),
+                // Bars where the rows will be, once loading has taken a
+                // moment; nothing before that, so a quick list does not flash.
+                WatchStatus::Loading if list.loading_long() => {
+                    Table::new(t, &list.columns, 0, |_| Vec::new()).loading(true).view()
+                }
+                WatchStatus::Loading | WatchStatus::Failed(_) => Space::new().into(),
                 WatchStatus::Live => {
+                    // Nothing exists; when namespaces are chosen that may be
+                    // why, so say so and offer the way out.
                     let chosen = &tab.browser.namespaces;
-                    let scope = match chosen.len() {
-                        _ if !list.kind.namespaced => format!("This cluster has no {}.", list.kind.plural),
-                        0 => format!("This cluster has no {}.", list.kind.plural),
-                        1 => format!(
-                            "There are no {} in namespace {}.",
-                            list.kind.plural,
-                            chosen.iter().next().map(String::as_str).unwrap_or_default()
-                        ),
-                        count => format!("There are no {} in the {count} chosen namespaces.", list.kind.plural),
-                    };
-                    widget::placeholder(t, "Nothing here", scope)
+                    let heading = format!("No {}", list.kind.plural);
+                    let icon = Icon::by_name("inbox").unwrap_or(Icon::Info);
+                    if list.kind.namespaced && !chosen.is_empty() {
+                        let scope = match chosen.len() {
+                            1 => format!(
+                                "There are none in namespace {}.",
+                                chosen.iter().next().map(String::as_str).unwrap_or_default()
+                            ),
+                            count => format!("There are none in the {count} chosen namespaces."),
+                        };
+                        let all = widget::text_button(
+                            t,
+                            "Show all namespaces",
+                            Btn::Secondary,
+                            Some(Message::Browse(id, Action::Namespaces(picker::Event::All))),
+                        );
+                        empty::empty(t, icon, heading, scope, Some(all))
+                    } else {
+                        empty::empty(t, icon, heading, "The cluster has none of this kind.", None)
+                    }
                 }
             }
         };
