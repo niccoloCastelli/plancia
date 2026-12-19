@@ -17,7 +17,10 @@ values after the second design pass, which corrected contrast: in the dark
 theme border-strong and danger-border, and in the light theme bg (no longer
 white, so surface and surface-raised stand apart from it), bg-subtle, the
 hover and selection tokens, border, border-strong, accent-text, focus-ring,
-accent-soft, danger-border, danger-line and the -soft tokens.
+accent-soft, danger-border, danger-line and the -soft tokens. A third pass
+moved the danger family (danger, danger-fill, danger-fill-hover,
+danger-text, danger-border, danger-line, danger-soft) to a redder hue,
+because the Delete button read as pink.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
@@ -44,14 +47,14 @@ accent-soft, danger-border, danger-line and the -soft tokens.
 | on-accent | #0D1218 | #FFFFFF | label on accent-strong fills, semibold |
 | focus-ring | #FF8A5C | #A03814 | keyboard focus outline, 2px wide and 1px outside the control; same value as accent-text |
 | selection | #2C4A73 | #C9DCF5 | text selection highlight (cool blue so it stays visible on selected rows) |
-| danger | #F26493 | #A11242 | error status mark, error icons, gauge over its limit, OOM honeycomb cell outline |
-| danger-fill | #AF1C4D | #A11242 | fill of the Delete button on hover and of the confirm button in a destructive dialog; OOM cell fill |
-| danger-fill-hover | #C72058 | #8A0F38 | hover and press of a filled destructive button |
+| danger | #F36679 | #A41226 | error status mark, error icons, gauge over its limit, OOM honeycomb cell outline |
+| danger-fill | #B21D31 | #A41226 | fill of the Delete button on hover and of the confirm button in a destructive dialog; OOM cell fill |
+| danger-fill-hover | #CB2138 | #8B0F20 | hover and press of a filled destructive button |
 | on-danger | #FFFFFF | #FFFFFF | label on danger-fill, semibold |
-| danger-text | #FF88B0 | #A11242 | label of the quiet Delete button and of destructive menu items; error text under a field |
-| danger-border | #CA5F82 | #C25F80 | border of the quiet Delete button and of a field with an error |
-| danger-line | #74374F | #D090A7 | border of an error banner |
-| danger-soft | #321F2C | #ECDCE4 | solid ground of error banners, the quiet Delete button and OOM badges |
+| danger-text | #FF8A9A | #A41226 | label of the quiet Delete button and of destructive menu items; error text under a field |
+| danger-border | #CB6270 | #C3626F | border of the quiet Delete button and of a field with an error |
+| danger-line | #753844 | #D1909B | border of an error banner |
+| danger-soft | #321F28 | #ECDCE1 | solid ground of error banners, the quiet Delete button and OOM badges |
 | success | #6FBF86 | #2F7042 | Ok status mark (Running, Ready, Healthy, Synced); gauge fill under the request line |
 | success-soft | #1D2E2A | #DEE8E4 | solid ground of success banners and toasts; healthy honeycomb cells |
 | info | #7FB2E5 | #2A66A3 | Progress status mark (Pending, Connecting, Progressing); loading line |

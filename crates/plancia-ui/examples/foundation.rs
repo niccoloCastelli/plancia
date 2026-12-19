@@ -22,7 +22,7 @@ pub const REGIONS: [Region; 3] = [Region("first"), Region("second"), Region("thi
 pub const ITEMS: usize = 3;
 /// The region a pop-up menu is while it has focus.
 pub const MENU: Region = Region("menu");
-pub const WINDOW: iced::Size = iced::Size::new(1000.0, 900.0);
+pub const WINDOW: iced::Size = iced::Size::new(1000.0, 1060.0);
 
 /// The menu shown in place on the page, with the second row highlighted.
 fn card_items() -> Vec<MenuItem<Message>> {
@@ -228,6 +228,28 @@ impl Foundation {
         .into()
     }
 
+    /// The four kinds of button, a disabled one, and an error banner: the
+    /// danger colours in use.
+    pub fn buttons(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let buttons = row![
+            widget::text_button(t, "Apply", Btn::Primary, Some(Message::Pressed("Apply"))),
+            widget::text_button(t, "Cancel", Btn::Secondary, Some(Message::Pressed("Cancel"))),
+            widget::text_button(t, "More", Btn::Ghost, Some(Message::Pressed("More"))),
+            widget::text_button(t, "Delete", Btn::Danger, Some(Message::Pressed("Delete"))),
+            widget::text_button(t, "Delete", Btn::Danger, None),
+        ]
+        .spacing(SPACE_2)
+        .align_y(iced::Alignment::Center);
+        let banner = widget::banner(
+            t,
+            style::Banner::Error,
+            "cannot reach https://lab.example.test:6443: Connection refused",
+            Some(widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Pressed("Retry")))),
+        );
+        column![buttons, banner].spacing(SPACE_3).into()
+    }
+
     /// The mark for this theme, the application icon, and the icons of the
     /// window buttons and the favourite star.
     pub fn logo(&self) -> Element<'_, Message> {
@@ -265,6 +287,7 @@ impl Foundation {
                 widget::card(t, widget::heading(t, "Focus regions and the ring"), self.regions()),
                 widget::card(t, widget::heading(t, "Tooltips"), self.tooltips()),
                 widget::card(t, widget::heading(t, "Key caps"), keys),
+                widget::card(t, widget::heading(t, "Buttons and an error banner"), self.buttons()),
                 widget::card(t, widget::heading(t, "Logo and window icons"), self.logo()),
                 widget::card(
                     t,

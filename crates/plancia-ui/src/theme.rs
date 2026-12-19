@@ -166,14 +166,14 @@ static DARK: Theme = Theme {
         hex(0x0D1218), // on-accent
         hex(0xFF8A5C), // focus-ring
         hex(0x2C4A73), // selection
-        hex(0xF26493), // danger
-        hex(0xAF1C4D), // danger-fill
-        hex(0xC72058), // danger-fill-hover
+        hex(0xF36679), // danger
+        hex(0xB21D31), // danger-fill
+        hex(0xCB2138), // danger-fill-hover
         hex(0xFFFFFF), // on-danger
-        hex(0xFF88B0), // danger-text
-        hex(0xCA5F82), // danger-border
-        hex(0x74374F), // danger-line
-        hex(0x321F2C), // danger-soft
+        hex(0xFF8A9A), // danger-text
+        hex(0xCB6270), // danger-border
+        hex(0x753844), // danger-line
+        hex(0x321F28), // danger-soft
         hex(0x6FBF86), // success
         hex(0x1D2E2A), // success-soft
         hex(0x7FB2E5), // info
@@ -213,14 +213,14 @@ static LIGHT: Theme = Theme {
         hex(0xFFFFFF), // on-accent
         hex(0xA03814), // focus-ring
         hex(0xC9DCF5), // selection
-        hex(0xA11242), // danger
-        hex(0xA11242), // danger-fill
-        hex(0x8A0F38), // danger-fill-hover
+        hex(0xA41226), // danger
+        hex(0xA41226), // danger-fill
+        hex(0x8B0F20), // danger-fill-hover
         hex(0xFFFFFF), // on-danger
-        hex(0xA11242), // danger-text
-        hex(0xC25F80), // danger-border
-        hex(0xD090A7), // danger-line
-        hex(0xECDCE4), // danger-soft
+        hex(0xA41226), // danger-text
+        hex(0xC3626F), // danger-border
+        hex(0xD1909B), // danger-line
+        hex(0xECDCE1), // danger-soft
         hex(0x2F7042), // success
         hex(0xDEE8E4), // success-soft
         hex(0x2A66A3), // info
@@ -354,7 +354,12 @@ mod tests {
         assert_eq!(dark.color(BorderStrong), hex(0x71839C));
         assert_eq!(dark.color(Accent), hex(0xE86A43));
         assert_eq!(dark.color(FocusRing), dark.color(AccentText));
-        assert_eq!(dark.color(DangerFill), hex(0xAF1C4D));
+        assert_eq!(dark.color(DangerFill), hex(0xB21D31));
+        assert_eq!(dark.color(Danger), hex(0xF36679));
+        assert_eq!(dark.color(DangerSoft), hex(0x321F28));
+        assert_eq!(light.color(DangerText), hex(0xA41226));
+        assert_eq!(light.color(DangerFillHover), hex(0x8B0F20));
+        assert_eq!(dark.color(OnDanger), hex(0xFFFFFF));
         assert_eq!(dark.color(WarningSoft), hex(0x2D2920));
         assert_eq!(dark.color(SyntaxKey), hex(0x96B6D7));
         assert_eq!(light.color(Text), hex(0x151B24));
@@ -363,7 +368,7 @@ mod tests {
         assert_eq!(light.color(Surface), hex(0xFFFFFF));
         assert_eq!(light.color(AccentStrong), hex(0xC2471F));
         assert_eq!(light.color(FocusRing), light.color(AccentText));
-        assert_eq!(light.color(DangerLine), hex(0xD090A7));
+        assert_eq!(light.color(DangerLine), hex(0xD1909B));
         assert_eq!(light.color(NeutralSoft), hex(0xE4E7EB));
         assert_eq!(light.color(SyntaxKey), hex(0x2B5F94));
         assert_eq!(ColorToken::ALL.len(), TOKENS);

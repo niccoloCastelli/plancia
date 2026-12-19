@@ -117,7 +117,7 @@ fn a_tooltip_shows_after_its_delay() -> Result<(), Error> {
     assert_ne!(shown, before, "after the delay the tooltip is drawn");
 
     // It goes away when the pointer leaves.
-    hover(&mut ui, Point::new(900.0, 850.0));
+    hover(&mut ui, Point::new(900.0, 1000.0));
     let left = picture(&mut ui, theme, "tip-left")?;
     assert_eq!(left, before);
     Ok(())
@@ -216,6 +216,6 @@ fn a_menu_is_driven_by_the_pointer() {
 
     // Near the window's corner the menu opens up and to the left instead.
     let size = iced::Size::new(plancia_ui::space::MENU_WIDTH, menu::height(&foundation::menu_items()));
-    let placed = menu::place(Point::new(990.0, 890.0), size, foundation::WINDOW);
+    let placed = menu::place(Point::new(990.0, 1050.0), size, foundation::WINDOW);
     assert!(placed.x + size.width <= foundation::WINDOW.width && placed.y + size.height <= foundation::WINDOW.height);
 }
