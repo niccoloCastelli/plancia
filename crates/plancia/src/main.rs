@@ -4,6 +4,8 @@
 //! the widgets (`plancia-ui`) meet.
 
 mod app;
+mod browser;
+mod browser_view;
 mod cli;
 mod devtools;
 mod section;
@@ -28,7 +30,7 @@ fn main() -> ExitCode {
             println!("plancia {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(cli::Command::Check { context, list_only }) => cli::check(context, list_only),
+        Ok(cli::Command::Check { context, list_only, resources }) => cli::check(context, list_only, resources),
         Ok(cli::Command::Gui { context }) => match gui(context) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

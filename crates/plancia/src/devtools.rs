@@ -1,56 +1,282 @@
-//! Development aid, compiled in only with the `screenshot` feature:
-//! `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window shortly
-//! after the first cluster tab has settled (connected and namespaces
-//! loaded, or failed), then exits. Without the feature this does nothing.
+//! Development aids, compiled in only with the `screenshot` feature, for
+//! checking the app on a real display without a person at the keyboard.
+//! Without the feature every function here does nothing.
+//!
+//! - `PLANCIA_SHOW=<section>/<kind>` (e.g. `workloads/pods`) opens that
+//!   list as soon as the first cluster tab knows what its cluster serves.
+//! - `PLANCIA_FILTER=<text>`, `PLANCIA_SORT=<column index>`,
+//!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml` then filter and sort
+//!   the list, select a row and switch the detail panel to its YAML tab.
+//! - `PLANCIA_BENCH_SCROLL=<frames>[:<pixels per frame>]` scrolls the list
+//!   by that much on every frame and prints how long the frames took.
+//! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
+//!   all of that has happened (or, without `PLANCIA_SHOW`, once the first
+//!   cluster tab has connected), then exits.
 
 use iced::Task;
 
-use crate::app::Message;
+use crate::app::{Message, TabId};
 
 #[cfg(feature = "screenshot")]
-#[derive(Debug, Clone)]
-pub enum Msg {
-    Capture,
-    Captured(iced::window::Screenshot),
-}
+pub use enabled::{Msg, update};
 
-/// Called when a cluster tab has finished loading, one way or the other.
+/// Called when a cluster tab has connected and loaded its namespaces, or
+/// failed to.
 pub fn settled() -> Task<Message> {
     #[cfg(feature = "screenshot")]
-    if std::env::var_os("PLANCIA_SCREENSHOT").is_some() {
-        // Let the settled state reach the screen before capturing it.
-        return Task::perform(tokio::time::sleep(std::time::Duration::from_millis(600)), |()| {
-            Message::Dev(Msg::Capture)
-        });
+    if std::env::var_os("PLANCIA_SHOW").is_none() {
+        return enabled::capture_soon();
     }
     Task::none()
 }
 
-#[cfg(feature = "screenshot")]
-pub fn update(msg: Msg) -> Task<Message> {
-    match msg {
-        Msg::Capture => {
-            iced::window::latest().and_then(iced::window::screenshot).map(|shot| Message::Dev(Msg::Captured(shot)))
-        }
-        Msg::Captured(shot) => {
-            if let Some(path) = std::env::var_os("PLANCIA_SCREENSHOT") {
-                match save(&shot, std::path::Path::new(&path)) {
-                    Ok(()) => eprintln!("screenshot: {}x{} saved", shot.size.width, shot.size.height),
-                    Err(err) => eprintln!("screenshot: {err}"),
-                }
-            }
-            iced::exit()
-        }
+/// Called when a tab knows what its cluster serves.
+pub fn api_loaded(_tab: TabId) -> Task<Message> {
+    #[cfg(feature = "screenshot")]
+    if std::env::var_os("PLANCIA_SHOW").is_some() {
+        return Task::done(Message::Dev(Msg::Show(_tab)));
     }
+    Task::none()
+}
+
+/// Called when the list on screen has finished loading.
+pub fn list_live(_tab: TabId) -> Task<Message> {
+    #[cfg(feature = "screenshot")]
+    return enabled::list_live(_tab);
+    #[cfg(not(feature = "screenshot"))]
+    Task::none()
+}
+
+pub fn subscription() -> iced::Subscription<Message> {
+    #[cfg(feature = "screenshot")]
+    return enabled::subscription();
+    #[cfg(not(feature = "screenshot"))]
+    iced::Subscription::none()
+}
+
+/// Times one call of `view` while a scroll benchmark runs.
+pub fn view_timer() -> impl Drop {
+    #[cfg(feature = "screenshot")]
+    return enabled::ViewTimer(std::time::Instant::now());
+    #[cfg(not(feature = "screenshot"))]
+    NoTimer
+}
+
+#[cfg(not(feature = "screenshot"))]
+struct NoTimer;
+
+#[cfg(not(feature = "screenshot"))]
+impl Drop for NoTimer {
+    fn drop(&mut self) {}
 }
 
 #[cfg(feature = "screenshot")]
-fn save(shot: &iced::window::Screenshot, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut encoder = png::Encoder::new(file, shot.size.width, shot.size.height);
-    encoder.set_color(png::ColorType::Rgba);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&shot.rgba)?;
-    writer.finish()?;
-    Ok(())
+mod enabled {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use iced::widget::operation;
+    use iced::widget::scrollable::AbsoluteOffset;
+    use iced::{Subscription, Task};
+
+    use crate::app::{App, Message, TabId, table_id};
+    use crate::browser::DetailTab;
+    use crate::section::Section;
+
+    #[derive(Debug, Clone)]
+    pub enum Msg {
+        /// Open the list `PLANCIA_SHOW` names.
+        Show(TabId),
+        /// The scripted steps are done: benchmark, or take the picture.
+        Ready(TabId),
+        Frame(TabId, Instant),
+        Capture,
+        Captured(iced::window::Screenshot),
+    }
+
+    struct Bench {
+        frames: Vec<Instant>,
+        wanted: usize,
+        step: f32,
+        last_offset: f32,
+    }
+
+    static BENCH: Mutex<Option<Bench>> = Mutex::new(None);
+    static BENCHING: AtomicBool = AtomicBool::new(false);
+    static VIEWS: AtomicU64 = AtomicU64::new(0);
+    static VIEW_NANOS: AtomicU64 = AtomicU64::new(0);
+    static VIEW_MAX_NANOS: AtomicU64 = AtomicU64::new(0);
+
+    pub struct ViewTimer(pub Instant);
+
+    impl Drop for ViewTimer {
+        fn drop(&mut self) {
+            if BENCHING.load(Ordering::Relaxed) {
+                let nanos = self.0.elapsed().as_nanos() as u64;
+                VIEWS.fetch_add(1, Ordering::Relaxed);
+                VIEW_NANOS.fetch_add(nanos, Ordering::Relaxed);
+                VIEW_MAX_NANOS.fetch_max(nanos, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn env(name: &str) -> Option<String> {
+        std::env::var(name).ok().filter(|v| !v.is_empty())
+    }
+
+    fn later(after: Duration, msg: Msg) -> Task<Message> {
+        Task::perform(tokio::time::sleep(after), move |()| Message::Dev(msg.clone()))
+    }
+
+    /// Let the settled state reach the screen before capturing it.
+    pub fn capture_soon() -> Task<Message> {
+        if std::env::var_os("PLANCIA_SCREENSHOT").is_some() {
+            return later(Duration::from_millis(600), Msg::Capture);
+        }
+        Task::none()
+    }
+
+    pub fn list_live(tab: TabId) -> Task<Message> {
+        if std::env::var_os("PLANCIA_SHOW").is_none() || BENCHING.load(Ordering::Relaxed) {
+            return Task::none();
+        }
+        let mut steps = Vec::new();
+        if let Some(filter) = env("PLANCIA_FILTER") {
+            steps.push(Message::SetFilter(tab, filter));
+        }
+        if let Some(column) = env("PLANCIA_SORT").and_then(|v| v.parse().ok()) {
+            steps.push(Message::SortBy(tab, column));
+        }
+        if let Some(row) = env("PLANCIA_SELECT").and_then(|v| v.parse().ok()) {
+            steps.push(Message::SelectRow(tab, row));
+        }
+        if env("PLANCIA_DETAIL").as_deref() == Some("yaml") {
+            steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml));
+        }
+        steps
+            .into_iter()
+            .map(Task::done)
+            .fold(Task::none(), Task::chain)
+            .chain(later(Duration::from_millis(800), Msg::Ready(tab)))
+    }
+
+    pub fn subscription() -> Subscription<Message> {
+        if !BENCHING.load(Ordering::Relaxed) {
+            return Subscription::none();
+        }
+        let tab = BENCH_TAB.load(Ordering::Relaxed);
+        iced::window::frames().with(tab).map(|(tab, at)| Message::Dev(Msg::Frame(TabId::from_raw(tab), at)))
+    }
+
+    static BENCH_TAB: AtomicU64 = AtomicU64::new(0);
+
+    pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+        match msg {
+            Msg::Show(tab) => {
+                let shown = env("PLANCIA_SHOW").unwrap_or_default();
+                let (section, kind) = shown.split_once('/').unwrap_or((&shown, ""));
+                let plain = |label: &str| label.to_lowercase().replace(' ', "");
+                let Some(section) = Section::ALL.into_iter().find(|s| plain(s.label()) == plain(section)) else {
+                    eprintln!("devtools: no section called {section}");
+                    return iced::exit();
+                };
+                let kind = app.tab(tab).and_then(|t| t.browser.catalog()).and_then(|c| c.lookup(kind)).cloned();
+                let open = Task::done(Message::SelectSection(tab, section));
+                match kind {
+                    Some(kind) => open.chain(Task::done(Message::SelectKind(tab, kind))),
+                    None => open,
+                }
+            }
+            Msg::Ready(tab) => {
+                let Some(bench) = env("PLANCIA_BENCH_SCROLL") else {
+                    return Task::done(Message::Dev(Msg::Capture));
+                };
+                let (frames, step) = bench.split_once(':').unwrap_or((&bench, "96"));
+                *BENCH.lock().unwrap() = Some(Bench {
+                    frames: Vec::new(),
+                    wanted: frames.parse().unwrap_or(300),
+                    step: step.parse().unwrap_or(96.0),
+                    last_offset: -1.0,
+                });
+                BENCH_TAB.store(tab.raw(), Ordering::Relaxed);
+                BENCHING.store(true, Ordering::Relaxed);
+                Task::none()
+            }
+            Msg::Frame(tab, at) => {
+                let mut guard = BENCH.lock().unwrap();
+                let Some(bench) = guard.as_mut() else { return Task::none() };
+                bench.frames.push(at);
+                if bench.frames.len() <= bench.wanted {
+                    // Turn around at either end of the list.
+                    let offset = app.tab(tab).and_then(|t| t.browser.list.as_ref()).map_or(0.0, |l| l.offset);
+                    if bench.frames.len() > 2 && offset == bench.last_offset {
+                        bench.step = -bench.step;
+                    }
+                    bench.last_offset = offset;
+                    return operation::scroll_by(table_id(), AbsoluteOffset { x: 0.0, y: bench.step });
+                }
+                BENCHING.store(false, Ordering::Relaxed);
+                let rows = app.tab(tab).and_then(|t| t.browser.list.as_ref()).map_or(0, |l| l.len());
+                report(&guard.take().expect("bench").frames, rows);
+                Task::done(Message::Dev(Msg::Capture))
+            }
+            Msg::Capture => {
+                if std::env::var_os("PLANCIA_SCREENSHOT").is_none() {
+                    return iced::exit();
+                }
+                iced::window::latest().and_then(iced::window::screenshot).map(|shot| Message::Dev(Msg::Captured(shot)))
+            }
+            Msg::Captured(shot) => {
+                if let Some(path) = std::env::var_os("PLANCIA_SCREENSHOT") {
+                    match save(&shot, std::path::Path::new(&path)) {
+                        Ok(()) => eprintln!("screenshot: {}x{} saved", shot.size.width, shot.size.height),
+                        Err(err) => eprintln!("screenshot: {err}"),
+                    }
+                }
+                iced::exit()
+            }
+        }
+    }
+
+    fn report(frames: &[Instant], rows: usize) {
+        let mut intervals: Vec<f64> = frames.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1000.0).collect();
+        if intervals.is_empty() {
+            return;
+        }
+        let total: f64 = intervals.iter().sum();
+        intervals.sort_by(f64::total_cmp);
+        let at = |q: f64| intervals[((intervals.len() - 1) as f64 * q).round() as usize];
+        let slow = intervals.iter().filter(|ms| **ms > 25.0).count();
+        eprintln!(
+            "bench: scrolled a list of {rows} rows for {} frames in {:.2} s ({:.1} fps)",
+            intervals.len(),
+            total / 1000.0,
+            intervals.len() as f64 * 1000.0 / total
+        );
+        eprintln!(
+            "bench: frame interval ms: mean {:.2}, p50 {:.2}, p95 {:.2}, p99 {:.2}, max {:.2}; {slow} over 25 ms",
+            total / intervals.len() as f64,
+            at(0.5),
+            at(0.95),
+            at(0.99),
+            at(1.0)
+        );
+        let views = VIEWS.load(Ordering::Relaxed).max(1);
+        eprintln!(
+            "bench: view built {views} times: mean {:.0} us, max {:.0} us",
+            VIEW_NANOS.load(Ordering::Relaxed) as f64 / views as f64 / 1000.0,
+            VIEW_MAX_NANOS.load(Ordering::Relaxed) as f64 / 1000.0
+        );
+    }
+
+    fn save(shot: &iced::window::Screenshot, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+        let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let mut encoder = png::Encoder::new(file, shot.size.width, shot.size.height);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&shot.rgba)?;
+        writer.finish()?;
+        Ok(())
+    }
 }

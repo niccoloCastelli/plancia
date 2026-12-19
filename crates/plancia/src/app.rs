@@ -4,17 +4,38 @@
 //! touches a file or a cluster runs as an iced [`Task`] on the tokio
 //! runtime and comes back as a [`Message`]; `update` itself never waits.
 
-use iced::task::Handle;
-use iced::{Subscription, Task};
-use plancia_core::{Catalog, ClusterSession, ConnectOptions, ConnectionState, NamespaceInfo, SessionError};
-use plancia_ui::{Theme, ThemeKind};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
+use iced::futures::{Stream, StreamExt};
+use iced::task::Handle;
+use iced::widget::scrollable::AbsoluteOffset;
+use iced::widget::{Id, operation, text_editor};
+use iced::{Subscription, Task};
+use plancia_core::{
+    ApiCatalog, Catalog, ClusterSession, ConnectOptions, ConnectionState, DynamicObject, NamespaceInfo, ObjKey,
+    PrinterColumn, ResourceKind, ResourceStore, SessionError, StoreOptions, Update, WatchStatus, object,
+};
+use plancia_ui::{Theme, ThemeKind, detail};
+
+use crate::browser::{Api, Browser, DetailTab, Effect};
 use crate::section::Section;
 use crate::{devtools, trace};
 
 /// Identifies an open cluster tab for as long as it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabId(u64);
+
+#[cfg(feature = "screenshot")]
+impl TabId {
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
 
 /// What the window shows under the tab strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +50,27 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+}
+
+/// The choice in the namespace filter of a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamespaceChoice {
+    All,
+    One(String),
+}
+
+impl std::fmt::Display for NamespaceChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NamespaceChoice::All => f.write_str("All namespaces"),
+            NamespaceChoice::One(name) => f.write_str(name),
+        }
+    }
+}
+
+/// The id of the scrolling body of the resource table.
+pub fn table_id() -> Id {
+    Id::new("resource-table")
 }
 
 /// The namespaces of an open cluster.
@@ -51,11 +93,18 @@ pub struct ClusterTab {
     pub state: ConnectionState,
     pub session: Option<ClusterSession>,
     pub namespaces: Namespaces,
+    /// The kinds, the list on screen and the selected object.
+    pub browser: Browser,
     /// Counts connection attempts and namespace requests; a result carrying
     /// an older number is stale and ignored.
     request: u64,
     /// The running connect or namespace request; aborts when dropped.
     in_flight: Option<Handle>,
+    /// Counts connection attempts; what a resource request or the store
+    /// of an earlier connection sends is ignored.
+    connection: u64,
+    /// The running API discovery; aborts when dropped.
+    discovery: Option<Handle>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +122,30 @@ pub enum Message {
     RefreshNamespaces(TabId),
     Connected(TabId, u64, Result<ClusterSession, SessionError>),
     NamespacesLoaded(TabId, u64, Result<Vec<NamespaceInfo>, SessionError>),
+    /// What the cluster serves, for the connection with this number.
+    ApiLoaded(TabId, u64, Result<ApiCatalog, SessionError>),
+    /// Show the list of a kind in the tab's current section.
+    SelectKind(TabId, ResourceKind),
+    /// The printer columns of a custom kind, or why they could not be read.
+    ColumnsLoaded(TabId, u64, ResourceKind, Result<Vec<PrinterColumn>, SessionError>),
+    /// A batch of changes from the tab's resource store.
+    Resources(TabId, u64, Arc<Vec<Update>>),
+    SetNamespace(TabId, NamespaceChoice),
+    SetFilter(TabId, String),
+    /// A column header of the list was pressed.
+    SortBy(TabId, usize),
+    /// A row of the list was pressed, by display position.
+    SelectRow(TabId, usize),
+    /// The list scrolled to this vertical offset.
+    Scrolled(TabId, f32),
+    CloseDetail(TabId),
+    ShowDetailTab(TabId, DetailTab),
+    /// The whole object the detail panel asked for.
+    Fetched(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
+    /// A cursor or selection action in the YAML view.
+    YamlAction(TabId, text_editor::Action),
+    /// A second passed: ages on screen need refreshing.
+    Tick,
     CycleAppearance,
     SystemDark(bool),
     /// A frame was drawn (only subscribed to while tracing startup).
@@ -95,6 +168,29 @@ pub struct App {
     /// A context to open as soon as the catalog is loaded (`--context`).
     open_on_load: Option<String>,
     first_frame_seen: bool,
+    /// The current time in Unix seconds, for ages. Refreshed every second
+    /// while a list is on screen.
+    pub now: i64,
+}
+
+/// The identity of a tab's store subscription: it restarts when the tab
+/// reconnects, and ends when the tab closes.
+struct Feed {
+    tab: TabId,
+    connection: u64,
+    store: ResourceStore,
+}
+
+impl Hash for Feed {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.tab, self.connection).hash(state);
+    }
+}
+
+/// The store's batches as messages: at most one every 100 ms per cluster.
+fn feed(feed: &Feed) -> impl Stream<Item = Message> + use<> {
+    let (tab, connection) = (feed.tab, feed.connection);
+    feed.store.updates().map(move |batch| Message::Resources(tab, connection, Arc::new(batch)))
 }
 
 impl App {
@@ -113,6 +209,7 @@ impl App {
             options: ConnectOptions::default(),
             open_on_load: open_context,
             first_frame_seen: false,
+            now: object::now(),
         };
         let system = iced::system::theme().map(|mode| Message::SystemDark(mode != iced::theme::Mode::Light));
         (app, Task::batch([load_catalog(), system]))
@@ -155,6 +252,16 @@ impl App {
         if trace::enabled() && !self.first_frame_seen {
             subs.push(iced::window::frames().map(|_| Message::Frame));
         }
+        for tab in &self.tabs {
+            if let Some(store) = &tab.browser.store {
+                let data = Feed { tab: tab.id, connection: tab.connection, store: store.clone() };
+                subs.push(Subscription::run_with(data, feed));
+            }
+        }
+        if self.active_tab().is_some_and(|tab| tab.browser.list.is_some()) {
+            subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
+        }
+        subs.push(devtools::subscription());
         Subscription::batch(subs)
     }
 
@@ -189,9 +296,116 @@ impl App {
                 Task::none()
             }
             Message::SelectSection(id, section) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                tab.section = section;
+                let effect = tab.browser.enter(section);
+                self.run(id, effect)
+            }
+            Message::ApiLoaded(id, connection, result) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                tab.discovery = None;
+                trace::mark("API discovered");
+                let effect = match result {
+                    Ok(catalog) => {
+                        tab.browser.api = Api::Loaded(catalog);
+                        tab.browser.enter(tab.section)
+                    }
+                    Err(err) => {
+                        tab.browser.api = Api::Failed(err.to_string());
+                        Effect::None
+                    }
+                };
+                Task::batch([self.run(id, effect), devtools::api_loaded(id)])
+            }
+            Message::SelectKind(id, kind) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let effect = tab.browser.open(tab.section, kind);
+                self.run(id, effect)
+            }
+            Message::ColumnsLoaded(id, connection, kind, result) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                // Without its printer columns a custom kind still lists, by name and age.
+                let effect = tab.browser.columns_loaded(tab.section, kind, result.unwrap_or_default());
+                self.run(id, effect)
+            }
+            Message::Resources(id, connection, updates) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                let was_live = tab.browser.list.as_ref().map(|l| l.status == WatchStatus::Live);
+                let effect = tab.browser.apply(&updates);
+                let live = tab.browser.list.as_ref().map(|l| l.status == WatchStatus::Live);
+                let settled = if was_live == Some(false) && live == Some(true) {
+                    trace::mark("list live");
+                    devtools::list_live(id)
+                } else {
+                    Task::none()
+                };
+                Task::batch([self.run(id, effect), settled])
+            }
+            Message::SetNamespace(id, choice) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let namespace = match choice {
+                    NamespaceChoice::All => None,
+                    NamespaceChoice::One(name) => Some(name),
+                };
+                let effect = tab.browser.set_namespace(tab.section, namespace);
+                self.run(id, effect)
+            }
+            Message::SetFilter(id, filter) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.section = section;
+                    tab.browser.set_filter(filter);
                 }
+                Task::none()
+            }
+            Message::SortBy(id, column) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.browser.sort_by(column);
+                }
+                Task::none()
+            }
+            Message::SelectRow(id, position) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let effect = tab.browser.select(position);
+                self.run(id, effect)
+            }
+            Message::Scrolled(id, offset) => {
+                if let Some(list) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.browser.list.as_mut()) {
+                    list.offset = offset;
+                }
+                Task::none()
+            }
+            Message::CloseDetail(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.browser.close_detail();
+                }
+                Task::none()
+            }
+            Message::ShowDetailTab(id, shown) => {
+                if let Some(detail) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.browser.detail.as_mut())
+                {
+                    detail.tab = shown;
+                }
+                Task::none()
+            }
+            Message::Fetched(id, connection, kind, key, result) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
+                    tab.browser.fetched(&kind, &key, result.map_err(|err| err.to_string()));
+                }
+                Task::none()
+            }
+            Message::YamlAction(id, action) => {
+                if let Some(panel) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.browser.detail.as_mut()) {
+                    detail::apply_read_only(&mut panel.yaml, action);
+                }
+                Task::none()
+            }
+            Message::Tick => {
+                self.now = object::now();
                 Task::none()
             }
             Message::Reconnect(id) => self.connect(id),
@@ -205,9 +419,10 @@ impl App {
                     Ok(session) => {
                         trace::mark("connected");
                         tab.state = ConnectionState::Connected { version: session.version().git_version.clone() };
+                        tab.browser.store = Some(session.store(StoreOptions::default()));
                         tab.session = Some(session);
                         self.catalog.set_state(&tab.context, tab.state.clone());
-                        self.load_namespaces(id)
+                        Task::batch([self.load_namespaces(id), self.discover(id)])
                     }
                     Err(err) => {
                         tab.state = ConnectionState::Failed { error: err.to_string() };
@@ -250,7 +465,7 @@ impl App {
                 Task::none()
             }
             #[cfg(feature = "screenshot")]
-            Message::Dev(msg) => devtools::update(msg),
+            Message::Dev(msg) => devtools::update(self, msg),
         }
     }
 
@@ -269,8 +484,11 @@ impl App {
             state: ConnectionState::Disconnected,
             session: None,
             namespaces: Namespaces::NotLoaded,
+            browser: Browser::default(),
             request: 0,
             in_flight: None,
+            connection: 0,
+            discovery: None,
         });
         self.active = Active::Cluster(id);
         self.connect(id)
@@ -294,9 +512,12 @@ impl App {
     fn connect(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         tab.request += 1;
+        tab.connection += 1;
         tab.state = ConnectionState::Connecting;
         tab.session = None;
         tab.namespaces = Namespaces::NotLoaded;
+        tab.discovery = None;
+        tab.browser.disconnect();
         self.catalog.set_state(&tab.context, ConnectionState::Connecting);
 
         let (catalog, context, options, request) =
@@ -325,6 +546,49 @@ impl App {
     }
 }
 
+impl App {
+    /// Ask the cluster what it serves.
+    fn discover(&mut self, id: TabId) -> Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        let Some(session) = tab.session.clone() else { return Task::none() };
+        tab.browser.api = Api::Loading;
+        let connection = tab.connection;
+        let (task, handle) = Task::perform(async move { session.discover().await }, move |result| {
+            Message::ApiLoaded(id, connection, result)
+        })
+        .abortable();
+        tab.discovery = Some(handle.abort_on_drop());
+        task
+    }
+
+    /// Start what a change to a tab's browser asks for.
+    fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
+        let (Some(session), connection) = (tab.session.clone(), tab.connection) else { return Task::none() };
+        match effect {
+            Effect::None => Task::none(),
+            Effect::ListOpened => {
+                trace::mark("list opened");
+                operation::scroll_to(table_id(), AbsoluteOffset { x: Some(0.0), y: Some(0.0) })
+            }
+            Effect::LoadColumns(kind) => Task::perform(
+                async move {
+                    let columns = session.printer_columns(&kind).await;
+                    (kind, columns)
+                },
+                move |(kind, columns)| Message::ColumnsLoaded(id, connection, kind, columns),
+            ),
+            Effect::Fetch(kind, key) => Task::perform(
+                async move {
+                    let object = session.fetch(&kind, &key).await.map(Arc::new);
+                    (kind, key, object)
+                },
+                move |(kind, key, object)| Message::Fetched(id, connection, kind, key, object),
+            ),
+        }
+    }
+}
+
 /// Read the kubeconfig files on a blocking thread.
 fn load_catalog() -> Task<Message> {
     Task::perform(
@@ -345,5 +609,10 @@ impl App {
     /// The request number the tab is waiting on.
     pub fn pending_request(&self, id: TabId) -> u64 {
         self.tab(id).map(|t| t.request).unwrap_or_default()
+    }
+
+    /// The number of the tab's current connection.
+    pub fn connection(&self, id: TabId) -> u64 {
+        self.tab(id).map(|t| t.connection).unwrap_or_default()
     }
 }

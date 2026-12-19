@@ -1,4 +1,7 @@
-//! The sidebar sections of a cluster tab, in the OpenLens grouping.
+//! The sidebar sections of a cluster tab, in the OpenLens grouping, and
+//! the kinds each one lists.
+
+use plancia_core::{ApiCatalog, ResourceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -56,18 +59,121 @@ impl Section {
     /// brings it (docs/spec.md, "Development steps"). `None` once it exists.
     pub fn planned(self) -> Option<&'static str> {
         match self {
-            Section::Cluster | Section::Namespaces => None,
-            Section::Nodes
-            | Section::Workloads
-            | Section::Config
-            | Section::Network
-            | Section::Storage
-            | Section::AccessControl
-            | Section::CustomResources => Some("M1, the resource engine"),
             Section::Events => Some("M3, operations"),
             Section::Helm => Some("M5, Helm"),
             Section::ArgoCd => Some("M6, Argo CD"),
             Section::Automations => Some("M7, automations"),
+            _ => None,
         }
     }
+
+    /// Whether the section is a resource browser: a choice of kinds and
+    /// the list of the chosen one.
+    pub fn browses(self) -> bool {
+        self.planned().is_none() && self != Section::Cluster
+    }
+
+    /// The built-in kinds a section lists, as `(group, kind, label)`, in
+    /// menu order. Custom Resources has none: its kinds come from discovery.
+    pub fn builtin_kinds(self) -> &'static [(&'static str, &'static str, &'static str)] {
+        const RBAC: &str = "rbac.authorization.k8s.io";
+        const ADMISSION: &str = "admissionregistration.k8s.io";
+        match self {
+            Section::Nodes => &[("", "Node", "Nodes")],
+            Section::Workloads => &[
+                ("", "Pod", "Pods"),
+                ("apps", "Deployment", "Deployments"),
+                ("apps", "DaemonSet", "DaemonSets"),
+                ("apps", "StatefulSet", "StatefulSets"),
+                ("apps", "ReplicaSet", "ReplicaSets"),
+                ("batch", "Job", "Jobs"),
+                ("batch", "CronJob", "CronJobs"),
+            ],
+            Section::Config => &[
+                ("", "ConfigMap", "ConfigMaps"),
+                ("", "Secret", "Secrets"),
+                ("", "ResourceQuota", "Resource quotas"),
+                ("", "LimitRange", "Limit ranges"),
+                ("autoscaling", "HorizontalPodAutoscaler", "HPAs"),
+                ("policy", "PodDisruptionBudget", "Disruption budgets"),
+                ("scheduling.k8s.io", "PriorityClass", "Priority classes"),
+                ("node.k8s.io", "RuntimeClass", "Runtime classes"),
+                ("coordination.k8s.io", "Lease", "Leases"),
+                (ADMISSION, "MutatingWebhookConfiguration", "Mutating webhooks"),
+                (ADMISSION, "ValidatingWebhookConfiguration", "Validating webhooks"),
+            ],
+            Section::Network => &[
+                ("", "Service", "Services"),
+                ("discovery.k8s.io", "EndpointSlice", "Endpoint slices"),
+                ("networking.k8s.io", "Ingress", "Ingresses"),
+                ("networking.k8s.io", "IngressClass", "Ingress classes"),
+                ("networking.k8s.io", "NetworkPolicy", "Network policies"),
+            ],
+            Section::Storage => &[
+                ("", "PersistentVolumeClaim", "Volume claims"),
+                ("", "PersistentVolume", "Volumes"),
+                ("storage.k8s.io", "StorageClass", "Storage classes"),
+            ],
+            Section::Namespaces => &[("", "Namespace", "Namespaces")],
+            Section::AccessControl => &[
+                ("", "ServiceAccount", "Service accounts"),
+                (RBAC, "Role", "Roles"),
+                (RBAC, "ClusterRole", "Cluster roles"),
+                (RBAC, "RoleBinding", "Role bindings"),
+                (RBAC, "ClusterRoleBinding", "Cluster role bindings"),
+            ],
+            _ => &[],
+        }
+    }
+
+    /// The kinds this section offers in a cluster that serves `catalog`,
+    /// as groups of `(label, kind)`. The fixed sections have one unnamed
+    /// group with the kinds the cluster actually serves. Custom Resources
+    /// has one group per API group, and a last one for the built-in kinds
+    /// no other section lists, so every kind can be reached.
+    pub fn kinds(self, catalog: &ApiCatalog) -> Vec<KindGroup> {
+        if self != Section::CustomResources {
+            let kinds: Vec<(String, ResourceKind)> = self
+                .builtin_kinds()
+                .iter()
+                .filter_map(|(group, kind, label)| Some((label.to_string(), catalog.find(group, kind)?.clone())))
+                .collect();
+            return if kinds.is_empty() { Vec::new() } else { vec![KindGroup { title: String::new(), kinds }] };
+        }
+        let mut groups: Vec<KindGroup> = Vec::new();
+        for kind in catalog.custom() {
+            match groups.last_mut() {
+                Some(group) if group.title == kind.group => group.kinds.push((kind.kind.clone(), kind.clone())),
+                _ => {
+                    groups.push(KindGroup { title: kind.group.clone(), kinds: vec![(kind.kind.clone(), kind.clone())] })
+                }
+            }
+        }
+        let listed = |kind: &ResourceKind| {
+            Section::ALL.iter().any(|s| s.builtin_kinds().iter().any(|(group, name, _)| kind.is(group, name)))
+        };
+        let mut other: Vec<(String, ResourceKind)> = catalog
+            .kinds()
+            .iter()
+            .filter(|kind| !kind.custom && !listed(kind))
+            .map(|kind| (kind.kind.clone(), kind.clone()))
+            .collect();
+        other.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.group.cmp(&b.1.group)));
+        if !other.is_empty() {
+            groups.push(KindGroup { title: OTHER_KINDS.to_string(), kinds: other });
+        }
+        groups
+    }
+}
+
+/// The title of the group of built-in kinds no section lists.
+pub const OTHER_KINDS: &str = "Other built-in kinds";
+
+/// Some kinds of a section under one heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindGroup {
+    /// Empty for the single group of a fixed section.
+    pub title: String,
+    /// `(label, kind)`.
+    pub kinds: Vec<(String, ResourceKind)>,
 }

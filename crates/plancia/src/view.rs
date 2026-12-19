@@ -48,6 +48,7 @@ const STATUS_COLUMN: f32 = 132.0;
 
 impl App {
     pub fn view(&self) -> Element<'_, Message> {
+        let _timer = crate::devtools::view_timer();
         let t = self.theme();
         let body = match self.active_tab() {
             Some(tab) => self.cluster_view(tab),
@@ -185,8 +186,8 @@ impl App {
                 section.label(),
                 format!("This section is not built yet. It arrives with milestone {milestone}."),
             ),
-            (Section::Namespaces, None) => self.namespaces_page(tab),
-            (_, None) => self.cluster_page(tab),
+            (Section::Cluster, None) => self.cluster_page(tab),
+            (_, None) => self.browser_page(tab),
         };
         row![sidebar, widget::divider_v(t), page].height(Length::Fill).into()
     }
@@ -200,7 +201,7 @@ impl App {
     }
 
     /// Title, connection badge, and the error with a retry when it failed.
-    fn page_header<'a>(&'a self, tab: &'a ClusterTab, heading: &str) -> iced::widget::Column<'a, Message> {
+    pub(crate) fn page_header<'a>(&'a self, tab: &'a ClusterTab, heading: &str) -> iced::widget::Column<'a, Message> {
         let t = self.theme();
         let (status, label) = connection_status(&tab.state);
         let title = row![widget::title(t, heading), widget::status_badge(t, status, label)]
@@ -231,10 +232,6 @@ impl App {
         ];
         let connection = widget::card(t, widget::heading(t, "Connection"), widget::key_value(t, fields));
         self.page(self.page_header(tab, &tab.context).push(connection).push(self.namespaces_card(tab)))
-    }
-
-    fn namespaces_page<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
-        self.page(self.page_header(tab, "Namespaces").push(self.namespaces_card(tab)))
     }
 
     fn namespaces_card<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {

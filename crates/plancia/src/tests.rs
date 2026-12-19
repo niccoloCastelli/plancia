@@ -7,16 +7,23 @@ mod fake_apiserver;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use fake_apiserver::{Behaviour, FakeApiServer};
+use fake_apiserver::{Behaviour, FakeApiServer, sample_pod};
+use iced::futures::StreamExt;
 use iced::{Settings, Size};
 use iced_test::selector;
 use iced_test::{Error, Simulator};
-use plancia_core::{Catalog, ClusterSession, ConnectOptions, ConnectionState, SessionError};
+use plancia_core::{Catalog, ClusterSession, ConnectOptions, ConnectionState, ObjKey, SessionError, WatchStatus};
+use plancia_ui::table::Sort;
 use plancia_ui::{ThemeKind, font, widget};
+use serde_json::json;
+use tokio::runtime::Runtime;
 
-use crate::app::{Active, App, Appearance, Message, Namespaces, TabId};
-use crate::section::Section;
+use crate::app::{Active, App, Appearance, Message, NamespaceChoice, Namespaces, TabId};
+use crate::browser::{Api, DetailState, DetailTab, Effect, List};
+use crate::section::{OTHER_KINDS, Section};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plancia-core/tests/fixtures").join(name)
@@ -165,13 +172,16 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     let _ = app.update(Message::ShowCatalog);
     shows(&app, &["Connected"]);
 
-    // The Namespaces section lists them too; other sections are placeholders.
+    // Sections that browse resources wait for discovery; later milestones
+    // are placeholders.
     let _ = app.update(Message::SelectTab(id));
     drive(&mut app, |ui| ui.click("Workloads").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
-    shows(&app, &["This section is not built yet. It arrives with milestone M1, the resource engine."]);
+    shows(&app, &["Asking the cluster which kinds it serves..."]);
     hides(&app, &["old-project"]);
-    drive(&mut app, |ui| ui.click("Namespaces").map(drop));
+    drive(&mut app, |ui| ui.click("Helm").map(drop));
+    shows(&app, &["This section is not built yet. It arrives with milestone M5, Helm."]);
+    drive(&mut app, |ui| ui.click("Cluster").map(drop));
     shows(&app, &["Namespaces (3)", "old-project"]);
 
     // Closing the tab drops the session and resets the catalog entry.
@@ -277,13 +287,21 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
     for section in Section::ALL {
         let _ = app.update(Message::SelectSection(id, section));
         let mut ui = simulator(&app);
-        let placeholder = ui.find("This section is not built yet. It arrives with milestone M1, the resource engine.");
         match section.planned() {
-            Some(milestone) if milestone.starts_with("M1") => assert!(placeholder.is_ok(), "{section:?}"),
-            Some(_) => assert!(placeholder.is_err(), "{section:?}"),
-            None => assert!(ui.find("Namespaces").is_ok(), "{section:?}"),
+            Some(milestone) => {
+                let text = format!("This section is not built yet. It arrives with milestone {milestone}.");
+                assert!(ui.find(text.as_str()).is_ok(), "{section:?}");
+                assert!(!section.browses());
+            }
+            None if section == Section::Cluster => assert!(ui.find("Connection").is_ok()),
+            None => {
+                assert!(section.browses());
+                assert!(ui.find("Waiting for the connection...").is_ok(), "{section:?}");
+            }
         }
     }
+    let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
+    assert_eq!(built.len(), 9, "M1 builds the cluster page and the eight resource sections");
 }
 
 #[test]
@@ -311,7 +329,8 @@ fn appearance_cycles_and_follows_the_system() {
 fn screens_render_in_both_themes() -> Result<(), Error> {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let namespaces = [("default", "Active"), ("kube-system", "Active"), ("old-project", "Terminating")];
-    let server = runtime.block_on(FakeApiServer::start(Behaviour::with_namespaces(&namespaces)));
+    let behaviour = Behaviour { namespaces: Behaviour::with_namespaces(&namespaces).namespaces, ..small_cluster() };
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
 
     for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
@@ -336,14 +355,25 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
         let listed = runtime.block_on(session.namespaces());
         let _ = app.update(Message::NamespacesLoaded(id, app.pending_request(id), listed));
 
+        let api = runtime.block_on(session.discover());
+        let _ = app.update(Message::ApiLoaded(id, app.connection(id), api));
+        let _ = app.update(Message::SelectSection(id, Section::Workloads));
+        pump_live(&runtime, &mut app, id);
+
         let screens = [
-            ("cluster", Message::SelectTab(id)),
-            ("failed", Message::SelectTab(failed)),
-            ("placeholder", Message::SelectSection(failed, Section::Workloads)),
-            ("catalog", Message::ShowCatalog),
+            ("pods", vec![Message::SelectTab(id)]),
+            ("pod-detail", vec![Message::SortBy(id, 4), Message::SortBy(id, 4), Message::SelectRow(id, 0)]),
+            ("pod-yaml", vec![Message::ShowDetailTab(id, DetailTab::Yaml)]),
+            ("custom-resources", vec![Message::SelectSection(id, Section::CustomResources)]),
+            ("cluster", vec![Message::SelectSection(id, Section::Cluster)]),
+            ("failed", vec![Message::SelectTab(failed)]),
+            ("placeholder", vec![Message::SelectSection(failed, Section::Helm)]),
+            ("catalog", vec![Message::ShowCatalog]),
         ];
-        for (name, message) in screens {
-            let _ = app.update(message);
+        for (name, messages) in screens {
+            for message in messages {
+                let _ = app.update(message);
+            }
             let mut ui = simulator(&app);
             let snapshot = ui.snapshot(&app.iced_theme())?;
             let file = format!("shell-{theme}-{name}");
@@ -356,4 +386,370 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// M1: the resource browser, against the fake API server.
+// ---------------------------------------------------------------------
+
+/// A cluster tab that is connected and knows what the cluster serves.
+/// The tasks `update` returns are dropped in these tests, so the helpers
+/// below do by hand what the runtime would: run the request, then deliver
+/// its message.
+fn connected(runtime: &Runtime, server: &FakeApiServer) -> (App, TabId) {
+    let mut app = App::with_catalog(Catalog::from_paths(&[server.kubeconfig()]));
+    let id = open(&mut app, fake_apiserver::CONTEXT);
+    let catalog = app.catalog.clone();
+    let session = runtime
+        .block_on(ClusterSession::connect(&catalog, fake_apiserver::CONTEXT, ConnectOptions::default()))
+        .unwrap();
+    let _ = app.update(Message::Connected(id, app.pending_request(id), Ok(session.clone())));
+    let listed = runtime.block_on(session.namespaces());
+    let _ = app.update(Message::NamespacesLoaded(id, app.pending_request(id), listed));
+    assert_eq!(app.tab(id).unwrap().browser.api, Api::Loading);
+    let api = runtime.block_on(session.discover());
+    let _ = app.update(Message::ApiLoaded(id, app.connection(id), api));
+    (app, id)
+}
+
+fn list(app: &App, id: TabId) -> &List {
+    app.tab(id).unwrap().browser.list.as_ref().expect("a list on screen")
+}
+
+/// Deliver batches from the tab's store until `done` holds.
+fn pump(runtime: &Runtime, app: &mut App, id: TabId, what: &str, done: impl Fn(&App) -> bool) {
+    let store = app.tab(id).unwrap().browser.store.clone().expect("a store");
+    let started = Instant::now();
+    while !done(app) {
+        assert!(started.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        let next = async { tokio::time::timeout(Duration::from_millis(500), store.updates().boxed().next()).await };
+        if let Ok(Some(batch)) = runtime.block_on(next) {
+            let _ = app.update(Message::Resources(id, app.connection(id), Arc::new(batch)));
+        }
+    }
+}
+
+fn pump_live(runtime: &Runtime, app: &mut App, id: TabId) {
+    pump(runtime, app, id, "the list", |app| list(app, id).status == WatchStatus::Live);
+}
+
+/// Do what the app's runtime does with a browser effect.
+fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
+    let session = app.tab(id).unwrap().session.clone().unwrap();
+    let connection = app.connection(id);
+    match effect {
+        Effect::None | Effect::ListOpened => {}
+        Effect::LoadColumns(kind) => {
+            let columns = runtime.block_on(session.printer_columns(&kind));
+            let _ = app.update(Message::ColumnsLoaded(id, connection, kind, columns));
+        }
+        Effect::Fetch(kind, key) => {
+            let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
+            let _ = app.update(Message::Fetched(id, connection, kind, key, object));
+        }
+    }
+}
+
+fn names(app: &App, id: TabId, count: usize) -> Vec<String> {
+    let list = list(app, id);
+    (0..count.min(list.len())).map(|i| list.row(i).unwrap().key.name.clone()).collect()
+}
+
+fn pod_name(index: usize) -> String {
+    sample_pod(index)["metadata"]["name"].as_str().unwrap().to_string()
+}
+
+fn small_cluster() -> Behaviour {
+    Behaviour::with_namespaces(&[("shop", "Active"), ("payments", "Active"), ("search", "Active")])
+        .with_pods(40)
+        .with_object(
+            "nodes",
+            json!({"metadata": {"name": "node-00"}, "status": {
+            "conditions": [{"type": "Ready", "status": "True"}], "nodeInfo": {"kubeletVersion": "v1.34.1"}}}),
+        )
+        .with_object("configmaps", json!({"metadata": {"name": "settings", "namespace": "shop"}, "data": {"a": "1"}}))
+        .with_object(
+            "secrets",
+            json!({"metadata": {"name": "db", "namespace": "shop"}, "type": "Opaque",
+            "data": {"password": "c2VjcmV0"}}),
+        )
+        .with_object(
+            "widgets",
+            json!({"metadata": {"name": "first", "namespace": "shop", "labels": {"team": "blue"}},
+            "spec": {"size": 3}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}),
+        )
+}
+
+/// The first half of the M1 exit test, without a cluster: a built-in kind
+/// is browsed live, filtered, sorted and inspected.
+#[test]
+fn a_built_in_kind_is_browsed_live() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+
+    // The section offers the kinds the cluster serves, and opens the first.
+    drive(&mut app, |ui| ui.click("Workloads").map(drop));
+    shows(&app, &["Pods", "Deployments", "Loading"]);
+    hides(&app, &["StatefulSets", "CronJobs"]);
+    pump_live(&runtime, &mut app, id);
+    shows(&app, &["40 pods", "Live", "NAME", "NAMESPACE", "READY", "STATUS", "RESTARTS", "NODE", "AGE"]);
+    shows(&app, &["Running", "2/2", "node-03"]);
+    // Unsorted, rows go by namespace and name.
+    let first = names(&app, id, 40);
+    let mut sorted = first.clone();
+    sorted.sort();
+    assert_eq!(list(&app, id).row(0).unwrap().key.namespace.as_deref(), Some("batch"));
+    assert_ne!(first, sorted, "namespace comes before name");
+
+    // Live: a change on the server shows up without asking.
+    let mut crashed = sample_pod(0);
+    crashed["status"]["containerStatuses"][0]["state"] = json!({"waiting": {"reason": "ImagePullBackOff"}});
+    server.apply("pods", crashed);
+    server
+        .apply("pods", json!({"metadata": {"name": "aaa-new", "namespace": "batch"}, "status": {"phase": "Pending"}}));
+    server.delete("pods", Some("payments"), &pod_name(1));
+    pump(&runtime, &mut app, id, "the changes", |app| {
+        let list = list(app, id);
+        list.total() == 40 && names(app, id, 1) == ["aaa-new"]
+    });
+    shows(&app, &["aaa-new", "Pending", "40 pods"]);
+
+    // The text filter narrows the list as typed.
+    let _ = app.update(Message::SetFilter(id, "ImagePull".into()));
+    shows(&app, &["1 of 40 pods", "ImagePullBackOff", &pod_name(0)]);
+    hides(&app, &["aaa-new"]);
+    let _ = app.update(Message::SetFilter(id, "no such thing".into()));
+    shows(&app, &["0 of 40 pods", "Nothing matches"]);
+    let _ = app.update(Message::SetFilter(id, String::new()));
+
+    // Pressing a header sorts; restarts sort as numbers.
+    drive(&mut app, |ui| ui.click("RESTARTS").map(drop));
+    drive(&mut app, |ui| ui.click("RESTARTS").map(drop));
+    assert_eq!(list(&app, id).sort, Some(Sort { column: 4, descending: true }));
+    let top = list(&app, id).row(0).unwrap();
+    assert_eq!(top.key.name, pod_name(19), "the crash-looping pod has the most restarts");
+    drive(&mut app, |ui| ui.click("RESTARTS").map(drop));
+    assert_eq!(list(&app, id).sort, None);
+
+    // The namespace filter asks the server for that namespace only.
+    let _ = app.update(Message::SetNamespace(id, NamespaceChoice::One("shop".into())));
+    assert_eq!(list(&app, id).query.namespace.as_deref(), Some("shop"));
+    pump_live(&runtime, &mut app, id);
+    shows(&app, &["8 pods", "shop"]);
+    assert!((0..8).all(|i| list(&app, id).row(i).unwrap().key.namespace.as_deref() == Some("shop")));
+    assert!(server.requests().iter().any(|r| r.starts_with("GET /api/v1/namespaces/shop/pods?")));
+    let _ = app.update(Message::SetNamespace(id, NamespaceChoice::All));
+    pump(&runtime, &mut app, id, "all namespaces again", |app| list(app, id).total() == 40);
+
+    // Selecting a row opens the read-only detail panel.
+    let position = (0..40).find(|&i| list(&app, id).row(i).unwrap().key.name == pod_name(0)).unwrap();
+    let _ = app.update(Message::SelectRow(id, position));
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!(detail.state, DetailState::Ready);
+    shows(&app, &["POD", "Summary", "YAML", "PROPERTIES", "LABELS", "CONDITIONS", "Controlled by"]);
+    shows(&app, &["app.kubernetes.io/name=web", "PodScheduled", "ContainersReady"]);
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+    let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.text();
+    assert!(yaml.contains("kind: Pod") && yaml.contains("ImagePullBackOff"), "{yaml}");
+    assert!(yaml.contains("serviceAccountName: web") && !yaml.contains("managedFields"), "{yaml}");
+
+    // The panel follows the object: a change, then its deletion.
+    let mut healed = sample_pod(0);
+    healed["metadata"]["labels"]["healed"] = json!("done");
+    server.apply("pods", healed);
+    pump(&runtime, &mut app, id, "the new version", |app| {
+        app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.text().contains("healed: done")
+    });
+    server.delete("pods", Some("shop"), &pod_name(0));
+    pump(&runtime, &mut app, id, "the deletion", |app| app.tab(id).unwrap().browser.detail.as_ref().unwrap().deleted);
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Summary));
+    shows(&app, &["This object was deleted.", "39 pods"]);
+    let _ = app.update(Message::CloseDetail(id));
+    assert!(app.tab(id).unwrap().browser.detail.is_none());
+    assert_eq!(list(&app, id).selected, None);
+}
+
+/// The other half: a custom resource takes the same path, with the
+/// columns its definition declares, and so does every other kind.
+#[test]
+fn custom_resources_and_every_other_kind_can_be_browsed() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+
+    // Custom Resources lists the custom kinds by API group, then the
+    // built-in kinds no other section has.
+    let _ = app.update(Message::SelectSection(id, Section::CustomResources));
+    let catalog = app.tab(id).unwrap().browser.catalog().unwrap().clone();
+    let groups = Section::CustomResources.kinds(&catalog);
+    let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["example.test", OTHER_KINDS]);
+    assert_eq!(
+        groups[1].kinds.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        ["CustomResourceDefinition"]
+    );
+    shows(&app, &["EXAMPLE.TEST", "Widget", "OTHER BUILT-IN KINDS", "CustomResourceDefinition"]);
+    // Every kind the cluster serves is offered by some section.
+    for kind in catalog.kinds() {
+        let offered =
+            Section::ALL.iter().any(|s| s.kinds(&catalog).iter().any(|g| g.kinds.iter().any(|(_, k)| k == kind)));
+        assert!(offered, "{} is not reachable", kind.id());
+    }
+
+    // Entering the section opens its first kind: the columns of its
+    // definition are read first.
+    let widget = catalog.lookup("widgets").unwrap().clone();
+    assert_eq!(app.tab(id).unwrap().browser.opening.as_ref(), Some(&widget));
+    shows(&app, &["Reading the columns of Widget..."]);
+    perform(&runtime, &mut app, id, Effect::LoadColumns(widget.clone()));
+    pump_live(&runtime, &mut app, id);
+    shows(&app, &["1 widgets", "NAME", "NAMESPACE", "SIZE", "READY", "AGE", "first", "True", "3"]);
+    assert!(!list(&app, id).view.metadata_only);
+
+    // The second visit needs no request for the columns.
+    let _ = app.update(Message::SelectSection(id, Section::Nodes));
+    let _ = app.update(Message::SelectSection(id, Section::CustomResources));
+    assert!(app.tab(id).unwrap().browser.opening.is_none());
+    assert_eq!(list(&app, id).total(), 1, "and the list is still in the store");
+
+    // A kind without specific columns is listed from metadata only; the
+    // detail panel reads the whole object when a row is selected.
+    let definitions = catalog.lookup("customresourcedefinitions").unwrap().clone();
+    let _ = app.update(Message::SelectKind(id, definitions.clone()));
+    pump_live(&runtime, &mut app, id);
+    assert!(list(&app, id).view.metadata_only);
+    shows(&app, &["1 customresourcedefinitions", "widgets.example.test"]);
+    assert!(!list(&app, id).kind.namespaced, "so the page has no namespace filter");
+    let _ = app.update(Message::SelectRow(id, 0));
+    assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().state, DetailState::Loading);
+    shows(&app, &["Reading the whole object...", "widgets.example.test"]);
+    hides(&app, &["CONDITIONS"]);
+    perform(&runtime, &mut app, id, Effect::Fetch(definitions, ObjKey::new(None, "widgets.example.test")));
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!(detail.state, DetailState::Ready);
+    assert!(detail.yaml.text().contains("additionalPrinterColumns"));
+
+    // Secrets list their keys but never show their values.
+    let _ = app.update(Message::SelectSection(id, Section::Config));
+    let secrets = catalog.lookup("secrets").unwrap().clone();
+    let _ = app.update(Message::SelectKind(id, secrets));
+    pump_live(&runtime, &mut app, id);
+    shows(&app, &["1 secrets", "Opaque"]);
+    let _ = app.update(Message::SelectRow(id, 0));
+    let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.text();
+    assert!(yaml.contains("password:") && !yaml.contains("c2VjcmV0"), "{yaml}");
+}
+
+#[test]
+fn watches_follow_what_is_on_screen() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let store = app.tab(id).unwrap().browser.store.clone().unwrap();
+    let wait = |what: &str, check: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !check() {
+            assert!(started.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // Connecting and discovering watches nothing.
+    assert!(store.watches().is_empty());
+    assert_eq!(server.open_watches(), 0);
+
+    // A list on screen is one watch; moving on leaves it without users.
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    wait("the pod watch", &|| server.open_watches() == 1);
+    let _ = app.update(Message::SelectSection(id, Section::Nodes));
+    pump_live(&runtime, &mut app, id);
+    let watches = store.watches();
+    assert_eq!(watches.len(), 2);
+    let users = |plural: &str| watches.iter().find(|w| w.query.kind.plural == plural).unwrap().subscribers;
+    assert_eq!((users("pods"), users("nodes")), (0, 1));
+
+    // A section without a list uses none.
+    let _ = app.update(Message::SelectSection(id, Section::Cluster));
+    assert!(store.watches().iter().all(|w| w.subscribers == 0));
+
+    // Reconnecting starts over; closing the tab stops everything.
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    drop(store);
+    let _ = app.update(Message::CloseTab(id));
+    wait("the watches to close", &|| server.open_watches() == 0);
+}
+
+#[test]
+fn a_forbidden_kind_says_so_and_discovery_failures_can_be_retried() {
+    let runtime = Runtime::new().unwrap();
+    let behaviour = Behaviour { forbid: vec!["pods".into()], ..small_cluster() };
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump(&runtime, &mut app, id, "the failure", |app| matches!(list(app, id).status, WatchStatus::Failed(_)));
+    shows(&app, &["Failed", "0 pods"]);
+    let WatchStatus::Failed(error) = &list(&app, id).status else { unreachable!() };
+    assert!(error.starts_with("not allowed to watch pods (403 Forbidden)"), "{error}");
+    shows(&app, &[&format!("{error}. Trying again.")]);
+
+    // A discovery that fails shows why, with a way to try again.
+    let failure = SessionError::Timeout { server: server.url.clone(), after: Duration::from_secs(15) };
+    let _ = app.update(Message::ApiLoaded(id, app.connection(id), Err(failure.clone())));
+    shows(&app, &[&failure.to_string(), "Retry"]);
+    // A late answer from an earlier connection is ignored.
+    drive(&mut app, |ui| ui.click("Retry").map(drop));
+    assert_eq!(app.tab(id).unwrap().browser.api, Api::NotLoaded);
+    let _ = app.update(Message::ApiLoaded(id, app.connection(id) - 1, Err(failure)));
+    assert_eq!(app.tab(id).unwrap().browser.api, Api::NotLoaded);
+}
+
+/// The size the M1 exit test names. The list holds 5,000 rows; the view
+/// builds only the ones in view, wherever the list is scrolled to, and a
+/// frame's worth of work stays small.
+#[test]
+fn five_thousand_pods_stay_cheap_to_draw() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(Behaviour::default().with_pods(5000)));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(list(&app, id).total(), 5000);
+    shows(&app, &["5000 pods", "Live"]);
+
+    let name = |position: usize| list(&app, id).row(position).unwrap().key.name.clone();
+    let (first, middle, last) = (name(0), name(2500), name(4999));
+    shows(&app, &[&first, &name(10)]);
+    hides(&app, &[&name(60), &middle, &last]);
+
+    let _ = app.update(Message::Scrolled(id, 32.0 * 2500.0));
+    shows(&app, &[&middle]);
+    hides(&app, &[&first, &last]);
+    let _ = app.update(Message::Scrolled(id, 32.0 * 5000.0));
+    shows(&app, &[&last]);
+
+    // Build and lay out the page at 60 scroll positions. The time includes
+    // setting up a simulator (renderer, fonts) for each, so it is an upper
+    // bound that only catches a view that walks all 5,000 rows.
+    let started = Instant::now();
+    for step in 0..60 {
+        let _ = app.update(Message::Scrolled(id, 32.0 * 80.0 * step as f32));
+        let mut ui = simulator(&app);
+        assert!(ui.find("5000 pods").is_ok());
+    }
+    let per_frame = started.elapsed() / 60;
+    println!("5,000 pods: simulator, view, layout and a text search take {per_frame:?} per position (unoptimised)");
+    assert!(per_frame < Duration::from_millis(400), "{per_frame:?} per position");
+
+    // Filtering and sorting 5,000 rows, as on every keystroke and batch.
+    let started = Instant::now();
+    let _ = app.update(Message::SetFilter(id, "crashloop".into()));
+    let filtered = started.elapsed();
+    assert_eq!(list(&app, id).len(), 100);
+    let _ = app.update(Message::SetFilter(id, String::new()));
+    let started = Instant::now();
+    let _ = app.update(Message::SortBy(id, 3));
+    println!("5,000 pods: filter {filtered:?}, sort by status {:?} (unoptimised build)", started.elapsed());
+    assert!(matches!(list(&app, id).row(0).unwrap().cells[3], plancia_core::CellValue::Status { .. }));
 }

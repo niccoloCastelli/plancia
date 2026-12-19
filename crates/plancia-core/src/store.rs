@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use futures::stream::{BoxStream, Stream, StreamExt};
-use kube::api::{Api, DynamicObject};
+use kube::api::{Api, DynamicObject, TypeMeta};
 use kube::core::PartialObjectMeta;
 use kube::runtime::WatchStreamExt;
 use kube::runtime::watcher::{self, Event, watcher};
@@ -259,7 +259,11 @@ impl ResourceStore {
     pub fn updates(&self) -> impl Stream<Item = Vec<Update>> + Send + 'static + use<> {
         futures::stream::unfold(self.inner.clone(), |inner| async move {
             loop {
-                inner.changed.notified().await;
+                // Changes left behind by an earlier stream that was dropped
+                // mid-batch must not wait for the next change to be noticed.
+                if inner.lock().pending.is_empty() {
+                    inner.changed.notified().await;
+                }
                 tokio::time::sleep(inner.options.batch_interval).await;
                 let batch = take_pending(&inner);
                 if !batch.is_empty() {
@@ -384,6 +388,10 @@ fn apply(inner: &Inner, query: &Query, event: watcher::Result<Event<DynamicObjec
         // Server-side apply bookkeeping: often half of an object's size and
         // never shown.
         object.metadata.managed_fields = None;
+        // Items of a list come without their type; say what they are.
+        if object.types.is_none() {
+            object.types = Some(TypeMeta { api_version: query.kind.api_version(), kind: query.kind.kind.clone() });
+        }
         (ObjKey::of(&object), Arc::new(object))
     };
     match event {
