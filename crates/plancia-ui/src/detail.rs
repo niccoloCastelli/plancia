@@ -31,12 +31,8 @@ pub fn side_panel<'a, M: Clone + 'a>(
     let room = width - SPACE_4 - SPACE_3 - ICON_BUTTON - SPACE_2;
     // Measured with the font, not estimated: one title is cheap.
     let (shown, cut) = crate::measure::fit(&title, HEADING, font::UI_SEMIBOLD, room);
-    let name: Element<'a, M> = text(shown)
-        .size(HEADING)
-        .font(font::UI_SEMIBOLD)
-        .color(theme.color(T::Text))
-        .wrapping(Wrapping::None)
-        .into();
+    let name: Element<'a, M> =
+        text(shown).size(HEADING).font(font::UI_SEMIBOLD).color(theme.color(T::Text)).wrapping(Wrapping::None).into();
     let name = if cut { tip::tip(theme, name, title) } else { name };
     // A long namespace or status is cut at the edge, not drawn over it.
     let heading = container(column![name, meta.into()].spacing(SPACE_1)).width(Length::Fill).clip(true);
