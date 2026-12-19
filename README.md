@@ -14,15 +14,20 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
-  open, and shows each cluster's version and namespaces. Open clusters sit
-  in a rail at the far left, one avatar each; hovering shows the name and a
-  right click closes the cluster or stars it.
+  open, and shows each cluster's version and namespaces. Every cluster has
+  a tile in the cluster bar at the far left; hovering shows its name and
+  state, and a right click opens its menu: connect or disconnect, star it,
+  move it up or down, rename it, open its settings, or remove it.
 - The window has its own title bar with the File, View and Help menus.
   File > Import kubeconfig adds another kubeconfig file; Settings holds the
   theme and the list of added files; Help > About shows the version,
   licence and source link.
-- A cluster can be starred as a favourite. Favourites are listed first and
-  stay in the rail when they are not open.
+- A cluster can be starred as a favourite. Favourites come first in the
+  cluster bar and on the Clusters page.
+- A cluster can be given a name and a two-letter short name of its own, and
+  removed from view. None of this touches a kubeconfig file: removing takes
+  an added file out of Plancia's settings, or hides a cluster of a file
+  Plancia always reads, and Settings shows hidden clusters again.
 - Every kind the cluster serves, built in or custom, can be browsed live:
   the sidebar sections (Nodes, Workloads, Config, Network, Storage,
   Namespaces, Access Control, Custom Resources) list their kinds, and the
@@ -76,7 +81,8 @@ define a context wins. Exec plugins and OIDC logins are honoured.
 
 Plancia keeps its settings in `$XDG_CONFIG_HOME/plancia/settings.toml`
 (`~/.config/plancia/settings.toml` when that variable is not set): the theme,
-the kubeconfig files you added and your favourites. An added kubeconfig is
+the kubeconfig files you added, your favourites, the names you gave to
+clusters, the ones you hid and the order of the cluster bar. An added kubeconfig is
 remembered by its path only; credentials stay in the kubeconfig file. Added
 files are read after `KUBECONFIG` or `~/.kube/config`, so those still win
 when two files define a context of the same name, and the catalog says which
@@ -90,6 +96,16 @@ kubeconfigs = ["/home/me/clusters/lab.yaml"]
 [[favourites]]
 kubeconfig = "/home/me/clusters/lab.yaml"
 context = "lab"
+
+[[clusters]]            # a name and a short name given in the app
+kubeconfig = "/home/me/clusters/lab.yaml"
+context = "lab"
+name = "Laboratory"
+short = "LB"
+
+[[hidden]]              # a cluster of ~/.kube/config that is not shown
+kubeconfig = "/home/me/.kube/config"
+context = "old-test"
 ```
 
 ### Without a window

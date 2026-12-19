@@ -355,18 +355,35 @@ what iced 0.14 cannot do.
 
 **Shell**
 
-- Cluster bar: the tiles are the favourites, then the other open clusters,
-  both in kubeconfig order. Contexts that are neither a favourite nor open
-  have no tile; they are opened from the Clusters page.
-- Cluster bar menu: Connect or Disconnect and the favourite toggle are
-  built. Rename, per-cluster Settings and Remove are not. Drag to reorder is
-  not built.
+- Cluster bar: every cluster of the catalog has a tile, favourites first,
+  then the divider, then the rest, each group in kubeconfig order until it
+  is arranged. The tiles scroll when they do not fit; the catalog button
+  stays at the top and Add and Settings at the bottom.
+- Cluster bar menu: Connect or Disconnect, the favourite toggle, Move up,
+  Move down, Rename, Settings and, after a separator, Remove. The menu key
+  opens it for the tile the keyboard is on. Drag to reorder is not built:
+  Move up and Move down arrange a tile within its group instead, and the
+  order is kept in the settings.
+- Rename gives a cluster a display name and a short name of up to two
+  letters for its tile; Settings adds the favourite flag and shows the
+  context, the server and the kubeconfig file. Remove takes a kubeconfig
+  file that was added in Plancia out of the settings, with every cluster
+  it defines, or hides a cluster of a file Plancia always reads; Settings
+  lists the hidden ones with a Show button. Names, order and the hidden
+  list live in the settings file: no kubeconfig file is edited or deleted.
+  The Clusters page still lists clusters by their context name.
+- Left menu: a label that does not fit ends with an ellipsis and has the
+  whole name in a tooltip. Collapsed, a group's icon opens its kinds as a
+  menu beside it.
+- Theme button: it shows the theme a press switches to (System, then
+  Light, then Dark, then System again), not the current one.
 - Tooltips: iced's tooltip follows the pointer only. It cannot appear when
   its target gets keyboard focus, Escape does not dismiss it, and it is kept
   inside the window but does not flip above its target when there is no
   room below.
-- Menus: there are no submenus yet, so Right does not open one; in the menu
-  bar Left and Right move between the menus.
+- Menus: no menu of the app has a submenu, and the menu widget has none, so
+  Right does not open one; in the menu bar Left and Right move between the
+  menus.
 - Title bar: 34 px with the mark, the menus, the title, the sidebar toggle
   and the theme button, then the window buttons.
 - Scrollbars: `plancia_ui::scroll` holds the rules. A scrollable takes its
