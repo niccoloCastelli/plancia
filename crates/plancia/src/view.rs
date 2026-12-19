@@ -129,6 +129,11 @@ impl App {
         // Favourites first, in their own group; the rest below.
         let (favourites, others): (Vec<&ClusterEntry>, Vec<&ClusterEntry>) =
             self.catalog.entries().iter().partition(|e| self.settings.is_favourite(&e.source, &e.context));
+        // Each group in the order the cluster bar was arranged in.
+        fn key<'e>(entry: &'e &ClusterEntry) -> (&'e std::path::Path, &'e str) {
+            (entry.source.as_path(), entry.context.as_str())
+        }
+        let (favourites, others) = (self.settings.arranged(favourites, key), self.settings.arranged(others, key));
         let head = container(head).width(Length::Fill).style(style::table_head(t));
         let mut table = column![head, widget::divider_h(t)];
         let grouped = !favourites.is_empty();
@@ -153,9 +158,16 @@ impl App {
 
     fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry, favourite: bool) -> Element<'a, Message> {
         let t = self.theme();
-        let mut name = row![text(entry.context.clone()).size(UI).font(font::UI_SEMIBOLD).wrapping(Wrapping::None)]
+        // The name the cluster was given in the app, with its context
+        // after it; the context alone when it has no other name.
+        let given = self.settings.cluster_name(&entry.source, &entry.context);
+        let title = given.unwrap_or(&entry.context).to_string();
+        let mut name = row![text(title).size(UI).font(font::UI_SEMIBOLD).wrapping(Wrapping::None)]
             .spacing(SPACE_2)
             .align_y(Alignment::Center);
+        if given.is_some() {
+            name = name.push(line(t, entry.context.clone(), T::TextSecondary));
+        }
         if entry.is_current {
             name = name.push(widget::chip(t, "current"));
         }

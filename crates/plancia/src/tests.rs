@@ -2100,3 +2100,31 @@ fn review_four_statuses_conditions_and_the_filter_key() {
     let _ = app.update(Message::SetFilter(id, "web".into()));
     hides(&app, &["/"]);
 }
+
+#[test]
+fn the_clusters_page_shows_given_names_and_the_arranged_order() {
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let top =
+        |app: &App, name: &str| simulator(app).find(name).unwrap_or_else(|_| panic!("{name} is listed")).bounds().y;
+    // As the kubeconfig has them: the context name alone.
+    shows(&app, &["alpha", "beta"]);
+    hides(&app, &["Billing"]);
+    assert!(top(&app, "alpha") < top(&app, "beta"));
+
+    // A cluster named in the app shows that name, with its context after
+    // it; the others are unchanged.
+    let source = app.catalog.get("beta").unwrap().source.clone();
+    assert!(app.settings.set_cluster_names(&source, "beta", "Billing", ""));
+    shows(&app, &["Billing", "beta", "alpha"]);
+    let (name, context) =
+        (simulator(&app).find("Billing").unwrap().bounds(), simulator(&app).find("beta").unwrap().bounds());
+    assert!(name.x < context.x && (name.y - context.y).abs() < 4.0, "the context follows the name on its line");
+
+    // The page follows the order the cluster bar was arranged in.
+    let first = app.catalog.get("alpha").unwrap().source.clone();
+    app.settings.set_cluster_order(vec![
+        plancia_core::Favourite { kubeconfig: source, context: "beta".into() },
+        plancia_core::Favourite { kubeconfig: first, context: "alpha".into() },
+    ]);
+    assert!(top(&app, "Billing") < top(&app, "alpha"));
+}
