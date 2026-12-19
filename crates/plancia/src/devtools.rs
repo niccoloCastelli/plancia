@@ -15,7 +15,9 @@
 //! - `PLANCIA_BENCH_SCROLL=<frames>[:<pixels per frame>]` scrolls the list
 //!   by that much on every frame and prints how long the frames took.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
-//!   with that menu or dialog open.
+//!   with that menu or dialog open; `rename:<context>`,
+//!   `cluster-settings:<context>` and `remove:<context>` with that dialog
+//!   of a cluster.
 //! - `PLANCIA_IMPORT=<file>` imports that kubeconfig as if it had been
 //!   picked in the file dialog.
 //! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
@@ -49,6 +51,19 @@ pub fn boot(_app: &mut crate::app::App) {
         match what.split_once(':') {
             Some(("menu", index)) => _app.menu = index.parse().ok(),
             Some(("rail-menu", context)) => _app.rail_menu = Some(context.to_string()),
+            Some((kind @ ("rename" | "cluster-settings"), context)) => {
+                _app.shell.cluster_dialog = Some(crate::clusters::ClusterDialog::Edit {
+                    context: context.to_string(),
+                    name: String::new(),
+                    short: String::new(),
+                    favourite: false,
+                    full: kind == "cluster-settings",
+                });
+            }
+            Some(("remove", context)) => {
+                _app.shell.cluster_dialog =
+                    Some(crate::clusters::ClusterDialog::Remove { context: context.to_string() });
+            }
             _ if what == "settings" => _app.dialog = Some(Dialog::Settings),
             _ if what == "about" => _app.dialog = Some(Dialog::About),
             _ => {}
