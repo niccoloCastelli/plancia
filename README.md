@@ -135,6 +135,21 @@ without a cluster or with a very long list. It prints the kubeconfig to use:
 cargo run --release -p plancia-core --example fake_cluster -- --pods 5000 --churn 50
 ```
 
+### Project rules
+
+- **Icons come from the design system.** If something needs an icon that is
+  missing, it is designed and added to the design system first, and only
+  then used. Do not draw an icon ad hoc or pull one in from elsewhere. Every
+  icon goes through the one `Icon` lookup in `crates/plancia-ui/src/icon.rs`,
+  with its file under `assets/icons/`, so a new or redrawn icon never
+  touches a call site. Until an icon exists, use a text label or a plain
+  shape. `assets/README.md` lists the icons that are still provisional.
+- **Look and feel lives in `plancia-ui`.** Colours, sizes, radii and fonts
+  come from its theme tokens and style functions; no screen names a colour
+  or a size of its own.
+- **`plancia-core` has no GUI code and `plancia-ui` has no Kubernetes
+  types.** They meet only in the `plancia` crate.
+
 Develop widgets without a cluster in the gallery:
 
 ```bash
