@@ -417,9 +417,9 @@ pub fn code(theme: &Theme) -> impl Fn(&iced::Theme, text_editor::Status) -> text
     }
 }
 
-/// Dimmed backdrop behind a dialog.
+/// Dimmed backdrop behind a dialog: the page colour at 60 percent.
 pub fn scrim(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
-    move |_| container::Style { background: Some(with_alpha(theme.shadow, 0.5).into()), ..Default::default() }
+    move |_| container::Style { background: Some(with_alpha(theme.color(T::Bg), 0.6).into()), ..Default::default() }
 }
 
 /// A dialog: a raised surface with a shadow.
