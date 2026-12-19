@@ -27,6 +27,8 @@ use crate::widget;
 pub enum MenuItem<M> {
     Action {
         label: String,
+        /// Shown before the label.
+        icon: Option<Icon>,
         /// Shows a check mark before the label.
         checked: bool,
         /// `None` shows the row disabled.
@@ -37,16 +39,24 @@ pub enum MenuItem<M> {
 
 impl<M> MenuItem<M> {
     pub fn action(label: impl Into<String>, on_press: M) -> Self {
-        MenuItem::Action { label: label.into(), checked: false, on_press: Some(on_press) }
+        MenuItem::Action { label: label.into(), icon: None, checked: false, on_press: Some(on_press) }
     }
 
     /// A row that shows whether an option is on.
     pub fn checked(label: impl Into<String>, checked: bool, on_press: M) -> Self {
-        MenuItem::Action { label: label.into(), checked, on_press: Some(on_press) }
+        MenuItem::Action { label: label.into(), icon: None, checked, on_press: Some(on_press) }
     }
 
     pub fn disabled(label: impl Into<String>) -> Self {
-        MenuItem::Action { label: label.into(), checked: false, on_press: None }
+        MenuItem::Action { label: label.into(), icon: None, checked: false, on_press: None }
+    }
+
+    /// The same row with an icon before its label, if there is one.
+    pub fn with_icon(mut self, glyph: Option<Icon>) -> Self {
+        if let MenuItem::Action { icon, .. } = &mut self {
+            *icon = glyph;
+        }
+        self
     }
 }
 
@@ -63,22 +73,32 @@ pub fn menu_x(labels: &[&str], index: usize) -> f32 {
 
 /// The rows of a menu on a floating surface.
 pub fn menu_list<'a, M: Clone + 'a>(theme: &'a Theme, items: impl IntoIterator<Item = MenuItem<M>>) -> Element<'a, M> {
+    let items: Vec<MenuItem<M>> = items.into_iter().collect();
+    // Where some rows have icons, the others keep the slot.
+    let any_icon = items.iter().any(|item| matches!(item, MenuItem::Action { icon: Some(_), .. }));
+    let any_check = items.iter().any(|item| matches!(item, MenuItem::Action { checked: true, .. }));
     let mut list = column![].spacing(0);
     for item in items {
         list = match item {
             MenuItem::Separator => {
                 list.push(container(widget::divider_h(theme)).padding(Padding::from([SPACE_1, 0.0])))
             }
-            MenuItem::Action { label, checked, on_press } => {
-                let mark: Element<'a, M> = if checked {
-                    widget::icon(theme, Icon::Check, ICON_SM, T::Text)
-                } else {
-                    Space::new().width(ICON_SM).into()
-                };
-                let content = row![mark, text(label).size(UI).wrapping(Wrapping::None).width(Length::Fill)]
-                    .spacing(SPACE_2)
-                    .height(Length::Fill)
-                    .align_y(Alignment::Center);
+            MenuItem::Action { label, icon, checked, on_press } => {
+                let mut content = row![].spacing(SPACE_2).height(Length::Fill).align_y(Alignment::Center);
+                // The check mark has its own column only in a menu that
+                // has checked rows; otherwise the icons start the row.
+                if checked {
+                    content = content.push(widget::icon(theme, Icon::Check, ICON_SM, T::Text));
+                } else if any_check || !any_icon {
+                    content = content.push(Space::new().width(ICON_SM));
+                }
+                let token = if on_press.is_some() { T::TextSecondary } else { T::TextMuted };
+                match icon {
+                    Some(glyph) => content = content.push(widget::icon(theme, glyph, ICON_MD, token)),
+                    None if any_icon => content = content.push(Space::new().width(ICON_MD)),
+                    None => {}
+                }
+                let content = content.push(text(label).size(UI).wrapping(Wrapping::None).width(Length::Fill));
                 list.push(
                     button(content)
                         .width(Length::Fill)
@@ -359,7 +379,9 @@ pub fn rail<'a, M: Clone + 'a>(
     };
 
     let home = button(
-        container(widget::icon(theme, Icon::Clusters, ICON_LG, T::TextSecondary)).id(RAIL_HOME_ID).center(Length::Fill),
+        container(widget::icon(theme, Icon::Clusters, RAIL_ICON, T::TextSecondary))
+            .id(RAIL_HOME_ID)
+            .center(Length::Fill),
     )
     .width(AVATAR)
     .height(AVATAR)

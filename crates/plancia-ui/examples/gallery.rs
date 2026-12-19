@@ -7,16 +7,19 @@
 
 use std::borrow::Cow;
 
-use iced::widget::{column, container, row, scrollable, stack, text_editor};
-use iced::{Element, Length};
+use std::collections::BTreeSet;
+
+use iced::widget::{Id, column, container, operation, row, scrollable, stack, text_editor};
+use iced::{Element, Length, Task};
 use plancia_ui::chrome::{self, MenuItem, RailItem, WindowControls};
+use plancia_ui::code::{self, CodeDoc};
 use plancia_ui::detail::{self, ConditionRow};
 use plancia_ui::nav::{self, NavChild, NavFooter, NavGroup, NavLeaf, NavNode};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
-use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, font, input};
+use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, drawer, font, input, picker};
 
 pub const NAV: [&str; 10] = [
     "Badges",
@@ -44,6 +47,14 @@ pub const GROUPS: [(&str, Option<Icon>, GroupItems); 3] = [
     ("Custom Resources", None, &[("Widget", None), ("Gadget", None)]),
 ];
 
+/// The width of the gallery's page, for the drawer's limits.
+const PAGE_WIDTH: f32 = 1000.0 - SIDEBAR_WIDTH;
+
+/// The id of the YAML view's scrolling body.
+pub fn yaml_id() -> Id {
+    Id::new("gallery-yaml")
+}
+
 /// The rows of the table page: enough to show that length does not matter.
 pub const TABLE_ROWS: usize = 5000;
 const NAMESPACES: [&str; 4] = ["All namespaces", "shop", "payments", "search"];
@@ -60,9 +71,15 @@ pub enum Message {
     SelectRow(usize),
     Scrolled(f32),
     Filter(String),
-    Namespace(&'static str),
+    Picker(picker::Event),
     DetailTab(bool),
     Yaml(text_editor::Action),
+    /// Fold or unfold the block that starts at this line of the YAML.
+    Fold(usize),
+    YamlScrolled(f32),
+    /// The wheel turned by this many pixels over the YAML's gutter.
+    YamlWheel(f32),
+    Drawer(drawer::Event),
     /// Open the title-bar menu at this index, or close the open one.
     Menu(Option<usize>),
     MenuHover(usize),
@@ -87,9 +104,13 @@ pub struct Gallery {
     pub selected: Option<usize>,
     pub offset: f32,
     pub filter: String,
-    pub namespace: &'static str,
+    pub namespaces: Vec<String>,
+    pub chosen: BTreeSet<String>,
+    pub picker: picker::State,
     pub show_yaml: bool,
-    pub yaml: text_editor::Content,
+    pub yaml: CodeDoc,
+    pub yaml_offset: f32,
+    pub drawer: drawer::State,
     pub menu: Option<usize>,
     pub rail_menu: Option<usize>,
     pub dialog: bool,
@@ -117,9 +138,13 @@ impl Default for Gallery {
             selected: None,
             offset: 0.0,
             filter: String::new(),
-            namespace: NAMESPACES[0],
+            namespaces: (0..300).map(|i| format!("{}-{i:03}", NAMESPACES[1 + i % 3])).collect(),
+            chosen: BTreeSet::new(),
+            picker: picker::State::default(),
             show_yaml: false,
-            yaml: text_editor::Content::with_text(YAML),
+            yaml: CodeDoc::new(YAML),
+            yaml_offset: 0.0,
+            drawer: drawer::State::default(),
             menu: None,
             rail_menu: None,
             dialog: false,
@@ -167,9 +192,15 @@ impl Gallery {
             Message::SelectRow(row) => self.selected = Some(row),
             Message::Scrolled(offset) => self.offset = offset,
             Message::Filter(filter) => self.filter = filter,
-            Message::Namespace(namespace) => self.namespace = namespace,
+            Message::Picker(event) => {
+                self.picker.update(event, &self.namespaces, &mut self.chosen);
+            }
             Message::DetailTab(yaml) => self.show_yaml = yaml,
-            Message::Yaml(action) => detail::apply_read_only(&mut self.yaml, action),
+            Message::Yaml(action) => self.yaml.perform(action),
+            Message::Fold(line) => self.yaml.toggle(line),
+            Message::YamlScrolled(offset) => self.yaml_offset = offset,
+            Message::YamlWheel(_) => {}
+            Message::Drawer(event) => self.drawer.update(event, PAGE_WIDTH),
             Message::Menu(open) => self.menu = if self.menu == open { None } else { open },
             Message::MenuHover(index) => {
                 if self.menu.is_some() {
@@ -485,7 +516,15 @@ impl Gallery {
     fn table(&self) -> Element<'_, Message> {
         let t = self.theme();
         let toolbar = row![
-            input::select(t, NAMESPACES, Some(self.namespace), Message::Namespace),
+            picker::closed(
+                t,
+                &self.chosen,
+                "All namespaces",
+                self.picker.open,
+                PICKER_WIDTH,
+                "chevron-down",
+                Message::Picker(picker::Event::Open)
+            ),
             container(input::search(t, "Filter this list", &self.filter, Message::Filter)).width(260),
         ]
         .spacing(SPACE_3);
@@ -510,8 +549,24 @@ impl Gallery {
         .on_sort(Message::Sort)
         .on_select(Message::SelectRow)
         .on_scroll(Message::Scrolled)
+        .on_copy(|_, _| Message::Pressed("Copy"))
         .view();
-        column![widget::title(t, "Table"), toolbar, table].spacing(SPACE_4).padding(SPACE_5).into()
+        // The picker's menu lies over the table, under its field.
+        let body: Element<'_, Message> = if self.picker.open {
+            let menu = picker::menu(
+                t,
+                &self.picker,
+                &self.namespaces,
+                &self.chosen,
+                "namespaces",
+                "All namespaces",
+                Message::Picker,
+            );
+            stack![table, drawer::shield(menu)].into()
+        } else {
+            table
+        };
+        column![widget::title(t, "Table"), toolbar, body].spacing(SPACE_4).padding(SPACE_5).into()
     }
 
     fn detail_panel(&self) -> Element<'_, Message> {
@@ -524,7 +579,19 @@ impl Gallery {
             ],
         );
         let content: Element<'_, Message> = if self.show_yaml {
-            container(detail::code_view(t, &self.yaml, "yaml", Message::Yaml)).padding(SPACE_4).into()
+            container(code::code_view(
+                t,
+                &self.yaml,
+                "yaml",
+                yaml_id(),
+                self.yaml_offset,
+                Message::Yaml,
+                Message::Fold,
+                Message::YamlScrolled,
+                Message::YamlWheel,
+            ))
+            .padding(SPACE_4)
+            .into()
         } else {
             let fields = [Field::mono("Name", "web-7d4b9c-x2x9p"), Field::mono("Namespace", "shop")];
             let labels = [("app", "web"), ("pod-template-hash", "7d4b9c"), ("tier", "")];
@@ -551,7 +618,12 @@ impl Gallery {
                     detail::section(
                         t,
                         "Labels",
-                        detail::pairs(t, labels.map(|(k, v)| (k.to_string(), v.to_string())), 54),
+                        detail::pairs(
+                            t,
+                            labels.map(|(k, v)| (k.to_string(), v.to_string())),
+                            54,
+                            Some(&|_| Message::Pressed("Copy")),
+                        ),
                     ),
                     detail::section(t, "Conditions", detail::conditions(t, conditions)),
                 ],
@@ -559,14 +631,11 @@ impl Gallery {
         };
         let head = container(tabs).padding(iced::Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });
         let panel = detail::side_panel(t, "Pod", "web-7d4b9c-x2x9p", Message::Pressed("Close"), column![head, content]);
-        row![
-            container(widget::muted(t, "A side panel lies over the right of a page."))
-                .padding(SPACE_5)
-                .width(Length::Fill),
-            widget::divider_v(t),
-            panel
-        ]
-        .into()
+        let page = container(widget::muted(t, "A side panel lies over the right of a page. Drag its edge."))
+            .padding(SPACE_5)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        stack![page, drawer::layer(t, &self.drawer, PAGE_WIDTH, Message::Drawer, panel)].into()
     }
 
     fn badges(&self) -> Element<'_, Message> {
@@ -643,7 +712,20 @@ impl Gallery {
 
 #[allow(dead_code)] // The headless tests include this file for `Gallery` only.
 fn main() -> iced::Result {
-    let app = iced::application(Gallery::default, |g: &mut Gallery, m| g.update(m), Gallery::view)
+    // The wheel over the YAML scrolls its body, which needs a task.
+    let update = |g: &mut Gallery, m: Message| -> Task<Message> {
+        let wheel = match &m {
+            Message::Yaml(action) => code::scroll_delta(action),
+            Message::YamlWheel(pixels) => Some(*pixels),
+            _ => None,
+        };
+        g.update(m);
+        match wheel {
+            Some(y) => operation::scroll_by(yaml_id(), scrollable::AbsoluteOffset { x: 0.0, y }),
+            None => Task::none(),
+        }
+    };
+    let app = iced::application(Gallery::default, update, Gallery::view)
         .title("Plancia widget gallery")
         .theme(|g: &Gallery| g.theme().iced_theme())
         .default_font(font::UI)

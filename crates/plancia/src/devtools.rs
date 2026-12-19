@@ -7,6 +7,11 @@
 //! - `PLANCIA_FILTER=<text>`, `PLANCIA_SORT=<column index>`,
 //!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml` then filter and sort
 //!   the list, select a row and switch the detail panel to its YAML tab.
+//! - `PLANCIA_NAMESPACES=<a,b>` chooses those namespaces before the list
+//!   opens; `PLANCIA_PICKER=open|<search text>` leaves the namespace
+//!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
+//!   to that width; `PLANCIA_FOLD=<line,line>` folds the YAML blocks that
+//!   start at those lines (from 0).
 //! - `PLANCIA_BENCH_SCROLL=<frames>[:<pixels per frame>]` scrolls the list
 //!   by that much on every frame and prints how long the frames took.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
@@ -121,7 +126,11 @@ mod enabled {
     use iced::{Subscription, Task};
 
     use crate::app::{App, Message, TabId, table_id};
-    use crate::browser::DetailTab;
+    use plancia_ui::drawer::Event;
+    use plancia_ui::picker;
+    use plancia_ui::space::SIDE_PANEL_WIDTH;
+
+    use crate::browser::{Action, DetailTab};
     use crate::section::Section;
 
     #[derive(Debug, Clone)]
@@ -194,6 +203,22 @@ mod enabled {
         if env("PLANCIA_DETAIL").as_deref() == Some("yaml") {
             steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml));
         }
+        for line in env("PLANCIA_FOLD").iter().flat_map(|v| v.split(',')).filter_map(|v| v.parse().ok()) {
+            steps.push(Message::Browse(tab, Action::Fold(line)));
+        }
+        if let Some(width) = env("PLANCIA_DRAWER").and_then(|v| v.parse::<f32>().ok()) {
+            // A drag of the drawer's edge from its default width to this one.
+            let events =
+                [Event::Grab, Event::Drag(2000.0), Event::Drag(2000.0 + SIDE_PANEL_WIDTH - width), Event::Drop];
+            steps.extend(events.map(|event| Message::Browse(tab, Action::Drawer(event))));
+        }
+        if let Some(search) = env("PLANCIA_PICKER") {
+            let pick = |event| Message::Browse(tab, Action::Namespaces(event));
+            steps.push(pick(picker::Event::Open));
+            if search != "open" {
+                steps.push(pick(picker::Event::Search(search)));
+            }
+        }
         steps
             .into_iter()
             .map(Task::done)
@@ -222,7 +247,13 @@ mod enabled {
                     return iced::exit();
                 };
                 let kind = app.tab(tab).and_then(|t| t.browser.catalog()).and_then(|c| c.lookup(kind)).cloned();
-                let open = Task::done(Message::SelectSection(tab, section));
+                // The namespaces are chosen first, so the list opens in them.
+                let pick = |event| Task::done(Message::Browse(tab, Action::Namespaces(event)));
+                let chosen: Vec<String> =
+                    env("PLANCIA_NAMESPACES").iter().flat_map(|v| v.split(',')).map(str::to_string).collect();
+                let choose =
+                    chosen.into_iter().map(|name| pick(picker::Event::Toggle(name))).fold(Task::none(), Task::chain);
+                let open = choose.chain(Task::done(Message::SelectSection(tab, section)));
                 match kind {
                     Some(kind) => open.chain(Task::done(Message::OpenKind(tab, section, kind))),
                     None => open,

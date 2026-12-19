@@ -37,5 +37,5 @@ pub use settings::{Favourite, Settings, ThemeChoice, TitleBar};
 pub use discovery::{ApiCatalog, ResourceKind};
 pub use kube::api::DynamicObject;
 pub use object::{Condition, ObjKey, Owner, Summary};
-pub use store::{Query, ResourceStore, StoreOptions, Update, WatchHandle, WatchInfo, WatchStatus};
+pub use store::{Query, ResourceStore, Scope, StoreOptions, Update, WatchHandle, WatchInfo, WatchStatus};
 pub use view::{CellValue, ColumnDef, Level, ListView, PrinterColumn, Size};

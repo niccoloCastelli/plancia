@@ -47,6 +47,8 @@ pub const ICON_BUTTON: f32 = 28.0;
 pub const BADGE_DOT: f32 = 12.0;
 /// Width of the marker beside the active rail item.
 pub const RAIL_MARKER: f32 = 3.0;
+/// The glyph of the catalog button in the cluster rail.
+pub const RAIL_ICON: f32 = 20.0;
 /// Opacity of an avatar that stands for a cluster that is not open.
 pub const DIM_ALPHA: f32 = 0.45;
 /// Accordion navigation: the left padding of a group row, of a top-level
@@ -58,3 +60,27 @@ pub const NAV_INDENT_ITEM: f32 = 26.0;
 pub const NAV_INDENT_CHILD: f32 = 34.0;
 pub const NAV_GAP: f32 = 6.0;
 pub const NAV_ROW_GAP: f32 = 2.0;
+
+/// Narrowest a side panel can be dragged.
+pub const SIDE_PANEL_MIN_WIDTH: f32 = 360.0;
+/// Width of the strip on a side panel's edge that resizes it.
+pub const RESIZE_HANDLE_WIDTH: f32 = 8.0;
+/// The share of the page a side panel may cover at most.
+pub const SIDE_PANEL_MAX_SHARE: f32 = 0.7;
+/// The width a side panel always leaves to the page under it.
+pub const SIDE_PANEL_PAGE_MIN: f32 = 480.0;
+/// Width of the closed namespace picker and of its open menu.
+pub const PICKER_WIDTH: f32 = 240.0;
+pub const PICKER_MENU_WIDTH: f32 = 280.0;
+/// Height of a row of the picker's menu, and how many show before it scrolls.
+pub const PICKER_ROW_HEIGHT: f32 = 30.0;
+pub const PICKER_ROWS: f32 = 8.0;
+/// Side of a checkbox.
+pub const CHECKBOX: f32 = 14.0;
+/// Height of a line of a code view, and the widths of its gutter columns.
+pub const CODE_LINE_HEIGHT: f32 = 18.0;
+pub const CODE_NUMBERS_WIDTH: f32 = 36.0;
+pub const CODE_FOLD_WIDTH: f32 = 20.0;
+/// Side of a fold marker's button and of its chevron.
+pub const FOLD_MARKER: f32 = 16.0;
+pub const ICON_XS: f32 = 12.0;

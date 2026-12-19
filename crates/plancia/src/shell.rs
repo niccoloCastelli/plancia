@@ -13,6 +13,7 @@ use plancia_ui::widget::{self, Field};
 use plancia_ui::{ColorToken as T, Icon, detail, font, input};
 
 use crate::app::{Active, App, Appearance, Dialog, Message, REPOSITORY, WindowCmd};
+use crate::icons::{action, named};
 use crate::view::connection_status;
 
 /// The titles of the menus in the title bar.
@@ -29,40 +30,50 @@ impl App {
         match index {
             0 => {
                 let close = match self.active_tab() {
-                    Some(tab) => MenuItem::action(format!("Close {}", tab.context), Message::CloseTab(tab.id)),
-                    None => MenuItem::disabled("Close cluster"),
+                    Some(tab) => MenuItem::action(format!("Close {}", tab.context), Message::CloseTab(tab.id))
+                        .with_icon(named(action::DISCONNECT)),
+                    None => MenuItem::disabled("Close cluster").with_icon(named(action::DISCONNECT)),
                 };
                 vec![
-                    MenuItem::action("Import kubeconfig...", Message::ImportKubeconfig),
-                    MenuItem::action("Reload kubeconfig", Message::ReloadCatalog),
+                    MenuItem::action("Import kubeconfig...", Message::ImportKubeconfig)
+                        .with_icon(named(action::IMPORT)),
+                    MenuItem::action("Reload kubeconfig", Message::ReloadCatalog).with_icon(named(action::RELOAD)),
                     MenuItem::Separator,
                     close,
                     MenuItem::Separator,
-                    MenuItem::action("Settings", Message::ShowDialog(Some(Dialog::Settings))),
+                    MenuItem::action("Settings", Message::ShowDialog(Some(Dialog::Settings)))
+                        .with_icon(named(action::SETTINGS)),
                     MenuItem::Separator,
-                    MenuItem::action("Quit", Message::Quit),
+                    MenuItem::action("Quit", Message::Quit).with_icon(named(action::QUIT)),
                 ]
             }
             1 => vec![
-                MenuItem::checked("Clusters", self.active == Active::Catalog, Message::ShowCatalog),
+                MenuItem::checked("Clusters", self.active == Active::Catalog, Message::ShowCatalog)
+                    .with_icon(named(action::CATALOG)),
                 MenuItem::Separator,
                 MenuItem::checked(
                     "Theme: follow the system",
                     self.appearance == Appearance::System,
                     Message::SetAppearance(Appearance::System),
-                ),
+                )
+                .with_icon(named(action::THEME_SYSTEM)),
                 MenuItem::checked(
                     "Theme: light",
                     self.appearance == Appearance::Light,
                     Message::SetAppearance(Appearance::Light),
-                ),
+                )
+                .with_icon(named(action::THEME_LIGHT)),
                 MenuItem::checked(
                     "Theme: dark",
                     self.appearance == Appearance::Dark,
                     Message::SetAppearance(Appearance::Dark),
-                ),
+                )
+                .with_icon(named(action::THEME_DARK)),
             ],
-            _ => vec![MenuItem::action("About Plancia", Message::ShowDialog(Some(Dialog::About)))],
+            _ => vec![
+                MenuItem::action("About Plancia", Message::ShowDialog(Some(Dialog::About)))
+                    .with_icon(named(action::ABOUT)),
+            ],
         }
     }
 
@@ -129,16 +140,20 @@ impl App {
         if let Some(context) = &self.rail_menu
             && let Some(position) = self.rail_contexts().iter().position(|c| c == context)
         {
-            let open = match self.tabs.iter().find(|tab| &tab.context == context) {
-                Some(tab) => MenuItem::action("Close cluster", Message::CloseTab(tab.id)),
-                None => MenuItem::action("Open cluster", Message::Open(context.clone())),
-            };
+            let open =
+                match self.tabs.iter().find(|tab| &tab.context == context) {
+                    Some(tab) => MenuItem::action("Close cluster", Message::CloseTab(tab.id))
+                        .with_icon(named(action::DISCONNECT)),
+                    None => MenuItem::action("Open cluster", Message::Open(context.clone()))
+                        .with_icon(named(action::CONNECT)),
+                };
             let favourite = if self.is_favourite(context) { "Remove from favourites" } else { "Add to favourites" };
             let items = vec![
                 MenuItem::disabled(context.clone()),
                 MenuItem::Separator,
                 open,
-                MenuItem::action(favourite, Message::ToggleFavourite(context.clone())),
+                MenuItem::action(favourite, Message::ToggleFavourite(context.clone()))
+                    .with_icon(named(action::FAVOURITE)),
             ];
             let y = TITLE_BAR_HEIGHT + BORDER_WIDTH + chrome::rail_menu_y(position);
             layers.push(chrome::popup_menu(t, RAIL_WIDTH, y, items, Message::RailMenu(None)));

@@ -539,3 +539,155 @@ pub fn star(theme: &Theme, on: bool) -> impl Fn(&iced::Theme, svg::Status) -> sv
         })),
     }
 }
+
+/// The line on a drawer's edge: the border when idle, stronger under the
+/// pointer, the accent while it is dragged.
+pub fn resize_line(theme: &Theme, hovered: bool, dragging: bool) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| {
+        let token = if dragging {
+            T::Accent
+        } else if hovered {
+            T::BorderStrong
+        } else {
+            T::Border
+        };
+        container::Style { background: Some(theme.color(token).into()), ..Default::default() }
+    }
+}
+
+/// The closed state of a picker: like a [`select`], as a button.
+pub fn picker(theme: &Theme, open: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(theme.color(T::Surface).into()),
+            text_color: theme.color(T::Text),
+            border: Border {
+                color: theme.color(if open || hovered { T::BorderStrong } else { T::Border }),
+                width: 1.0,
+                radius: RADIUS_MD.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A row of a picker's menu: filled while hovered or while it is the row
+/// the keyboard is on.
+pub fn picker_row(theme: &Theme, current: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: (hovered || current).then(|| theme.color(T::RowHover).into()),
+            text_color: theme.color(T::Text),
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The box of a checkbox.
+pub fn checkbox(theme: &Theme, checked: bool) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: checked.then(|| theme.color(T::AccentStrong).into()),
+        border: Border {
+            color: theme.color(if checked { T::AccentStrong } else { T::BorderStrong }),
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// A text link: accent text, no background.
+pub fn link(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: theme.color(if hovered { T::Text } else { T::AccentText }),
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The marker that folds or unfolds a block in a code view.
+pub fn fold_marker(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: hovered.then(|| theme.color(T::SurfaceRaised).into()),
+            text_color: theme.color(T::Text),
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The glyph of a fold marker: muted when the block is open, stronger when
+/// it is folded, the text colour under the pointer.
+pub fn fold_glyph(theme: &Theme, folded: bool) -> impl Fn(&iced::Theme, svg::Status) -> svg::Style + '_ {
+    move |_, status| {
+        let token = match status {
+            svg::Status::Hovered => T::Text,
+            svg::Status::Idle if folded => T::TextSecondary,
+            svg::Status::Idle => T::TextMuted,
+        };
+        svg::Style { color: Some(theme.color(token)) }
+    }
+}
+
+/// The frame around a code view.
+pub fn code_frame(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::Bg).into()),
+        text_color: Some(theme.color(T::Text)),
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_MD.into() },
+        ..Default::default()
+    }
+}
+
+/// The gutter of a code view: the frame's background, so it hides the
+/// code that scrolls under it.
+pub fn code_gutter(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::Bg).into()),
+        text_color: Some(theme.color(T::TextMuted)),
+        ..Default::default()
+    }
+}
+
+/// Text that can be selected but not edited, inside a code view or as a
+/// value in a panel: no frame, no background of its own.
+pub fn selectable(theme: &Theme) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style + '_ {
+    move |_, _| text_editor::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
+        placeholder: theme.color(T::TextMuted),
+        value: theme.color(T::Text),
+        selection: theme.color(T::Selection),
+    }
+}
+
+/// A [`tag`] that can be pressed, e.g. to copy it.
+pub fn tag_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(theme.color(if hovered { T::RowHover } else { T::BgSubtle }).into()),
+            text_color: theme.color(if hovered { T::Text } else { T::TextSecondary }),
+            border: Border {
+                color: theme.color(if hovered { T::BorderStrong } else { T::Border }),
+                width: 1.0,
+                radius: RADIUS_SM.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}

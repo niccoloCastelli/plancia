@@ -63,6 +63,28 @@ pub fn kind_icon_name(kind: &str) -> Option<&'static str> {
     })
 }
 
+/// The file names of the icons of menu rows and other actions.
+pub mod action {
+    pub const RELOAD: &str = "refresh-cw";
+    pub const SETTINGS: &str = "settings";
+    pub const CONNECT: &str = "plug-zap";
+    pub const DISCONNECT: &str = "unplug";
+    pub const FAVOURITE: &str = "star";
+    pub const THEME_SYSTEM: &str = "monitor";
+    pub const THEME_LIGHT: &str = "sun";
+    pub const THEME_DARK: &str = "moon";
+    // No icon in the set yet (docs/icons.md, "Gaps"): the rows show text.
+    pub const IMPORT: &str = "import-kubeconfig";
+    pub const QUIT: &str = "quit";
+    pub const ABOUT: &str = "about";
+    pub const CATALOG: &str = "catalog";
+}
+
+/// The icon with this file name, if it is bundled.
+pub fn named(name: &str) -> Option<Icon> {
+    Icon::by_name(name)
+}
+
 pub fn kind_icon(kind: &str) -> Option<Icon> {
     kind_icon_name(kind).and_then(Icon::by_name)
 }

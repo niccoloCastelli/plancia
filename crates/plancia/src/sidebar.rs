@@ -2,8 +2,7 @@
 //! page as plain items and the sections that list several kinds as groups
 //! of those kinds.
 
-use iced::Element;
-use plancia_core::WatchStatus;
+use iced::{Element, Length};
 use plancia_ui::nav::{self, NavChild, NavFooter, NavGroup, NavLeaf, NavNode};
 
 use crate::app::{App, ClusterTab, Message};
@@ -28,10 +27,12 @@ impl App {
         nav::sidebar(self.theme(), nodes, self.sidebar_footer(tab))
     }
 
-    /// What sits under the accordion, fixed while it scrolls. Nothing yet:
-    /// the namespace selector for the whole cluster is mounted here.
-    fn sidebar_footer<'a>(&'a self, _tab: &'a ClusterTab) -> Option<NavFooter<'a, Message>> {
-        None
+    /// What sits under the accordion, fixed while it scrolls: the
+    /// namespace picker of the cluster. Its menu opens upward, over the
+    /// page (`App::with_namespace_menu`).
+    fn sidebar_footer<'a>(&'a self, tab: &'a ClusterTab) -> Option<NavFooter<'a, Message>> {
+        let content = self.namespace_picker(tab, Length::Fill, "chevrons-up-down");
+        Some(NavFooter { label: "Namespaces".to_string(), content })
     }
 
     fn sidebar_group(&self, tab: &ClusterTab, section: Section) -> NavGroup<Message> {
@@ -48,27 +49,22 @@ impl App {
             }
             Api::Loaded(catalog) => {
                 let groups = section.kinds(catalog);
-                // Icons show only when every kind of the section has one.
-                let with_icons = groups.iter().flat_map(|g| &g.kinds).all(|(_, kind)| kind_icon(&kind.kind).is_some());
                 for group in groups {
                     if !group.title.is_empty() {
                         children.push(NavChild::Heading(group.title));
                     }
                     for (label, kind) in group.kinds {
                         let selected = current == Some(&kind);
+                        // How many there are in the chosen namespaces,
+                        // for the kinds being watched.
+                        let count = tab.browser.count(&kind);
                         let mut leaf = NavLeaf::new(
                             label,
-                            kind_icon(&kind.kind).filter(|_| with_icons),
+                            kind_icon(&kind.kind),
                             selected,
                             Message::OpenKind(tab.id, section, kind),
                         );
-                        // The count of the list on screen, once it is complete.
-                        leaf.count = tab
-                            .browser
-                            .list
-                            .as_ref()
-                            .filter(|list| selected && list.status == WatchStatus::Live)
-                            .map(|list| list.total());
+                        leaf.count = count;
                         children.push(NavChild::Item(leaf));
                     }
                 }

@@ -5,16 +5,19 @@
 //! keeps them filtered and sorted, and says what the detail panel shows;
 //! `app` starts the tasks and `view` draws it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use iced::keyboard;
 use iced::widget::text_editor;
-use plancia_core::object::{self, Summary};
+use plancia_core::object::{self, Summary, age};
 use plancia_core::{
-    ApiCatalog, CellValue, DynamicObject, ListView, ObjKey, PrinterColumn, Query, ResourceKind, ResourceStore, Size,
+    ApiCatalog, CellValue, DynamicObject, ListView, ObjKey, PrinterColumn, ResourceKind, ResourceStore, Scope, Size,
     Update, WatchHandle, WatchStatus, yaml,
 };
+use plancia_ui::code::CodeDoc;
 use plancia_ui::table::{Column, ColumnWidth, Sort};
+use plancia_ui::{drawer, picker};
 
 use crate::section::Section;
 
@@ -41,6 +44,19 @@ pub enum DetailState {
     Failed(String),
 }
 
+/// The label of the property that holds the creation time.
+pub const CREATED: &str = "Created";
+
+/// One property of the selected object: a label and a value that can be
+/// selected and copied.
+#[derive(Debug)]
+pub struct Property {
+    pub label: &'static str,
+    pub value: text_editor::Content,
+    /// Show the value in the monospace font.
+    pub mono: bool,
+}
+
 /// The selected object, as the detail panel shows it.
 #[derive(Debug)]
 pub struct Detail {
@@ -48,7 +64,11 @@ pub struct Detail {
     pub tab: DetailTab,
     pub state: DetailState,
     pub summary: Summary,
-    pub yaml: text_editor::Content,
+    /// The properties of `summary`, as selectable text.
+    pub properties: Vec<Property>,
+    pub yaml: CodeDoc,
+    /// The vertical scroll offset of the YAML view.
+    pub yaml_offset: f32,
     /// The resource version `summary` and `yaml` were made from.
     version: Option<String>,
     /// The object was deleted while the panel was open.
@@ -62,23 +82,60 @@ impl Detail {
             tab,
             state: DetailState::Loading,
             summary: Summary::default(),
-            yaml: text_editor::Content::new(),
+            properties: Vec::new(),
+            yaml: CodeDoc::default(),
+            yaml_offset: 0.0,
             version: None,
             deleted: false,
         }
     }
 
-    /// Show `object`. Does nothing when it is the version already shown, so
-    /// a selection in the YAML survives unrelated batches.
-    pub fn show(&mut self, object: &DynamicObject) {
+    /// Show `object` of `kind`. Does nothing when it is the version
+    /// already shown, so a selection survives unrelated batches; a new
+    /// version keeps the folded blocks of the YAML.
+    pub fn show(&mut self, kind: &ResourceKind, object: &DynamicObject, now: i64) {
         self.state = DetailState::Ready;
         self.deleted = false;
         if self.version.is_some() && self.version == object.metadata.resource_version {
             return;
         }
         self.version = object.metadata.resource_version.clone();
-        self.summary = object::summary(object);
-        self.yaml = text_editor::Content::with_text(&yaml::to_yaml(object));
+        self.summarise(kind, object, now);
+        self.yaml.set_source(&yaml::to_yaml(object));
+    }
+
+    /// The summary and its properties, from whatever of the object is known.
+    fn summarise(&mut self, kind: &ResourceKind, object: &DynamicObject, now: i64) {
+        let summary = object::summary(object);
+        let ago = |at: i64| format!("{} ago", age(now - at));
+        let mut properties = vec![("Name", summary.name.clone(), true)];
+        if let Some(namespace) = &summary.namespace {
+            properties.push(("Namespace", namespace.clone(), true));
+        }
+        properties.push(("Kind", format!("{} ({})", kind.kind, kind.api_version()), false));
+        if let Some(created) = summary.created {
+            // The view adds how long ago that was, which changes by the second.
+            let _ = created;
+            let stamp = object.metadata.creation_timestamp.as_ref().map(|t| t.0.to_string()).unwrap_or_default();
+            properties.push((CREATED, stamp, true));
+        }
+        if let Some(since) = summary.deleting_since {
+            properties.push(("Deletion requested", ago(since), false));
+        }
+        if !summary.owners.is_empty() {
+            let owners: Vec<String> = summary.owners.iter().map(|o| format!("{}/{}", o.kind, o.name)).collect();
+            properties.push(("Controlled by", owners.join(", "), true));
+        }
+        if !summary.finalizers.is_empty() {
+            properties.push(("Finalizers", summary.finalizers.join(", "), true));
+        }
+        properties.push(("UID", summary.uid.clone(), true));
+        properties.push(("Resource version", summary.resource_version.clone(), true));
+        self.properties = properties
+            .into_iter()
+            .map(|(label, value, mono)| Property { label, value: text_editor::Content::with_text(&value), mono })
+            .collect();
+        self.summary = summary;
     }
 }
 
@@ -92,13 +149,15 @@ pub struct Row {
     haystack: String,
 }
 
-/// The list on screen: one kind, live.
+/// The list on screen: one kind, live, in the chosen namespaces.
 #[derive(Debug)]
 pub struct List {
     pub kind: ResourceKind,
     pub view: ListView,
     pub columns: Vec<Column>,
-    pub query: Query,
+    /// The watches that feed the list, and what to keep of them.
+    pub scope: Scope,
+    /// The worst of the watches: failed, else loading, else live.
     pub status: WatchStatus,
     pub sort: Option<Sort>,
     /// The table's vertical scroll offset.
@@ -109,8 +168,18 @@ pub struct List {
     /// The rows that pass the filter, in display order.
     order: Vec<u32>,
     filter: String,
-    /// Keeps the watch running; dropping the list releases it.
-    _handle: WatchHandle,
+    /// The status of each watch of `scope`, in its order.
+    statuses: Vec<WatchStatus>,
+    /// Keep the watches running; dropping the list releases them.
+    _handles: Vec<WatchHandle>,
+}
+
+/// The status of a list fed by several watches.
+fn combined(statuses: &[WatchStatus]) -> WatchStatus {
+    if let Some(failed) = statuses.iter().find(|s| matches!(s, WatchStatus::Failed(_))) {
+        return failed.clone();
+    }
+    if statuses.contains(&WatchStatus::Loading) { WatchStatus::Loading } else { WatchStatus::Live }
 }
 
 fn table_columns(view: &ListView) -> Vec<Column> {
@@ -129,43 +198,51 @@ fn table_columns(view: &ListView) -> Vec<Column> {
 }
 
 impl List {
-    /// Start using the list of `kind`: subscribes in `store` and takes
-    /// what it already holds, which is everything when the watch was still
-    /// running from an earlier visit.
+    /// Start using the list of `kind` in the chosen namespaces: subscribes
+    /// in `store` and takes what it already holds, which is everything
+    /// when the watches were still running from an earlier visit.
     fn open(
         store: &ResourceStore,
         kind: ResourceKind,
-        namespace: Option<String>,
+        namespaces: &BTreeSet<String>,
         printer: &[PrinterColumn],
         filter: &str,
     ) -> Self {
         let view = ListView::for_kind(&kind, printer);
-        let query = Query::new(kind.clone(), namespace, view.metadata_only);
-        let handle = store.subscribe(query.clone());
-        let (objects, status) = store.snapshot(&query).unwrap_or((Vec::new(), WatchStatus::Loading));
+        let scope = Scope::new(&kind, namespaces, view.metadata_only);
+        let handles: Vec<WatchHandle> = scope.queries.iter().map(|query| store.subscribe(query.clone())).collect();
         let mut list = Self {
             columns: table_columns(&view),
             kind,
             view,
-            query,
-            status,
+            status: WatchStatus::Loading,
             sort: None,
             offset: 0.0,
             selected: None,
-            rows: Vec::with_capacity(objects.len()),
-            index: HashMap::with_capacity(objects.len()),
+            rows: Vec::new(),
+            index: HashMap::new(),
             order: Vec::new(),
             filter: filter.trim().to_lowercase(),
-            _handle: handle,
+            statuses: Vec::new(),
+            _handles: handles,
+            scope,
         };
-        for object in objects {
-            list.upsert(object);
+        for query in list.scope.queries.clone() {
+            let (objects, status) = store.snapshot(&query).unwrap_or((Vec::new(), WatchStatus::Loading));
+            list.statuses.push(status);
+            for object in objects {
+                list.upsert(object);
+            }
         }
+        list.status = combined(&list.statuses);
         list.reorder();
         list
     }
 
     fn upsert(&mut self, object: Arc<DynamicObject>) {
+        if !self.scope.keeps(object.metadata.namespace.as_deref()) {
+            return;
+        }
         let key = ObjKey::of(&object);
         let cells = self.view.cells(&object);
         let haystack = cells.iter().map(CellValue::text).collect::<Vec<_>>().join(" ").to_lowercase();
@@ -187,8 +264,10 @@ impl List {
         }
     }
 
-    /// Merge one batch of changes. The caller reorders afterwards.
-    fn apply(&mut self, update: &Update) {
+    /// Merge one batch of changes, if it is from one of this list's
+    /// watches. The caller reorders afterwards.
+    fn apply(&mut self, update: &Update) -> bool {
+        let Some(at) = self.scope.queries.iter().position(|query| *query == update.query) else { return false };
         for object in &update.applied {
             self.upsert(object.clone());
         }
@@ -196,8 +275,10 @@ impl List {
             self.remove(key);
         }
         if let Some(status) = &update.status {
-            self.status = status.clone();
+            self.statuses[at] = status.clone();
+            self.status = combined(&self.statuses);
         }
+        true
     }
 
     /// Recompute which rows show and in what order: the filter, then the
@@ -243,7 +324,7 @@ impl List {
 }
 
 /// What the app has to do after a change to the browser.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     None,
     /// Read the printer columns of this custom kind, then open it.
@@ -252,14 +333,59 @@ pub enum Effect {
     ListOpened,
     /// Read the selected object in full.
     Fetch(ResourceKind, ObjKey),
+    /// Put this text on the clipboard.
+    Copy(String),
+    /// Scroll the YAML view down by this many pixels.
+    ScrollYaml(f32),
+    /// The namespace picker opened: give its search field the keyboard.
+    FocusPicker,
+}
+
+/// Something the user did in the browser of a cluster tab, beyond what
+/// has a message of its own: the namespace picker, the detail drawer and
+/// its text, and copying.
+#[derive(Debug, Clone)]
+pub enum Action {
+    /// The namespace picker of the cluster.
+    Namespaces(picker::Event),
+    /// A key was pressed while the namespace picker was open.
+    Key(keyboard::Key),
+    /// The edge of the detail drawer.
+    Drawer(drawer::Event),
+    /// A cursor or selection action in the YAML view.
+    Yaml(text_editor::Action),
+    /// Fold or unfold the block that starts at this line of the YAML.
+    Fold(usize),
+    /// Fold every top-level block of the YAML, or unfold everything.
+    FoldAll(bool),
+    /// The YAML view scrolled to this vertical offset.
+    YamlScrolled(f32),
+    /// The wheel turned by this many pixels over the YAML's gutter.
+    YamlWheel(f32),
+    /// A cursor or selection action in the value of a property.
+    Property(usize, text_editor::Action),
+    /// Copy the whole YAML.
+    CopyYaml,
+    /// Copy this text (a label, an annotation).
+    Copy(String),
+    /// Copy the text of a cell: the row's display position and the column.
+    CopyCell(usize, usize),
 }
 
 #[derive(Debug)]
 pub struct Browser {
     pub api: Api,
     pub store: Option<ResourceStore>,
-    /// The namespace filter; `None` for all namespaces.
-    pub namespace: Option<String>,
+    /// The namespaces chosen for this cluster; none means all. Every list
+    /// of a namespaced kind is limited to them; cluster-scoped kinds
+    /// ignore the choice.
+    pub namespaces: BTreeSet<String>,
+    /// The namespace picker: open or not, its search text.
+    pub picker: picker::State,
+    /// The names the picker offers, taken when it opens.
+    pub namespace_names: Vec<String>,
+    /// What was copied last and when (Unix seconds), to say so for a moment.
+    pub copied: Option<(String, i64)>,
     /// The text filter, as typed.
     pub filter: String,
     pub list: Option<List>,
@@ -277,7 +403,10 @@ impl Default for Browser {
         Self {
             api: Api::NotLoaded,
             store: None,
-            namespace: None,
+            namespaces: BTreeSet::new(),
+            picker: picker::State::default(),
+            namespace_names: Vec::new(),
+            copied: None,
             filter: String::new(),
             list: None,
             detail: None,
@@ -345,7 +474,7 @@ impl Browser {
             return Effect::LoadColumns(kind);
         }
         let printer = self.printer.get(&kind).map(Vec::as_slice).unwrap_or_default();
-        self.list = Some(List::open(store, kind, self.namespace.clone(), printer, &self.filter));
+        self.list = Some(List::open(store, kind, &self.namespaces, printer, &self.filter));
         Effect::ListOpened
     }
 
@@ -356,17 +485,134 @@ impl Browser {
         if self.opening.as_ref() == Some(&kind) { self.open(section, kind) } else { Effect::None }
     }
 
-    /// Change the namespace filter. A list of a namespaced kind is opened
-    /// again in the new scope, so the server filters, not the app.
-    pub fn set_namespace(&mut self, section: Section, namespace: Option<String>) -> Effect {
-        if self.namespace == namespace {
-            return Effect::None;
-        }
-        self.namespace = namespace;
+    /// The namespace choice changed. The list of a namespaced kind is
+    /// opened again in the new scope; a cluster-scoped one stays as it is.
+    fn namespaces_changed(&mut self, section: Section) -> Effect {
         match self.current_kind().cloned() {
             Some(kind) if kind.namespaced => self.open(section, kind),
             _ => Effect::None,
         }
+    }
+
+    /// How many objects of `kind` there are in the chosen namespaces, if
+    /// the store is watching that kind right now (the list on screen, or
+    /// one left less than the grace period ago). Kinds that are not
+    /// watched have no count: counting them would mean watching them.
+    pub fn count(&self, kind: &ResourceKind) -> Option<usize> {
+        if let Some(list) = self.list.as_ref().filter(|list| &list.kind == kind) {
+            return (list.status == WatchStatus::Live).then(|| list.total());
+        }
+        let store = self.store.as_ref()?;
+        // Either kind of watch will do for counting.
+        [true, false].into_iter().find_map(|metadata_only| {
+            let scope = Scope::new(kind, &self.namespaces, metadata_only);
+            let mut total = 0;
+            for query in &scope.queries {
+                match store.count(query, |namespace| scope.keeps(namespace))? {
+                    (count, WatchStatus::Live) => total += count,
+                    _ => return None,
+                }
+            }
+            Some(total)
+        })
+    }
+
+    /// Something the user did. `names` are the cluster's namespaces, for
+    /// the picker; `now` is the time in Unix seconds.
+    pub fn act(&mut self, section: Section, action: Action, names: Vec<String>, now: i64) -> Effect {
+        match action {
+            Action::Namespaces(event) => {
+                let opening = event == picker::Event::Open && !self.picker.open;
+                if opening {
+                    self.namespace_names = names;
+                }
+                let changed = self.picker.update(event, &self.namespace_names, &mut self.namespaces);
+                match (changed, opening) {
+                    (true, _) => self.namespaces_changed(section),
+                    (false, true) => Effect::FocusPicker,
+                    (false, false) => Effect::None,
+                }
+            }
+            Action::Key(key) => {
+                use keyboard::key::Named;
+                let event = match key.as_ref() {
+                    keyboard::Key::Named(Named::ArrowDown) => picker::Event::Move(1),
+                    keyboard::Key::Named(Named::ArrowUp) => picker::Event::Move(-1),
+                    keyboard::Key::Named(Named::Escape) => picker::Event::Close,
+                    _ => return Effect::None,
+                };
+                if self.picker.open {
+                    self.picker.update(event, &self.namespace_names, &mut self.namespaces);
+                }
+                Effect::None
+            }
+            Action::Drawer(_) => Effect::None,
+            Action::Yaml(action) => {
+                let Some(detail) = &mut self.detail else { return Effect::None };
+                match plancia_ui::code::scroll_delta(&action) {
+                    Some(pixels) => Effect::ScrollYaml(pixels),
+                    None => {
+                        detail.yaml.perform(action);
+                        Effect::None
+                    }
+                }
+            }
+            Action::Fold(line) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.yaml.toggle(line);
+                }
+                Effect::None
+            }
+            Action::FoldAll(fold) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.yaml.fold_all(fold);
+                }
+                Effect::None
+            }
+            Action::YamlScrolled(offset) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.yaml_offset = offset;
+                }
+                Effect::None
+            }
+            Action::YamlWheel(pixels) => Effect::ScrollYaml(pixels),
+            Action::Property(index, action) => {
+                if let Some(property) = self.detail.as_mut().and_then(|d| d.properties.get_mut(index)) {
+                    plancia_ui::detail::apply_read_only(&mut property.value, action);
+                }
+                Effect::None
+            }
+            Action::CopyYaml => match &self.detail {
+                Some(detail) => self.copy("YAML", detail.yaml.source(), now),
+                None => Effect::None,
+            },
+            Action::Copy(text) => self.copy(&text.clone(), text, now),
+            Action::CopyCell(position, column) => {
+                let cell = self.list.as_ref().and_then(|l| l.row(position)).and_then(|row| row.cells.get(column));
+                let text = match cell {
+                    Some(CellValue::Time(at)) => age(now - at),
+                    Some(cell) => cell.text(),
+                    None => String::new(),
+                };
+                if text.is_empty() { Effect::None } else { self.copy(&text.clone(), text, now) }
+            }
+        }
+    }
+
+    fn copy(&mut self, what: &str, text: String, now: i64) -> Effect {
+        self.copied = Some((what.to_string(), now));
+        Effect::Copy(text)
+    }
+
+    /// What to say was copied, for a few seconds after copying.
+    pub fn copied_note(&self, now: i64) -> Option<String> {
+        let (what, at) = self.copied.as_ref()?;
+        let what = if what.chars().count() > 40 {
+            format!("{}...", what.chars().take(37).collect::<String>())
+        } else {
+            what.clone()
+        };
+        (now - at < 3).then(|| format!("Copied {what}"))
     }
 
     pub fn set_filter(&mut self, filter: String) {
@@ -388,7 +634,7 @@ impl Browser {
     }
 
     /// The row at a display position was pressed.
-    pub fn select(&mut self, position: usize) -> Effect {
+    pub fn select(&mut self, position: usize, now: i64) -> Effect {
         let Some(list) = &mut self.list else { return Effect::None };
         let Some(row) = list.row(position) else { return Effect::None };
         let (key, object) = (row.key.clone(), row.object.clone());
@@ -397,10 +643,10 @@ impl Browser {
         let mut detail = Detail::new(key.clone(), tab);
         let effect = if list.view.metadata_only {
             // Show what the list knows while the whole object is read.
-            detail.summary = object::summary(&object);
+            detail.summarise(&list.kind, &object, now);
             Effect::Fetch(list.kind.clone(), key)
         } else {
-            detail.show(&object);
+            detail.show(&list.kind, &object, now);
             Effect::None
         };
         self.detail = Some(detail);
@@ -415,26 +661,25 @@ impl Browser {
     }
 
     /// The whole object the detail panel asked for arrived.
-    pub fn fetched(&mut self, kind: &ResourceKind, key: &ObjKey, result: Result<Arc<DynamicObject>, String>) {
+    pub fn fetched(&mut self, kind: &ResourceKind, key: &ObjKey, result: Result<Arc<DynamicObject>, String>, now: i64) {
         let on_screen = self.list.as_ref().is_some_and(|l| &l.kind == kind);
         let Some(detail) = self.detail.as_mut().filter(|d| on_screen && &d.key == key) else { return };
         match result {
-            Ok(object) => detail.show(&object),
+            Ok(object) => detail.show(kind, &object, now),
             Err(error) => detail.state = DetailState::Failed(error),
         }
     }
 
     /// Merge a batch from the store into the list on screen, and keep the
     /// detail panel on the latest version of its object.
-    pub fn apply(&mut self, updates: &[Update]) -> Effect {
+    pub fn apply(&mut self, updates: &[Update], now: i64) -> Effect {
         let Some(list) = &mut self.list else { return Effect::None };
         let mut effect = Effect::None;
         let mut changed = false;
         for update in updates {
-            if update.query != list.query {
+            if !list.apply(update) {
                 continue;
             }
-            list.apply(update);
             changed = true;
             let Some(detail) = &mut self.detail else { continue };
             if update.deleted.contains(&detail.key) {
@@ -446,7 +691,7 @@ impl Browser {
                         effect = Effect::Fetch(list.kind.clone(), detail.key.clone());
                     }
                 } else {
-                    detail.show(object);
+                    detail.show(&list.kind, object, now);
                 }
             }
         }

@@ -1,6 +1,6 @@
 //! The pieces of a detail panel: a side panel with a header, sections,
-//! label chips, a condition list, a segmented control and a read-only
-//! code view. Like every widget here they take plain data.
+//! label chips, a condition list, a segmented control and values that can
+//! be selected. Like every widget here they take plain data.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_editor};
@@ -9,11 +9,12 @@ use iced::{Alignment, Element, Length, Padding};
 use crate::icon::Icon;
 use crate::space::*;
 use crate::status::Status;
-use crate::theme::{ColorToken as T, Theme, ThemeKind};
+use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
 use crate::{font, style, widget};
 
 /// A panel beside the page: a title row with a close button, then `body`.
+/// It fills the width it is given; a [`crate::drawer`] decides that width.
 pub fn side_panel<'a, M: Clone + 'a>(
     theme: &'a Theme,
     eyebrow: &str,
@@ -32,7 +33,7 @@ pub fn side_panel<'a, M: Clone + 'a>(
         .align_y(Alignment::Center)
         .padding(Padding { top: SPACE_3, bottom: SPACE_3, left: SPACE_4, right: SPACE_2 });
     container(column![header, widget::divider_h(theme), body.into()])
-        .width(SIDE_PANEL_WIDTH)
+        .width(Length::Fill)
         .height(Length::Fill)
         .style(style::side_panel(theme))
         .into()
@@ -54,24 +55,31 @@ pub fn sections<'a, M: 'a>(theme: &'a Theme, sections: impl IntoIterator<Item = 
 
 /// Key and value pairs as chips that wrap, for labels and annotations.
 /// A chip longer than `max_chars` characters is cut, so it fits the panel.
-pub fn pairs<'a, M: 'a>(
+/// With `on_copy`, pressing a chip sends the whole `key=value`, uncut.
+pub fn pairs<'a, M: Clone + 'a>(
     theme: &'a Theme,
     pairs: impl IntoIterator<Item = (String, String)>,
     max_chars: usize,
+    on_copy: Option<&dyn Fn(String) -> M>,
 ) -> Element<'a, M> {
     let chips: Vec<Element<'a, M>> = pairs
         .into_iter()
         .map(|(key, value)| {
-            let label = if value.is_empty() { key } else { format!("{key}={value}") };
-            let label = if label.chars().count() > max_chars {
-                format!("{}...", label.chars().take(max_chars.saturating_sub(3)).collect::<String>())
+            let whole = if value.is_empty() { key } else { format!("{key}={value}") };
+            let label = if whole.chars().count() > max_chars {
+                format!("{}...", whole.chars().take(max_chars.saturating_sub(3)).collect::<String>())
             } else {
-                label
+                whole.clone()
             };
-            container(text(label).size(UI_SMALL).font(font::MONO).wrapping(Wrapping::None))
-                .padding(Padding::from([2.0, 6.0]))
-                .style(style::tag(theme))
-                .into()
+            let label = text(label).size(UI_SMALL).font(font::MONO).wrapping(Wrapping::None);
+            match on_copy {
+                Some(on_copy) => button(label)
+                    .padding(Padding::from([2.0, 6.0]))
+                    .style(style::tag_button(theme))
+                    .on_press(on_copy(whole))
+                    .into(),
+                None => container(label).padding(Padding::from([2.0, 6.0])).style(style::tag(theme)).into(),
+            }
         })
         .collect();
     if chips.is_empty() {
@@ -143,33 +151,43 @@ pub fn segmented<'a, M: Clone + 'a>(
     row(buttons).spacing(SPACE_1).wrap().vertical_spacing(SPACE_1).into()
 }
 
-/// A read-only, syntax-highlighted view of `content`, e.g. YAML. The text
-/// can be selected and copied; pass every action to
-/// [`apply_read_only`] so edits are dropped.
-pub fn code_view<'a, M: Clone + 'a>(
+/// A value that can be selected and copied but not edited. The
+/// application keeps the `content` and passes every action to
+/// [`apply_read_only`].
+pub fn selectable<'a, M: Clone + 'a>(
     theme: &'a Theme,
     content: &'a text_editor::Content,
-    syntax: &str,
+    mono: bool,
     on_action: impl Fn(text_editor::Action) -> M + 'a,
 ) -> Element<'a, M> {
-    let highlight = match theme.kind {
-        ThemeKind::Dark => iced::highlighter::Theme::Base16Ocean,
-        ThemeKind::Light => iced::highlighter::Theme::InspiredGitHub,
-    };
+    let (face, size) = if mono { (font::MONO, MONO) } else { (font::UI, UI) };
     text_editor(content)
-        .font(font::MONO)
-        .size(MONO)
-        .height(Length::Fill)
-        .padding(SPACE_3)
-        .wrapping(Wrapping::None)
+        .font(face)
+        .size(size)
+        .padding(0)
+        .height(Length::Shrink)
+        .wrapping(Wrapping::WordOrGlyph)
         .on_action(on_action)
-        .highlight(syntax, highlight)
-        .style(style::code(theme))
+        .style(style::selectable(theme))
         .into()
 }
 
-/// Apply an action of a [`code_view`] to its content, unless it would
-/// change the text.
+/// A two-column grid of labels and values, where a value is any element,
+/// e.g. a [`selectable`] one.
+pub fn fields<'a, M: 'a>(
+    theme: &'a Theme,
+    fields: impl IntoIterator<Item = (String, Element<'a, M>)>,
+) -> Element<'a, M> {
+    let rows = fields.into_iter().map(|(label, value)| {
+        row![text(label).size(UI).color(theme.color(T::TextSecondary)).width(160), container(value).width(Length::Fill)]
+            .spacing(SPACE_3)
+            .into()
+    });
+    column(rows).spacing(SPACE_2).width(Length::Fill).into()
+}
+
+/// Apply an action of a [`selectable`] value to its content, unless it
+/// would change the text.
 pub fn apply_read_only(content: &mut text_editor::Content, action: text_editor::Action) {
     if !action.is_edit() {
         content.perform(action);

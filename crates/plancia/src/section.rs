@@ -39,7 +39,7 @@ impl Section {
 
     pub fn label(self) -> &'static str {
         match self {
-            Section::Cluster => "Cluster",
+            Section::Cluster => "Overview",
             Section::Nodes => "Nodes",
             Section::Workloads => "Workloads",
             Section::Config => "Config",

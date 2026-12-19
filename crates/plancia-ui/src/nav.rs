@@ -87,13 +87,17 @@ fn group_style(theme: &Theme, holds_selection: bool) -> impl Fn(&iced::Theme, bu
     }
 }
 
-fn leaf<'a, M: Clone + 'a>(theme: &'a Theme, item: NavLeaf<M>, indent: f32) -> Element<'a, M> {
+/// `keep_slot` leaves room for an icon the item does not have, so its
+/// label lines up with its neighbours that have one.
+fn leaf<'a, M: Clone + 'a>(theme: &'a Theme, item: NavLeaf<M>, indent: f32, keep_slot: bool) -> Element<'a, M> {
     let weight = if item.selected { font::UI_MEDIUM } else { font::UI };
     let mut content = row![].spacing(NAV_GAP).align_y(Alignment::Center);
     if let Some(glyph) = item.icon {
         // The colour of the label at rest.
         let token = if item.selected { T::Text } else { T::TextSecondary };
         content = content.push(widget::icon(theme, glyph, ICON_MD, token));
+    } else if keep_slot {
+        content = content.push(Space::new().width(ICON_MD));
     }
     content = content.push(
         container(text(item.label).size(UI).font(weight).wrapping(Wrapping::None)).width(Length::Fill).clip(true),
@@ -114,10 +118,16 @@ fn leaf<'a, M: Clone + 'a>(theme: &'a Theme, item: NavLeaf<M>, indent: f32) -> E
 /// The accordion: `nodes` from top to bottom, scrolling when it is taller
 /// than its space.
 pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<Item = NavNode<M>>) -> Element<'a, M> {
+    let nodes: Vec<NavNode<M>> = nodes.into_iter().collect();
+    // Where some entries of a level have icons, the others keep the slot.
+    let top_icons = nodes.iter().any(|node| match node {
+        NavNode::Item(item) => item.icon.is_some(),
+        NavNode::Group(group) => group.icon.is_some(),
+    });
     let mut list = column![].spacing(NAV_ROW_GAP).padding(SPACE_2).width(Length::Fill);
     for node in nodes {
         match node {
-            NavNode::Item(item) => list = list.push(leaf(theme, item, NAV_INDENT_ITEM)),
+            NavNode::Item(item) => list = list.push(leaf(theme, item, NAV_INDENT_ITEM, top_icons)),
             NavNode::Group(group) => {
                 let holds_selection =
                     group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.selected));
@@ -130,6 +140,8 @@ pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<I
                 let mut content = row![chevron].spacing(NAV_GAP).align_y(Alignment::Center);
                 if let Some(glyph) = group.icon {
                     content = content.push(widget::icon(theme, glyph, ICON_MD, T::Text));
+                } else if top_icons {
+                    content = content.push(Space::new().width(ICON_MD));
                 }
                 content =
                     content.push(text(group.label.clone()).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None));
@@ -148,9 +160,11 @@ pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<I
                     .on_press(group.on_toggle),
                 );
                 if group.open {
+                    let child_icons =
+                        group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.icon.is_some()));
                     for child in group.children {
                         list = match child {
-                            NavChild::Item(item) => list.push(leaf(theme, item, NAV_INDENT_CHILD)),
+                            NavChild::Item(item) => list.push(leaf(theme, item, NAV_INDENT_CHILD, child_icons)),
                             NavChild::Heading(label) => list.push(
                                 container(widget::eyebrow(theme, &label))
                                     .padding(Padding {

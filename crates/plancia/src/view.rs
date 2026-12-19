@@ -102,7 +102,11 @@ impl App {
             return page.push(widget::placeholder(t, "No clusters yet", detail)).into();
         }
 
-        let mut head = row![Space::new().width(ICON_BUTTON)].spacing(SPACE_3).padding(Padding::from([0.0, SPACE_3]));
+        let mut head = row![Space::new().width(ICON_BUTTON)]
+            .spacing(SPACE_3)
+            .padding(Padding::from([0.0, SPACE_3]))
+            .height(TABLE_HEADER_HEIGHT)
+            .align_y(Alignment::Center);
         for (label, portion) in CATALOG_COLUMNS {
             head = head.push(cell(widget::eyebrow(t, label), Length::FillPortion(portion)));
         }
@@ -111,7 +115,7 @@ impl App {
         // Favourites first, in their own group; the rest below.
         let (favourites, others): (Vec<&ClusterEntry>, Vec<&ClusterEntry>) =
             self.catalog.entries().iter().partition(|e| self.settings.is_favourite(&e.source, &e.context));
-        let mut table = column![head, widget::divider_h(t)].spacing(SPACE_1);
+        let mut table = column![head, widget::divider_h(t)];
         let grouped = !favourites.is_empty();
         if grouped {
             table = table.push(container(widget::eyebrow(t, "Favourites")).padding(Padding::from([SPACE_2, SPACE_3])));
@@ -156,20 +160,21 @@ impl App {
         ]
         .spacing(SPACE_3)
         .align_y(Alignment::Center);
-        let open = button(container(cells).center_y(Length::Fill).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
+        // Like a row of the resource table: the fill spans the whole
+        // width, with the same padding on both sides, and ends in a
+        // hairline. The first slot is left empty for the star.
+        let line = row![Space::new().width(ICON_BUTTON), cells].spacing(SPACE_3).align_y(Alignment::Center);
+        let open = button(container(line).center_y(Length::Fill).padding(Padding::from([0.0, SPACE_3])))
             .width(Length::Fill)
-            .height(ROW_HEIGHT + SPACE_2)
+            .height(ROW_HEIGHT + SPACE_2 - BORDER_WIDTH)
             .padding(0)
-            .style(style::row_button(t))
+            .style(style::table_row(t, false))
             .on_press(Message::Open(entry.context.clone()));
-        // The star sits beside the row, not in it: a button inside a
-        // button would open the cluster as well.
+        // The star lies over the row, not in it: a button inside a button
+        // would open the cluster as well.
         let star = chrome::star(t, star_id(&entry.context), favourite, Message::ToggleFavourite(entry.context.clone()));
-        row![star, open]
-            .spacing(SPACE_3)
-            .padding(Padding { left: SPACE_3, ..Padding::ZERO })
-            .align_y(Alignment::Center)
-            .into()
+        let star = container(star).padding(Padding { left: SPACE_3, ..Padding::ZERO }).center_y(Length::Fill);
+        column![stack![open, star].height(ROW_HEIGHT + SPACE_2 - BORDER_WIDTH), widget::divider_h(t)].into()
     }
 
     fn cluster_view<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
@@ -184,7 +189,7 @@ impl App {
             (Section::Cluster, None) => self.cluster_page(tab),
             (_, None) => self.browser_page(tab),
         };
-        row![sidebar, widget::divider_v(t), page].height(Length::Fill).into()
+        self.with_namespace_menu(tab, row![sidebar, widget::divider_v(t), page].height(Length::Fill).into())
     }
 
     fn page<'a>(&'a self, content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {

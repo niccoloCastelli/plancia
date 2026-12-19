@@ -102,7 +102,7 @@ static DARK: Theme = Theme {
         hex(0xE86A43), // accent
         hex(0xFF8A5C), // accent-text
         hex(0x3A261F), // accent-soft
-        hex(0x5E3221), // selection
+        hex(0x2C4A73), // selection
         hex(0x0D1218), // on-accent
         hex(0xFF7A45), // accent-strong
         hex(0xFF9466), // accent-strong-hover
@@ -136,7 +136,7 @@ static LIGHT: Theme = Theme {
         hex(0xD9542B), // accent
         hex(0xB8431F), // accent-text
         hex(0xFBE9E2), // accent-soft
-        hex(0xF6CBBA), // selection
+        hex(0xC9DCF5), // selection
         hex(0xFFFFFF), // on-accent
         hex(0xD9542B), // accent-strong
         hex(0xC2471F), // accent-strong-hover
@@ -240,6 +240,7 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, f32)] = {
         (Text, Surface, 4.5),
         (Text, SurfaceRaised, 4.5),
         (Text, AccentSoft, 4.5),
+        (Text, Selection, 4.5),
         (Text, RowHover, 4.5),
         (TextSecondary, RowHover, 4.5),
         (TextMuted, RowHover, 4.5),

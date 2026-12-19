@@ -11,7 +11,7 @@
 //!   A rollout of hundreds of pods becomes a handful of batches, not
 //!   hundreds of redraws.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -58,6 +58,49 @@ impl Query {
     pub fn new(kind: ResourceKind, namespace: Option<String>, metadata_only: bool) -> Self {
         let namespace = namespace.filter(|_| kind.namespaced);
         Self { kind, namespace, metadata_only }
+    }
+}
+
+/// The most namespaces watched one by one. A choice of more is served by
+/// one watch of every namespace, filtered by the caller.
+pub const MAX_NAMESPACE_WATCHES: usize = 5;
+
+/// How a choice of namespaces is watched: which queries to subscribe to,
+/// and which namespaces to keep from what they return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    pub queries: Vec<Query>,
+    /// `Some` when the queries return more than was chosen: keep only the
+    /// objects in these namespaces.
+    pub only: Option<BTreeSet<String>>,
+}
+
+impl Scope {
+    /// The watches for `kind` in the chosen `namespaces`; none chosen
+    /// means all of them, and a cluster-scoped kind ignores the choice.
+    ///
+    /// Up to [`MAX_NAMESPACE_WATCHES`] namespaces get a watch each, so the
+    /// server does the filtering and a user who may only read those
+    /// namespaces is served. Beyond that, one watch of all namespaces is
+    /// cheaper than many connections, and the filtering is done here.
+    pub fn new(kind: &ResourceKind, namespaces: &BTreeSet<String>, metadata_only: bool) -> Self {
+        if !kind.namespaced || namespaces.is_empty() {
+            return Self { queries: vec![Query::new(kind.clone(), None, metadata_only)], only: None };
+        }
+        if namespaces.len() <= MAX_NAMESPACE_WATCHES {
+            let queries =
+                namespaces.iter().map(|ns| Query::new(kind.clone(), Some(ns.clone()), metadata_only)).collect();
+            return Self { queries, only: None };
+        }
+        Self { queries: vec![Query::new(kind.clone(), None, metadata_only)], only: Some(namespaces.clone()) }
+    }
+
+    /// Whether an object in `namespace` belongs to the choice.
+    pub fn keeps(&self, namespace: Option<&str>) -> bool {
+        match (&self.only, namespace) {
+            (Some(only), Some(namespace)) => only.contains(namespace),
+            _ => true,
+        }
     }
 }
 
@@ -230,6 +273,16 @@ impl ResourceStore {
         let state = self.inner.lock();
         let watch = state.watches.get(query)?;
         Some((watch.objects.values().cloned().collect(), watch.status.clone()))
+    }
+
+    /// How many objects of a watched list are in a namespace `keep`
+    /// accepts, and the status of its watch, without copying the list.
+    /// `None` when the query is not being watched.
+    pub fn count(&self, query: &Query, keep: impl Fn(Option<&str>) -> bool) -> Option<(usize, WatchStatus)> {
+        let state = self.inner.lock();
+        let watch = state.watches.get(query)?;
+        let count = watch.objects.keys().filter(|key| keep(key.namespace.as_deref())).count();
+        Some((count, watch.status.clone()))
     }
 
     /// One object of a watched list.
@@ -451,5 +504,45 @@ fn watch_error(error: &watcher::Error, action: &str) -> String {
         InitialListFailed(source) | WatchStartFailed(source) | WatchFailed(source) => describe(source, action),
         WatchError(status) => describe(&kube::Error::Api(status.clone()), action),
         other => format!("could not {action}: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_choice_of_namespaces_becomes_watches() {
+        let pods = ResourceKind::new("", "v1", "Pod", "pods", true);
+        let nodes = ResourceKind::new("", "v1", "Node", "nodes", false);
+
+        // Nothing chosen: every namespace, one watch.
+        let all = Scope::new(&pods, &set(&[]), false);
+        assert_eq!(all.queries, [Query::new(pods.clone(), None, false)]);
+        assert_eq!(all.only, None);
+
+        // A few: one watch each, filtered by the server.
+        let few = Scope::new(&pods, &set(&["shop", "payments"]), true);
+        let scopes: Vec<Option<&str>> = few.queries.iter().map(|q| q.namespace.as_deref()).collect();
+        assert_eq!(scopes, [Some("payments"), Some("shop")]);
+        assert!(few.queries.iter().all(|q| q.metadata_only));
+        assert_eq!(few.only, None);
+        assert!(few.keeps(Some("anything")), "the server already filtered");
+
+        // Many: one watch of everything, filtered here.
+        let names: Vec<String> = (0..=MAX_NAMESPACE_WATCHES).map(|i| format!("team-{i}")).collect();
+        let chosen: BTreeSet<String> = names.iter().cloned().collect();
+        let many = Scope::new(&pods, &chosen, false);
+        assert_eq!(many.queries, [Query::new(pods.clone(), None, false)]);
+        assert!(many.keeps(Some("team-3")) && !many.keeps(Some("elsewhere")));
+
+        // A cluster-scoped kind ignores the choice.
+        let cluster = Scope::new(&nodes, &chosen, false);
+        assert_eq!(cluster.queries, [Query::new(nodes, None, false)]);
+        assert!(cluster.keeps(None) && cluster.only.is_none());
     }
 }

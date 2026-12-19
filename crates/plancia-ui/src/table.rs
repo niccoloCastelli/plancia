@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Id, Space, button, column, container, responsive, row, scrollable, text};
+use iced::widget::{Id, Space, button, column, container, mouse_area, responsive, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::icon::Icon;
@@ -113,6 +113,7 @@ pub struct Table<'a, M> {
     on_sort: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_select: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_scroll: Option<Rc<dyn Fn(f32) -> M + 'a>>,
+    on_copy: Option<Box<dyn Fn(usize, usize) -> M + 'a>>,
 }
 
 impl<'a, M: Clone + 'a> Table<'a, M> {
@@ -136,6 +137,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             on_sort: None,
             on_select: None,
             on_scroll: None,
+            on_copy: None,
         }
     }
 
@@ -181,8 +183,17 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
         self
     }
 
+    /// Called with the row and the column of a cell that was pressed with
+    /// the right button, for copying its text: the text of a cell cannot
+    /// be selected.
+    pub fn on_copy(mut self, f: impl Fn(usize, usize) -> M + 'a) -> Self {
+        self.on_copy = Some(Box::new(f));
+        self
+    }
+
     pub fn view(self) -> Element<'a, M> {
-        let Table { theme, columns, rows, cells, offset, sort, selected, id, on_sort, on_select, on_scroll } = self;
+        let Table { theme, columns, rows, cells, offset, sort, selected, id, on_sort, on_select, on_scroll, on_copy } =
+            self;
         let padding = Padding::from([0.0, SPACE_3]);
 
         let mut header = row![].spacing(SPACE_3).padding(padding).height(TABLE_HEADER_HEIGHT);
@@ -211,8 +222,12 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             let mut list = column![Space::new().height(above)];
             for index in range {
                 let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
-                for (column, cell) in columns.iter().zip(cells(index)) {
-                    line = line.push(container(cell_view(theme, cell)).width(column.width).clip(true));
+                for (at, (column, cell)) in columns.iter().zip(cells(index)).enumerate() {
+                    let cell = container(cell_view(theme, cell)).width(column.width).clip(true);
+                    line = match &on_copy {
+                        Some(on_copy) => line.push(mouse_area(cell).on_right_press(on_copy(index, at))),
+                        None => line.push(cell),
+                    };
                 }
                 // The fill and the hairline under it make up ROW_HEIGHT.
                 let fill = button(container(line).center_y(Length::Fill))

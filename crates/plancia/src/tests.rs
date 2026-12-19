@@ -21,11 +21,12 @@ use plancia_core::{
 use plancia_ui::chrome;
 use plancia_ui::table::Sort;
 use plancia_ui::{ThemeKind, font};
+use plancia_ui::{drawer, picker};
 use serde_json::json;
 use tokio::runtime::Runtime;
 
-use crate::app::{Active, App, Appearance, Dialog, Message, NamespaceChoice, Namespaces, TabId, typed_path};
-use crate::browser::{Api, DetailState, DetailTab, Effect, List};
+use crate::app::{Active, App, Appearance, Dialog, Message, Namespaces, TabId, typed_path};
+use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
@@ -188,7 +189,7 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     hides(&app, &["old-project"]);
     drive(&mut app, |ui| ui.click("Helm").map(drop));
     shows(&app, &["This section is not built yet. It arrives with milestone M5, Helm."]);
-    drive(&mut app, |ui| ui.click("Cluster").map(drop));
+    drive(&mut app, |ui| ui.click("Overview").map(drop));
     shows(&app, &["Namespaces (3)", "old-project"]);
 
     // Closing the tab drops the session and resets the catalog entry.
@@ -276,7 +277,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
     assert_eq!(
         labels,
         [
-            "Cluster",
+            "Overview",
             "Nodes",
             "Workloads",
             "Config",
@@ -705,7 +706,7 @@ fn the_sidebar_groups_kinds_in_an_accordion() {
 
     // Workloads is open on a first start; the other groups are closed.
     assert_eq!(app.settings.sidebar_open, ["workloads"]);
-    shows(&app, &["Cluster", "Nodes", "Workloads", "Pods", "Deployments", "Config", "Network", "Helm"]);
+    shows(&app, &["Overview", "Nodes", "Workloads", "Pods", "Deployments", "Config", "Network", "Helm"]);
     hides(&app, &["Secrets", "Services", "Role bindings"]);
 
     // Opening a group selects nothing and is remembered.
@@ -829,7 +830,7 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
     let session = app.tab(id).unwrap().session.clone().unwrap();
     let connection = app.connection(id);
     match effect {
-        Effect::None | Effect::ListOpened => {}
+        Effect::None | Effect::ListOpened | Effect::Copy(_) | Effect::ScrollYaml(_) | Effect::FocusPicker => {}
         Effect::LoadColumns(kind) => {
             let columns = runtime.block_on(session.printer_columns(&kind));
             let _ = app.update(Message::ColumnsLoaded(id, connection, kind, columns));
@@ -839,6 +840,22 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
             let _ = app.update(Message::Fetched(id, connection, kind, key, object));
         }
     }
+}
+
+/// Choose these namespaces in the cluster's picker; none means all.
+fn choose(app: &mut App, id: TabId, namespaces: &[&str]) {
+    let pick = |event| Message::Browse(id, Action::Namespaces(event));
+    let _ = app.update(pick(picker::Event::Open));
+    let _ = app.update(pick(picker::Event::All));
+    for namespace in namespaces {
+        let _ = app.update(pick(picker::Event::Toggle(namespace.to_string())));
+    }
+    let _ = app.update(pick(picker::Event::Close));
+}
+
+/// The namespace of each watch that feeds the list on screen.
+fn scopes(app: &App, id: TabId) -> Vec<Option<&str>> {
+    list(app, id).scope.queries.iter().map(|q| q.namespace.as_deref()).collect()
 }
 
 fn names(app: &App, id: TabId, count: usize) -> Vec<String> {
@@ -925,13 +942,13 @@ fn a_built_in_kind_is_browsed_live() {
     assert_eq!(list(&app, id).sort, None);
 
     // The namespace filter asks the server for that namespace only.
-    let _ = app.update(Message::SetNamespace(id, NamespaceChoice::One("shop".into())));
-    assert_eq!(list(&app, id).query.namespace.as_deref(), Some("shop"));
+    choose(&mut app, id, &["shop"]);
+    assert_eq!(scopes(&app, id), [Some("shop")]);
     pump_live(&runtime, &mut app, id);
     shows(&app, &["8 pods", "shop"]);
     assert!((0..8).all(|i| list(&app, id).row(i).unwrap().key.namespace.as_deref() == Some("shop")));
     assert!(server.requests().iter().any(|r| r.starts_with("GET /api/v1/namespaces/shop/pods?")));
-    let _ = app.update(Message::SetNamespace(id, NamespaceChoice::All));
+    choose(&mut app, id, &[]);
     pump(&runtime, &mut app, id, "all namespaces again", |app| list(app, id).total() == 40);
 
     // Selecting a row opens the read-only detail panel.
@@ -942,7 +959,7 @@ fn a_built_in_kind_is_browsed_live() {
     shows(&app, &["POD", "Summary", "YAML", "PROPERTIES", "LABELS", "CONDITIONS", "Controlled by"]);
     shows(&app, &["app.kubernetes.io/name=web", "PodScheduled", "ContainersReady"]);
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
-    let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.text();
+    let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source();
     assert!(yaml.contains("kind: Pod") && yaml.contains("ImagePullBackOff"), "{yaml}");
     assert!(yaml.contains("serviceAccountName: web") && !yaml.contains("managedFields"), "{yaml}");
 
@@ -951,7 +968,7 @@ fn a_built_in_kind_is_browsed_live() {
     healed["metadata"]["labels"]["healed"] = json!("done");
     server.apply("pods", healed);
     pump(&runtime, &mut app, id, "the new version", |app| {
-        app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.text().contains("healed: done")
+        app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source().contains("healed: done")
     });
     server.delete("pods", Some("shop"), &pod_name(0));
     pump(&runtime, &mut app, id, "the deletion", |app| app.tab(id).unwrap().browser.detail.as_ref().unwrap().deleted);
@@ -1020,7 +1037,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     perform(&runtime, &mut app, id, Effect::Fetch(definitions, ObjKey::new(None, "widgets.example.test")));
     let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
     assert_eq!(detail.state, DetailState::Ready);
-    assert!(detail.yaml.text().contains("additionalPrinterColumns"));
+    assert!(detail.yaml.source().contains("additionalPrinterColumns"));
 
     // Secrets list their keys but never show their values.
     let _ = app.update(Message::SelectSection(id, Section::Config));
@@ -1029,7 +1046,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     pump_live(&runtime, &mut app, id);
     shows(&app, &["1 secrets", "Opaque"]);
     let _ = app.update(Message::SelectRow(id, 0));
-    let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.text();
+    let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source();
     assert!(yaml.contains("password:") && !yaml.contains("c2VjcmV0"), "{yaml}");
 }
 
@@ -1144,4 +1161,251 @@ fn five_thousand_pods_stay_cheap_to_draw() {
     let _ = app.update(Message::SortBy(id, 3));
     println!("5,000 pods: filter {filtered:?}, sort by status {:?} (unoptimised build)", started.elapsed());
     assert!(matches!(list(&app, id).row(0).unwrap().cells[3], plancia_core::CellValue::Status { .. }));
+}
+
+// ---------------------------------------------------------------------
+// The UI review before M2: one namespace choice per cluster, the detail
+// drawer, selectable text and the folding YAML view.
+// ---------------------------------------------------------------------
+
+#[test]
+fn one_namespace_choice_drives_every_namespaced_list() {
+    let runtime = Runtime::new().unwrap();
+    let behaviour = small_cluster()
+        .with_object("deployments", json!({"metadata": {"name": "web", "namespace": "shop"}, "spec": {"replicas": 1}}))
+        .with_object(
+            "deployments",
+            json!({"metadata": {"name": "api", "namespace": "search"}, "spec": {"replicas": 1}}),
+        );
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    let catalog = app.tab(id).unwrap().browser.catalog().unwrap().clone();
+    let kind = |name: &str| catalog.lookup(name).unwrap().clone();
+
+    let _ = app.update(Message::OpenKind(id, Section::Workloads, kind("pods")));
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(scopes(&app, id), [None]);
+    assert_eq!(list(&app, id).total(), 40);
+
+    // Two namespaces: a watch each, and the list has the pods of both.
+    choose(&mut app, id, &["shop", "payments"]);
+    assert_eq!(scopes(&app, id), [Some("payments"), Some("shop")]);
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(list(&app, id).total(), 16);
+    shows(&app, &["16 pods", "shop, payments".split(", ").next().unwrap()]);
+    let browser = &app.tab(id).unwrap().browser;
+    assert_eq!(browser.count(&kind("pods")), Some(16));
+    assert_eq!(browser.count(&kind("deployments")), None, "a kind nobody watches has no count");
+
+    // Another namespaced kind reads the same choice without being told.
+    let _ = app.update(Message::OpenKind(id, Section::Workloads, kind("deployments")));
+    assert_eq!(scopes(&app, id), [Some("payments"), Some("shop")]);
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(names(&app, id, 5), ["web"], "the deployment in search is outside the choice");
+    assert_eq!(app.tab(id).unwrap().browser.count(&kind("pods")), Some(16), "still counted during its grace period");
+
+    // A cluster-scoped kind ignores it, and changing the choice while it
+    // is on screen leaves its list alone.
+    let _ = app.update(Message::OpenKind(id, Section::Nodes, kind("nodes")));
+    assert_eq!(scopes(&app, id), [None]);
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(list(&app, id).total(), 1);
+    choose(&mut app, id, &["search"]);
+    assert_eq!(scopes(&app, id), [None]);
+    assert_eq!(list(&app, id).total(), 1);
+    assert_eq!(list(&app, id).status, WatchStatus::Live, "not opened again");
+
+    // The choice made over the nodes holds for the next namespaced list.
+    let _ = app.update(Message::OpenKind(id, Section::Workloads, kind("deployments")));
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(names(&app, id, 5), ["api"]);
+
+    // More namespaces than are watched one by one: a single watch of all
+    // of them, filtered in the app.
+    let many: Vec<String> = (0..8).map(|i| format!("team-{i}")).collect();
+    for name in &many {
+        server.apply("pods", json!({"metadata": {"name": "one", "namespace": name}, "status": {"phase": "Running"}}));
+    }
+    let _ = app.update(Message::OpenKind(id, Section::Workloads, kind("pods")));
+    let chosen: Vec<&str> = many[..6].iter().map(String::as_str).collect();
+    choose(&mut app, id, &chosen);
+    assert_eq!(scopes(&app, id), [None]);
+    pump(&runtime, &mut app, id, "the six pods", |app| {
+        list(app, id).status == WatchStatus::Live && list(app, id).total() == 6
+    });
+    let listed: Vec<String> = (0..6).map(|i| list(&app, id).row(i).unwrap().key.namespace.clone().unwrap()).collect();
+    assert_eq!(listed, many[..6]);
+    // A pod that appears outside the choice does not join the list.
+    server.apply("pods", json!({"metadata": {"name": "two", "namespace": "team-7"}}));
+    server.apply("pods", json!({"metadata": {"name": "two", "namespace": "team-0"}}));
+    pump(&runtime, &mut app, id, "the new pod", |app| list(app, id).total() == 7);
+    assert!((0..7).all(|i| list(&app, id).row(i).unwrap().key.namespace.as_deref() != Some("team-7")));
+
+    // Back to all: everything again.
+    choose(&mut app, id, &[]);
+    pump(&runtime, &mut app, id, "all pods", |app| list(app, id).total() == 50);
+}
+
+#[test]
+fn the_namespace_picker_searches_and_checks() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let pick = |event| Message::Browse(id, Action::Namespaces(event));
+
+    // Closed, it says what is chosen; open, it lists the cluster's namespaces.
+    shows(&app, &["All namespaces"]);
+    hides(&app, &["0 of 3 selected"]);
+    drive(&mut app, |ui| ui.click("All namespaces").map(drop));
+    assert!(app.tab(id).unwrap().browser.picker.open);
+    shows(&app, &["payments", "search", "shop", "0 of 3 selected", "Clear"]);
+
+    // Typing narrows the list; pressing a name checks it and the list follows.
+    let _ = app.update(pick(picker::Event::Search("sh".into())));
+    let browser = &app.tab(id).unwrap().browser;
+    assert_eq!(picker::matches(&browser.namespace_names, &browser.picker.search), ["shop"]);
+    let _ = app.update(pick(picker::Event::Search("zzz".into())));
+    shows(&app, &["No namespace matches"]);
+    let _ = app.update(pick(picker::Event::Search(String::new())));
+    drive(&mut app, |ui| ui.click("shop").map(drop));
+    assert_eq!(scopes(&app, id), [Some("shop")]);
+    shows(&app, &["1 of 3 selected"]);
+    assert!(app.tab(id).unwrap().browser.picker.open, "the menu stays open for more");
+
+    // The keyboard: Down twice from "all" is the second name, Enter
+    // checks it and closes.
+    let key = |named| Message::Browse(id, Action::Key(iced::keyboard::Key::Named(named)));
+    let _ = app.update(key(iced::keyboard::key::Named::ArrowDown));
+    let _ = app.update(key(iced::keyboard::key::Named::ArrowDown));
+    let _ = app.update(pick(picker::Event::Confirm));
+    assert_eq!(scopes(&app, id), [Some("search"), Some("shop")]);
+    assert!(!app.tab(id).unwrap().browser.picker.open);
+    pump_live(&runtime, &mut app, id);
+    shows(&app, &["search, shop", "16 pods"]);
+
+    // Escape closes without changing anything; "Clear" goes back to all.
+    let _ = app.update(pick(picker::Event::Open));
+    let _ = app.update(key(iced::keyboard::key::Named::Escape));
+    assert!(!app.tab(id).unwrap().browser.picker.open);
+    assert_eq!(scopes(&app, id).len(), 2);
+    let _ = app.update(pick(picker::Event::Open));
+    drive(&mut app, |ui| ui.click("Clear").map(drop));
+    assert_eq!(scopes(&app, id), [None]);
+}
+
+#[test]
+fn the_detail_drawer_keeps_the_pointer_and_can_be_resized() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let _ = app.update(Message::SelectRow(id, 0));
+    let selected = list(&app, id).selected.clone();
+
+    // A press on the drawer's text is not a press on the row under it.
+    for target in ["PROPERTIES", "LABELS", "Controlled by"] {
+        let mut ui = simulator(&app);
+        ui.click(target).expect("text of the drawer");
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert!(!messages.iter().any(|m| matches!(m, Message::SelectRow(..))), "{target}: {messages:?}");
+    }
+    assert_eq!(list(&app, id).selected, selected);
+    // Rows beside the drawer still answer.
+    let beside = list(&app, id).row(3).unwrap().key.name.clone();
+    drive(&mut app, |ui| ui.click(beside.as_str()).map(drop));
+    assert_eq!(list(&app, id).selected.as_ref().map(|k| k.name.as_str()), Some(beside.as_str()));
+
+    // Dragging the edge left widens the drawer, within its limits, and the
+    // width outlives closing it.
+    let drag = |event| Message::Browse(id, Action::Drawer(event));
+    assert_eq!(app.drawer.width(), 460.0);
+    for event in [drawer::Event::Grab, drawer::Event::Drag(700.0), drawer::Event::Drag(600.0), drawer::Event::Drop] {
+        let _ = app.update(drag(event));
+    }
+    assert_eq!(app.drawer.width(), 560.0);
+    let _ = app.update(Message::CloseDetail(id));
+    let _ = app.update(Message::SelectRow(id, 1));
+    assert_eq!(app.drawer.width(), 560.0);
+    for event in [drawer::Event::Grab, drawer::Event::Drag(100.0), drawer::Event::Drag(900.0), drawer::Event::Drop] {
+        let _ = app.update(drag(event));
+    }
+    assert_eq!(app.drawer.width(), 360.0, "no narrower than the minimum");
+    let _ = app.update(drag(drawer::Event::Reset));
+    assert_eq!(app.drawer.width(), 460.0);
+}
+
+#[test]
+fn text_can_be_selected_or_copied_and_yaml_folds() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let _ = app.update(Message::SelectRow(id, 0));
+    let name = list(&app, id).row(0).unwrap().key.name.clone();
+    let section = app.tab(id).unwrap().section;
+    let now = app.now;
+    let act = |app: &mut App, action| app.tabs[0].browser.act(section, action, Vec::new(), now);
+
+    // The properties are text that can be selected, never edited.
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    let labels: Vec<&str> = detail.properties.iter().map(|p| p.label).collect();
+    assert_eq!(labels, ["Name", "Namespace", "Kind", "Created", "Controlled by", "UID", "Resource version"]);
+    assert_eq!(detail.properties[0].value.text().trim_end(), name);
+    let select_all = iced::widget::text_editor::Action::SelectAll;
+    let typing = iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x'));
+    act(&mut app, Action::Property(0, select_all.clone()));
+    act(&mut app, Action::Property(0, typing.clone()));
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!(detail.properties[0].value.selection().as_deref(), Some(name.as_str()));
+    assert_eq!(detail.properties[0].value.text().trim_end(), name);
+
+    // Labels and cells are copied whole: a press on a chip, the right
+    // button on a cell.
+    assert_eq!(act(&mut app, Action::Copy("app=web".into())), Effect::Copy("app=web".into()));
+    assert_eq!(act(&mut app, Action::CopyCell(0, 0)), Effect::Copy(name.clone()));
+    assert_eq!(act(&mut app, Action::CopyCell(0, 1)), Effect::Copy("batch".into()));
+    assert_eq!(act(&mut app, Action::CopyCell(999, 0)), Effect::None);
+    assert_eq!(app.tab(id).unwrap().browser.copied_note(now).as_deref(), Some("Copied batch"));
+    assert_eq!(app.tab(id).unwrap().browser.copied_note(now + 5), None);
+    shows(&app, &["Copied batch"]);
+
+    // The YAML: selectable, read-only, copied whole, and its blocks fold.
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+    let whole = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source();
+    act(&mut app, Action::Yaml(typing));
+    act(&mut app, Action::Yaml(select_all));
+    let yaml = &app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml;
+    assert_eq!(yaml.source(), whole);
+    assert_eq!(yaml.selection().map(|s| s.trim_end().to_string()), Some(whole.trim_end().to_string()));
+    assert_eq!(act(&mut app, Action::CopyYaml), Effect::Copy(whole.clone()));
+
+    let metadata = whole.lines().position(|l| l == "metadata:").unwrap();
+    let lines = whole.lines().count();
+    act(&mut app, Action::Fold(metadata));
+    let yaml = &app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml;
+    assert!(yaml.len() < lines && yaml.shown_text().contains("metadata:  \u{2026} "), "{}", yaml.shown_text());
+    assert_eq!(yaml.source(), whole, "folding hides lines, it does not drop them");
+    shows(&app, &["Expand all"]);
+
+    // A new version of the object keeps the fold.
+    let mut changed = sample_pod(13);
+    assert_eq!(changed["metadata"]["name"], name.as_str());
+    changed["status"]["phase"] = json!("Failed");
+    server.apply("pods", changed);
+    pump(&runtime, &mut app, id, "the new version", |app| {
+        app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source().contains("phase: Failed")
+    });
+    let yaml = &app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml;
+    assert!(yaml.shown_text().contains("metadata:  \u{2026} "));
+    act(&mut app, Action::FoldAll(false));
+    assert!(!app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.has_folds());
+
+    // The wheel over the text or the gutter scrolls the whole view.
+    let wheel = iced::widget::text_editor::Action::Scroll { lines: 3 };
+    assert_eq!(act(&mut app, Action::Yaml(wheel)), Effect::ScrollYaml(54.0));
+    assert_eq!(act(&mut app, Action::YamlWheel(20.0)), Effect::ScrollYaml(20.0));
 }

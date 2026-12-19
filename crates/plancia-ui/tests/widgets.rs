@@ -364,8 +364,8 @@ fn detail_widgets_show_their_data() -> Result<(), Error> {
     let body = detail::sections(
         theme,
         [
-            detail::section(theme, "Labels", detail::pairs(theme, pairs, 20)),
-            detail::section(theme, "Annotations", detail::pairs(theme, [], 20)),
+            detail::section(theme, "Labels", detail::pairs(theme, pairs, 20, None)),
+            detail::section(theme, "Annotations", detail::pairs(theme, [], 20, None)),
             detail::section(theme, "Conditions", detail::conditions(theme, conditions)),
         ],
     );
@@ -388,13 +388,13 @@ fn gallery_detail_panel_switches_to_yaml() {
     });
     assert!(gallery.show_yaml);
     // The code view is read-only: typing into it changes nothing.
-    let before = gallery.yaml.text();
+    let before = gallery.yaml.source();
     drive(&mut gallery, |ui| {
         assert!(ui.find("app=web").is_err());
         ui.click(iced_test::selector::id("missing")).ok();
         ui.typewrite("changed");
     });
-    assert_eq!(gallery.yaml.text(), before);
+    assert_eq!(gallery.yaml.source(), before);
 }
 
 /// Both themes draw every gallery page. The images land in

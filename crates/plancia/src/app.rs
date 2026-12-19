@@ -11,15 +11,15 @@ use std::sync::Arc;
 use iced::futures::{Stream, StreamExt};
 use iced::task::Handle;
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::{Id, operation, text_editor};
+use iced::widget::{Id, operation};
 use iced::{Subscription, Task, window};
 use plancia_core::{
     ApiCatalog, Catalog, ClusterSession, ConnectOptions, ConnectionState, DynamicObject, NamespaceInfo, ObjKey,
     PrinterColumn, ResourceKind, ResourceStore, SessionError, Settings, StoreOptions, Update, WatchStatus, object,
 };
-use plancia_ui::{Theme, ThemeKind, detail};
+use plancia_ui::{Theme, ThemeKind, drawer, picker};
 
-use crate::browser::{Api, Browser, DetailTab, Effect};
+use crate::browser::{Action, Api, Browser, DetailTab, Effect};
 use crate::section::Section;
 use crate::{devtools, trace};
 
@@ -68,20 +68,9 @@ pub enum WindowCmd {
 /// Where the project lives; shown in the About dialog.
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
-/// The choice in the namespace filter of a list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NamespaceChoice {
-    All,
-    One(String),
-}
-
-impl std::fmt::Display for NamespaceChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            NamespaceChoice::All => f.write_str("All namespaces"),
-            NamespaceChoice::One(name) => f.write_str(name),
-        }
-    }
+/// The id of the scrolling body of the YAML view in the detail drawer.
+pub fn yaml_id() -> Id {
+    Id::new("detail-yaml")
 }
 
 /// The id of the scrolling body of the resource table.
@@ -148,7 +137,8 @@ pub enum Message {
     ColumnsLoaded(TabId, u64, ResourceKind, Result<Vec<PrinterColumn>, SessionError>),
     /// A batch of changes from the tab's resource store.
     Resources(TabId, u64, Arc<Vec<Update>>),
-    SetNamespace(TabId, NamespaceChoice),
+    /// The namespace picker, the detail drawer and its text, copying.
+    Browse(TabId, Action),
     SetFilter(TabId, String),
     /// A column header of the list was pressed.
     SortBy(TabId, usize),
@@ -160,8 +150,6 @@ pub enum Message {
     ShowDetailTab(TabId, DetailTab),
     /// The whole object the detail panel asked for.
     Fetched(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
-    /// A cursor or selection action in the YAML view.
-    YamlAction(TabId, text_editor::Action),
     /// A second passed: ages on screen need refreshing.
     Tick,
     CycleAppearance,
@@ -237,6 +225,8 @@ pub struct App {
     /// The current time in Unix seconds, for ages. Refreshed every second
     /// while a list is on screen.
     pub now: i64,
+    /// The width of the detail drawer, kept while the app runs.
+    pub drawer: drawer::State,
 }
 
 /// The identity of a tab's store subscription: it restarts when the tab
@@ -299,6 +289,7 @@ impl App {
             open_on_load: open_context,
             first_frame_seen: false,
             now: object::now(),
+            drawer: drawer::State::default(),
         };
         app.iced_theme = app.theme().iced_theme();
         devtools::boot(&mut app);
@@ -370,6 +361,13 @@ impl App {
         }
         if self.active_tab().is_some_and(|tab| tab.browser.list.is_some()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
+        }
+        // The keys of the namespace picker, while it is open.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.browser.picker.open) {
+            subs.push(iced::keyboard::listen().with(tab.id).filter_map(|(id, event)| match event {
+                iced::keyboard::Event::KeyPressed { key, .. } => Some(Message::Browse(id, Action::Key(key))),
+                _ => None,
+            }));
         }
         subs.push(devtools::subscription());
         Subscription::batch(subs)
@@ -485,7 +483,7 @@ impl App {
                     return Task::none();
                 };
                 let was_live = tab.browser.list.as_ref().map(|l| l.status == WatchStatus::Live);
-                let effect = tab.browser.apply(&updates);
+                let effect = tab.browser.apply(&updates, self.now);
                 let live = tab.browser.list.as_ref().map(|l| l.status == WatchStatus::Live);
                 let settled = if was_live == Some(false) && live == Some(true) {
                     trace::mark("list live");
@@ -495,13 +493,19 @@ impl App {
                 };
                 Task::batch([self.run(id, effect), settled])
             }
-            Message::SetNamespace(id, choice) => {
+            Message::Browse(id, action) => {
+                if let Action::Drawer(event) = action {
+                    // The view fits the width to the page it lies over.
+                    self.drawer.update(event, f32::INFINITY);
+                    return Task::none();
+                }
+                let now = self.now;
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
-                let namespace = match choice {
-                    NamespaceChoice::All => None,
-                    NamespaceChoice::One(name) => Some(name),
+                let names = match &tab.namespaces {
+                    Namespaces::Loaded(list) => list.iter().map(|n| n.name.clone()).collect(),
+                    _ => Vec::new(),
                 };
-                let effect = tab.browser.set_namespace(tab.section, namespace);
+                let effect = tab.browser.act(tab.section, action, names, now);
                 self.run(id, effect)
             }
             Message::SetFilter(id, filter) => {
@@ -518,7 +522,7 @@ impl App {
             }
             Message::SelectRow(id, position) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
-                let effect = tab.browser.select(position);
+                let effect = tab.browser.select(position, self.now);
                 self.run(id, effect)
             }
             Message::Scrolled(id, offset) => {
@@ -542,13 +546,7 @@ impl App {
             }
             Message::Fetched(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
-                    tab.browser.fetched(&kind, &key, result.map_err(|err| err.to_string()));
-                }
-                Task::none()
-            }
-            Message::YamlAction(id, action) => {
-                if let Some(panel) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.browser.detail.as_mut()) {
-                    detail::apply_read_only(&mut panel.yaml, action);
+                    tab.browser.fetched(&kind, &key, result.map_err(|err| err.to_string()), self.now);
                 }
                 Task::none()
             }
@@ -881,10 +879,20 @@ impl App {
 
     /// Start what a change to a tab's browser asks for.
     fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
+        // What needs no cluster first.
+        let effect = match effect {
+            Effect::None => return Task::none(),
+            Effect::Copy(text) => return iced::clipboard::write(text),
+            Effect::ScrollYaml(y) => {
+                return operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y });
+            }
+            Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
+            other => other,
+        };
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
         let (Some(session), connection) = (tab.session.clone(), tab.connection) else { return Task::none() };
         match effect {
-            Effect::None => Task::none(),
+            Effect::None | Effect::Copy(_) | Effect::ScrollYaml(_) | Effect::FocusPicker => Task::none(),
             Effect::ListOpened => {
                 trace::mark("list opened");
                 operation::scroll_to(table_id(), AbsoluteOffset { x: Some(0.0), y: Some(0.0) })

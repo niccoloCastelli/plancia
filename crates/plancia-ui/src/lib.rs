@@ -25,11 +25,14 @@
 //!   menus, dialogs and the cluster rail.
 
 pub mod chrome;
+pub mod code;
 pub mod detail;
+pub mod drawer;
 pub mod font;
 pub mod icon;
 pub mod input;
 pub mod nav;
+pub mod picker;
 pub mod space;
 pub mod status;
 pub mod style;
