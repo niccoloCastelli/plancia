@@ -189,7 +189,7 @@ pub fn conditions<'a, M: 'a>(theme: &'a Theme, rows: impl IntoIterator<Item = Co
     column(lines).spacing(SPACE_2).width(Length::Fill).into()
 }
 
-/// A segmented control: a few exclusive choices in a row.
+/// A segmented control: a few exclusive choices in a row, on a track.
 pub fn segmented<'a, M: Clone + 'a>(
     theme: &'a Theme,
     options: impl IntoIterator<Item = (&'a str, bool, M)>,
@@ -202,7 +202,21 @@ pub fn segmented<'a, M: Clone + 'a>(
             .on_press(on_press)
             .into()
     });
-    row(buttons).spacing(SPACE_1).wrap().vertical_spacing(SPACE_1).into()
+    container(row(buttons).spacing(2)).padding(2).style(style::segment_track(theme)).into()
+}
+
+/// The mark of a condition `kind` whose status is `state` ("True",
+/// "False" or "Unknown"): Ok when that is the healthy state, Warning when
+/// it is not, Unknown otherwise. For the pressure and unavailability
+/// conditions of a node False is the healthy state; for every other
+/// condition, known or not, True is.
+pub fn condition_status(kind: &str, state: &str) -> Status {
+    let healthy_when_false = matches!(kind, "MemoryPressure" | "DiskPressure" | "PIDPressure" | "NetworkUnavailable");
+    match (state, healthy_when_false) {
+        ("True", false) | ("False", true) => Status::Ok,
+        ("True", true) | ("False", false) => Status::Warning,
+        _ => Status::Unknown,
+    }
 }
 
 /// A value that can be selected and copied but not edited. The

@@ -346,7 +346,8 @@ fn the_shell_does_not_swallow_keys_that_are_not_its_own() {
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     app.shell.focus.keyboard(TABLE);
     let before = (app.active, app.tab(id).unwrap().section, app.settings.clone(), app.menu, app.dialog);
-    for c in ["l", "s", "e", "/", "b", "q", "1", ","] {
+    // (The slash is the resource view's: it goes to the filter.)
+    for c in ["l", "s", "e", "b", "q", "1", ","] {
         key(&mut app, Key::Character(c.into()), Modifiers::empty());
     }
     for name in [Named::ArrowDown, Named::ArrowUp, Named::Enter, Named::Space] {

@@ -64,11 +64,21 @@ pub struct Column {
     pub title: String,
     pub width: ColumnWidth,
     pub align: Align,
+    /// The least a column that shares the free room gets, when the table
+    /// is too narrow for all of them: the columns after it are cut off.
+    pub min: f32,
 }
 
 impl Column {
     pub fn new(title: impl Into<String>, width: ColumnWidth) -> Self {
-        Self { title: title.into(), width, align: Align::Left }
+        Self { title: title.into(), width, align: Align::Left, min: MIN_FILL }
+    }
+
+    /// A column that keeps at least `min` pixels in a narrow table, e.g.
+    /// the name, which says which row it is.
+    pub fn at_least(mut self, min: f32) -> Self {
+        self.min = min.max(MIN_FILL);
+        self
     }
 
     /// A column of numbers: right-aligned, header too.
@@ -188,7 +198,7 @@ pub fn column_widths(columns: &[Column], total: f32) -> Vec<f32> {
         .iter()
         .map(|c| match c.width {
             ColumnWidth::Fixed(width) => width,
-            ColumnWidth::Fill(portion) => (portion as f32 * share).max(MIN_FILL),
+            ColumnWidth::Fill(portion) => (portion as f32 * share).max(c.min),
         })
         .collect()
 }
@@ -203,6 +213,21 @@ pub fn fit(value: Cow<'_, str>, width: f32, advance: f32) -> (Cow<'_, str>, bool
     let kept: String = value.chars().take(room.saturating_sub(1)).collect();
     (Cow::Owned(format!("{}\u{2026}", kept.trim_end())), true)
 }
+
+/// Like [`fit`], but cut at the start, so the end stays: for a path,
+/// whose last part (the file's name) says the most.
+pub fn fit_end(value: Cow<'_, str>, width: f32, advance: f32) -> (Cow<'_, str>, bool) {
+    let room = (width / advance).floor().max(1.0) as usize;
+    let length = value.chars().count();
+    if length <= room {
+        return (value, false);
+    }
+    let kept: String = value.chars().skip(length - room.saturating_sub(1)).collect();
+    (Cow::Owned(format!("\u{2026}{}", kept.trim_start())), true)
+}
+
+/// How wide a character of UI text is taken to be, as a share of its size.
+pub const UI_TEXT_ADVANCE: f32 = UI_ADVANCE;
 
 /// A table. Build it with [`Table::new`], then [`Table::view`].
 pub struct Table<'a, M> {
@@ -739,6 +764,10 @@ mod tests {
         assert_eq!(column_widths(&columns, 1000.0), [657.0, 219.0, 76.0]);
         // Too narrow for everything: shared columns keep a minimum.
         assert_eq!(column_widths(&columns, 100.0), [MIN_FILL, MIN_FILL, 76.0]);
+        // A name keeps its minimum when the table is too narrow.
+        let named =
+            [Column::new("Name", ColumnWidth::Fill(3)).at_least(160.0), Column::new("Age", ColumnWidth::Fixed(76.0))];
+        assert_eq!(column_widths(&named, 100.0), [160.0, 76.0]);
         assert_eq!(columns[2].align, Align::Right);
 
         let (whole, cut) = fit(Cow::Borrowed("web-1"), 100.0, 7.0);
@@ -762,6 +791,11 @@ mod tests {
         assert!(!needs_own_thumb(600.0, 300.0));
         let (start, length) = scroll::thumb(600.0, 5000.0 * ROW_HEIGHT, 0.0, 600.0).unwrap();
         assert_eq!((start, length), (0.0, scroll::MIN_THUMB));
+        // A path keeps its end.
+        let (cut, was_cut) = fit_end("~/.kube/clusters/staging.yaml".into(), 100.0, 7.0);
+        assert!(was_cut);
+        assert_eq!(cut, "\u{2026}/staging.yaml");
+        assert_eq!(fit_end("config".into(), 100.0, 7.0), ("config".into(), false));
         assert!(width_for(40, Align::Left) > 40.0 * UI * 0.5);
         assert_eq!(width_for(1, Align::Left), MIN_COLUMN);
         // A fitted column of numbers includes the gap to the line.

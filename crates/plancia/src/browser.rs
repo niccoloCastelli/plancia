@@ -239,6 +239,14 @@ pub struct ColumnLayout {
 /// The columns of `view` to show under `layout`: for each, its index in
 /// the view and how the table draws it. The first column, the name, is
 /// always shown.
+/// The width of a status column, before the user resizes it.
+fn status_column() -> f32 {
+    plancia_ui::table::width_for(18, Align::Left) + plancia_ui::space::STATUS_DOT + 6.0
+}
+
+/// The least the name column gets while it shares the free room.
+const NAME_COLUMN_MIN: f32 = 180.0;
+
 /// The width of a small column, before the user resizes it.
 const SMALL_COLUMN: f32 = 76.0;
 
@@ -253,11 +261,18 @@ fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)>
                 // A number keeps a gap to the line at its right.
                 (None, Size::Small) if column.numeric => ColumnWidth::Fixed(SMALL_COLUMN + SPACE_3),
                 (None, Size::Small) => ColumnWidth::Fixed(SMALL_COLUMN),
+                // A status is never squeezed: its mark and about 18
+                // characters, enough for "ContainerCreating".
+                (None, _) if column.title == "Status" => ColumnWidth::Fixed(status_column()),
                 (None, Size::Medium) => ColumnWidth::Fill(2),
                 (None, Size::Large) => ColumnWidth::Fill(3),
-                (None, Size::Fill) => ColumnWidth::Fill(4),
+                // The name gets the most of what the fixed columns leave.
+                (None, Size::Fill) => ColumnWidth::Fill(6),
             };
             let table_column = Column::new(column.title.clone(), width);
+            // Beside an open side panel the table is narrow: the name
+            // stays readable and the last columns are cut off.
+            let table_column = if index == 0 { table_column.at_least(NAME_COLUMN_MIN) } else { table_column };
             (index, if column.numeric { table_column.right() } else { table_column })
         })
         .collect()
@@ -597,6 +612,15 @@ fn fold(detail: &mut Detail, fold: bool) -> Effect {
     Effect::None
 }
 
+/// The slash alone, or Ctrl+F: the keys that focus the filter of a list.
+fn is_filter_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> bool {
+    match key.as_ref() {
+        keyboard::Key::Character("/") => !modifiers.command() && !modifiers.alt(),
+        keyboard::Key::Character("f" | "F") => modifiers.command() && !modifiers.shift() && !modifiers.alt(),
+        _ => false,
+    }
+}
+
 /// Where the keyboard should go next, as the view sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusWant {
@@ -647,6 +671,8 @@ pub enum Effect {
     ScrollTable(f32),
     /// The namespace picker opened: give its search field the keyboard.
     FocusPicker,
+    /// Give the keyboard to the list's text filter.
+    FocusFilter,
 }
 
 /// Something the user did in the browser of a cluster tab, beyond what
@@ -1309,6 +1335,11 @@ impl Browser {
             self.picker.update(picker::Event::Open, &self.namespace_names, &mut self.namespaces);
             return Effect::FocusPicker;
         }
+        // The slash, or Ctrl+F, goes to the filter of the list.
+        if !self.popup_open() && self.list.is_some() && is_filter_key(&key, modifiers) {
+            self.focus_want = Some(FocusWant::Header);
+            return Effect::FocusFilter;
+        }
         if self.picker.open {
             let event = match key.as_ref() {
                 Key::Named(Named::ArrowDown) => picker::Event::Move(1),
@@ -1426,6 +1457,7 @@ impl Browser {
             }
             // A shortcut of the app still works over a pop-up.
             _ if self.popup_open() => !modifiers.command(),
+            _ if is_filter_key(key, modifiers) => !captured && self.list.is_some(),
             Key::Named(Named::Escape) => {
                 !captured && (self.detail.is_some() || self.list.as_ref().is_some_and(|l| !l.selection.is_empty()))
             }

@@ -43,6 +43,20 @@ fn line<'a>(t: &'a Theme, value: impl Into<String>, token: T) -> iced::widget::T
     text(value.into()).size(UI).color(t.color(token)).wrapping(Wrapping::None)
 }
 
+/// The path of a kubeconfig file in the room its column has: cut at the
+/// start when it does not fit, so the file's name stays, with the whole
+/// path in a tooltip.
+fn kubeconfig_path<'a>(t: &'a Theme, path: String) -> Element<'a, Message> {
+    let shown = iced::widget::responsive(move |size| {
+        let advance = UI * plancia_ui::table::UI_TEXT_ADVANCE;
+        let (shown, cut) = plancia_ui::table::fit_end(path.as_str().into(), size.width, advance);
+        // On a row that can be hovered: secondary, not muted.
+        let text: Element<'a, Message> = line(t, shown.into_owned(), T::TextSecondary).into();
+        if cut { plancia_ui::tip::tip(t, text, path.clone()) } else { text }
+    });
+    container(shown).height(UI * 1.4).into()
+}
+
 const CATALOG_COLUMNS: [(&str, u16); 5] =
     [("Context", 3), ("Cluster", 2), ("Server", 4), ("Namespace", 2), ("Kubeconfig", 3)];
 const STATUS_COLUMN: f32 = 132.0;
@@ -115,6 +129,7 @@ impl App {
         // Favourites first, in their own group; the rest below.
         let (favourites, others): (Vec<&ClusterEntry>, Vec<&ClusterEntry>) =
             self.catalog.entries().iter().partition(|e| self.settings.is_favourite(&e.source, &e.context));
+        let head = container(head).width(Length::Fill).style(style::table_head(t));
         let mut table = column![head, widget::divider_h(t)];
         let grouped = !favourites.is_empty();
         if grouped {
@@ -158,7 +173,7 @@ impl App {
                 line(t, entry.namespace.clone().unwrap_or_else(|| "-".into()), T::TextSecondary),
                 Length::FillPortion(namespace)
             ),
-            cell(line(t, display_path(&entry.source), T::TextMuted), Length::FillPortion(source)),
+            cell(kubeconfig_path(t, display_path(&entry.source)), Length::FillPortion(source)),
             cell(plancia_ui::status::status(t, status, label), Length::Fixed(STATUS_COLUMN)),
         ]
         .spacing(SPACE_3)

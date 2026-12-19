@@ -178,6 +178,17 @@ pub fn card<'a, M: 'a>(
 
 /// A message strip: information, a warning or an error, with optional
 /// actions on the right.
+/// A sentence that says what is being waited for, after a spinner.
+pub fn loading<'a, M: 'a>(theme: &'a Theme, sentence: impl Into<String>) -> Element<'a, M> {
+    row![
+        icon(theme, Icon::LoaderCircle, ICON_SM, T::TextSecondary),
+        text(sentence.into()).size(UI).color(theme.color(T::TextSecondary)),
+    ]
+    .spacing(SPACE_2)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 /// `message` starting with a capital letter, as a sentence does: errors
 /// from the API server and from libraries start in lower case.
 pub fn sentence(message: String) -> String {

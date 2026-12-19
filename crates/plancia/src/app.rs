@@ -897,6 +897,7 @@ impl App {
                 return operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y });
             }
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
+            Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
             Effect::ScrollTable(y) => {
                 return operation::scroll_to(table_id(), AbsoluteOffset { x: None, y: Some(y) });
             }
@@ -905,9 +906,12 @@ impl App {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
         let (Some(session), connection) = (tab.session.clone(), tab.connection) else { return Task::none() };
         match effect {
-            Effect::None | Effect::Copy(_) | Effect::ScrollYaml(_) | Effect::ScrollTable(_) | Effect::FocusPicker => {
-                Task::none()
-            }
+            Effect::None
+            | Effect::Copy(_)
+            | Effect::ScrollYaml(_)
+            | Effect::ScrollTable(_)
+            | Effect::FocusPicker
+            | Effect::FocusFilter => Task::none(),
             Effect::ListOpened => {
                 trace::mark("list opened");
                 // Draw again once the list has loaded long enough to say so.

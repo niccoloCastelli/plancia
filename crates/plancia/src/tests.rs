@@ -185,7 +185,7 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     let _ = app.update(Message::SelectTab(id));
     drive(&mut app, |ui| ui.click("Pods").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
-    shows(&app, &["Asking the cluster which kinds it serves..."]);
+    shows(&app, &["Asking the cluster which kinds it serves."]);
     hides(&app, &["old-project"]);
     drive(&mut app, |ui| ui.click("Helm").map(drop));
     shows(&app, &["This section is not built yet. It arrives with milestone M5, Helm."]);
@@ -556,7 +556,15 @@ fn an_imported_kubeconfig_shows_in_clusters_and_survives_a_restart() {
 
     // What the reload task delivers, and what the save task writes.
     let _ = app.update(Message::CatalogLoaded(Catalog::from_sources(&defaults, &app.settings.kubeconfigs)));
-    shows(&app, &["alpha", "closed", "https://127.0.0.1:1", &plancia_core::display_path(&imported)]);
+    shows(&app, &["alpha", "closed", "https://127.0.0.1:1"]);
+    // A long path is cut at its start, so the file's name stays in view.
+    let path = plancia_core::display_path(&imported);
+    let tails = (0..path.len()).filter(|at| path.is_char_boundary(*at)).map(|at| match at {
+        0 => path.clone(),
+        at => format!("\u{2026}{}", &path[at..]),
+    });
+    let shown = tails.into_iter().find(|tail| simulator(&app).find(tail.as_str()).is_ok()).expect("the path's end");
+    assert!(shown.ends_with("closed-port.yaml"), "{shown}");
     assert_eq!(state(&app, "alpha"), &ConnectionState::Connecting);
     app.settings.save(&settings_path).unwrap();
     let text = std::fs::read_to_string(&settings_path).unwrap();
@@ -840,7 +848,8 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::Copy(_)
         | Effect::ScrollYaml(_)
         | Effect::ScrollTable(_)
-        | Effect::FocusPicker => {}
+        | Effect::FocusPicker
+        | Effect::FocusFilter => {}
         Effect::LoadColumns(kind) => {
             let columns = runtime.block_on(session.printer_columns(&kind));
             let _ = app.update(Message::ColumnsLoaded(id, connection, kind, columns));
@@ -1041,7 +1050,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     // definition are read first.
     let widget = catalog.lookup("widgets").unwrap().clone();
     assert_eq!(app.tab(id).unwrap().browser.opening.as_ref(), Some(&widget));
-    shows(&app, &["Reading the columns of Widget..."]);
+    shows(&app, &["Widget", "Reading the columns of Widget."]);
     perform(&runtime, &mut app, id, Effect::LoadColumns(widget.clone()));
     pump_live(&runtime, &mut app, id);
     shows(&app, &["Widget", "NAME", "NAMESPACE", "SIZE", "READY", "AGE", "first", "True", "3"]);
@@ -1347,10 +1356,33 @@ fn the_detail_drawer_keeps_the_pointer_and_can_be_resized() {
         assert!(!messages.iter().any(|m| matches!(m, Message::SelectRow(..))), "{target}: {messages:?}");
     }
     assert_eq!(list(&app, id).selection, selected);
-    // Rows beside the drawer still answer.
+    // Rows beside the drawer still answer. The list is as wide as the
+    // room left of the panel, so its header and buttons stay in view and
+    // long names are cut there: press the first row that shows this cut.
+    let drag = |event| Message::Browse(id, Action::Drawer(event));
     let beside = list(&app, id).row(3).unwrap().key.name.clone();
-    drive(&mut app, |ui| ui.click(beside.as_str()).map(drop));
-    assert_eq!(list(&app, id).current.as_ref().map(|k| k.name.as_str()), Some(beside.as_str()));
+    let mut pressed = String::new();
+    let app_drawer_width = app.drawer.width();
+    drive(&mut app, |ui| {
+        // The panel pushes the view: the filter ends left of the panel.
+        let filter = ui.find("Filter this list").expect("the filter").bounds();
+        let panel = 1200.0 - app_drawer_width;
+        assert!(
+            filter.x + filter.width <= panel,
+            "the filter ends at {} under a panel from {panel}",
+            filter.x + filter.width
+        );
+        pressed = (4..=beside.len())
+            .rev()
+            .map(|kept| if kept == beside.len() { beside.clone() } else { format!("{}\u{2026}", &beside[..kept]) })
+            .find(|text| ui.find(text.as_str()).is_ok())
+            .expect("the row's name, whole or cut");
+        ui.click(pressed.as_str()).map(drop)
+    });
+    let current = list(&app, id).current.as_ref().map(|k| k.name.clone()).unwrap();
+    assert!(current.starts_with(pressed.trim_end_matches('\u{2026}')), "{current} is not {pressed}");
+    assert_ne!(Some(&current), selected.iter().next().map(|k| &k.name), "another row took the press");
+    let _ = app.update(drag(drawer::Event::Reset));
 
     // Dragging the edge left widens the drawer, within its limits, and the
     // width outlives closing it.
@@ -2019,4 +2051,52 @@ fn pressing_the_open_row_again_closes_its_panel() {
     hold(&mut app, iced::keyboard::Modifiers::SHIFT);
     let _ = app.update(Message::SelectRow(id, 5));
     assert_eq!(selected(&app), 3);
+}
+
+#[test]
+fn review_four_statuses_conditions_and_the_filter_key() {
+    use iced::keyboard::{Key, Modifiers};
+    use plancia_ui::Status;
+    use plancia_ui::detail::condition_status;
+    use plancia_ui::table::ColumnWidth;
+
+    // A condition is marked by whether its state is the healthy one.
+    for kind in ["Ready", "ContainersReady", "Initialized", "PodScheduled", "Available", "Progressing", "Synced"] {
+        assert_eq!(condition_status(kind, "True"), Status::Ok, "{kind}");
+        assert_eq!(condition_status(kind, "False"), Status::Warning, "{kind}: never the inactive ring");
+        assert_eq!(condition_status(kind, "Unknown"), Status::Unknown, "{kind}");
+    }
+    for kind in ["MemoryPressure", "DiskPressure", "PIDPressure", "NetworkUnavailable"] {
+        assert_eq!(condition_status(kind, "False"), Status::Ok, "{kind}");
+        assert_eq!(condition_status(kind, "True"), Status::Warning, "{kind}");
+    }
+
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+
+    // The status column has room for its mark and about 18 characters.
+    let columns = &list(&app, id).columns;
+    let status = columns.iter().find(|column| column.title == "Status").expect("pods have a status");
+    let ColumnWidth::Fixed(width) = status.width else { panic!("the status column has a width of its own") };
+    assert!((130.0..=170.0).contains(&width), "{width}");
+
+    // The filter shows its key while empty; the slash and Ctrl+F go to it,
+    // but a slash typed into a text field is text.
+    shows(&app, &["/"]);
+    let press = |app: &mut App, key: &str, modifiers, captured| {
+        let key = Key::Character(key.into());
+        app.tab(id).unwrap().browser.takes_key(&key, modifiers, captured) && {
+            let _ = app.update(Message::Shell(crate::shell::Msg::Key(key, modifiers, captured)));
+            true
+        }
+    };
+    assert!(press(&mut app, "/", Modifiers::empty(), false));
+    assert!(app.shell.focus.is_current(crate::keys::VIEW_HEADER));
+    assert!(press(&mut app, "f", Modifiers::CTRL, false));
+    assert!(!press(&mut app, "/", Modifiers::empty(), true));
+    let _ = app.update(Message::SetFilter(id, "web".into()));
+    hides(&app, &["/"]);
 }

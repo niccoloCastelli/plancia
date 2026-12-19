@@ -32,6 +32,12 @@ pub const ALL_NAMESPACES: &str = "All namespaces";
 /// its padding, the eyebrow, the gap and the field.
 const NAMESPACE_FOOTER: f32 = 62.0;
 
+/// The widget id of the list's text filter, which `/` and Ctrl+F focus.
+pub const FILTER_ID: &str = "list-filter";
+
+/// The height of the bar with the tabs of the side panel.
+const PANEL_BAR_HEIGHT: f32 = 36.0;
+
 /// A level of the core's status vocabulary as the widget library's.
 pub fn status_of(level: Level) -> Status {
     match level {
@@ -75,15 +81,17 @@ fn cells(list: &List, position: usize, now: i64) -> Vec<Cell<'_>> {
 const MONO_COLUMNS: [&str; 6] = ["IP", "Cluster IP", "Internal IP", "Version", "Image", "Images"];
 
 impl App {
-    /// The page of a section that browses resources.
-    pub(crate) fn browser_page<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
+    /// The view of a section that browses resources, without what lies
+    /// over it. `panel` is the width of the side panel beside it, if one
+    /// is open: the view ends where the panel starts.
+    fn browser_main<'a>(&'a self, tab: &'a ClusterTab, panel: Option<f32>) -> Element<'a, Message> {
         let t = self.theme();
         let body: Element<'a, Message> = match &tab.browser.api {
             Api::NotLoaded if tab.state == plancia_core::ConnectionState::Connecting => {
                 widget::muted(t, "Waiting for the connection...")
             }
             Api::NotLoaded => widget::muted(t, "Not connected."),
-            Api::Loading => widget::muted(t, "Asking the cluster which kinds it serves..."),
+            Api::Loading => widget::loading(t, "Asking the cluster which kinds it serves."),
             Api::Failed(error) => {
                 let retry = widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Reconnect(tab.id)));
                 widget::banner(t, Banner::Error, error.clone(), Some(retry))
@@ -91,40 +99,55 @@ impl App {
             Api::Loaded(catalog) => self.kinds_and_list(tab, catalog),
         };
         // A list brings its own header; anything else gets the section's.
-        let content = match &tab.browser.list {
-            Some(_) if matches!(tab.browser.api, Api::Loaded(_)) => self.connection_problem(tab).push(body),
+        let content = match (&tab.browser.list, &tab.browser.opening) {
+            (Some(_), _) if matches!(tab.browser.api, Api::Loaded(_)) => self.connection_problem(tab).push(body),
+            // A kind whose columns are being read: its name is the title,
+            // as it will be on the list, with no connection status.
+            (None, Some(kind)) if matches!(tab.browser.api, Api::Loaded(_)) => {
+                self.connection_problem(tab).push(widget::title(t, kind.kind.clone())).push(body)
+            }
             _ => self.page_header(tab, tab.section.label()).push(body),
         };
-        let main = container(content.spacing(SPACE_4))
-            .padding(Padding { top: SPACE_4, bottom: 0.0, left: SPACE_5, right: SPACE_5 })
+        let right = panel.map_or(SPACE_5, |width| width + SPACE_4);
+        container(content.spacing(SPACE_4))
+            .padding(Padding { top: SPACE_4, bottom: 0.0, left: SPACE_5, right })
             .width(Length::Fill)
-            .height(Length::Fill);
-        let mut layers = vec![Element::from(main)];
-        // The drawer lies over the right of the list, which stays usable
-        // beside it and is shielded from the pointer under it.
-        if let Some(list) = tab.browser.list.as_ref().filter(|_| tab.browser.panel_open) {
-            let id = tab.id;
-            let several = list.selected_rows().len() > 1;
-            if tab.browser.detail.is_some() || several {
-                layers.push(
-                    responsive(move |page| {
-                        let width = self.drawer.width_in(page.width);
-                        let panel = match &tab.browser.detail {
-                            Some(panel) => self.detail_panel(tab, list, panel, width),
-                            None => self.selection_panel(tab, list, width),
-                        };
-                        drawer::layer(
-                            t,
-                            &self.drawer,
-                            page.width,
-                            move |event| Message::Browse(id, Action::Drawer(event)),
-                            panel,
-                        )
-                    })
-                    .into(),
-                );
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// The page of a section that browses resources.
+    pub(crate) fn browser_page<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
+        let t = self.theme();
+        // The side panel pushes the view: the list, its filter and its
+        // buttons take the room left of it, so nothing hides under it.
+        let with_panel =
+            tab.browser.list.as_ref().filter(|list| {
+                tab.browser.panel_open && (tab.browser.detail.is_some() || list.selected_rows().len() > 1)
+            });
+        let page: Element<'a, Message> = match with_panel {
+            Some(list) => {
+                let id = tab.id;
+                responsive(move |page| {
+                    let width = self.drawer.width_in(page.width);
+                    let panel = match &tab.browser.detail {
+                        Some(panel) => self.detail_panel(tab, list, panel, width),
+                        None => self.selection_panel(tab, list, width),
+                    };
+                    let drawer = drawer::layer(
+                        t,
+                        &self.drawer,
+                        page.width,
+                        move |event| Message::Browse(id, Action::Drawer(event)),
+                        panel,
+                    );
+                    stack![self.browser_main(tab, Some(width)), drawer].into()
+                })
+                .into()
             }
-        }
+            None => self.browser_main(tab, None),
+        };
+        let mut layers = vec![page];
         if !tab.browser.toasts.is_empty() {
             let id = tab.id;
             layers.push(toast::stack(
@@ -287,7 +310,9 @@ impl App {
         left = left.push(text(count).size(MONO).font(font::MONO).color(t.color(T::TextMuted)));
 
         let search =
-            input::search(t, "Filter this list", &tab.browser.filter, move |value| Message::SetFilter(id, value));
+            input::filter(t, "Filter this list", &tab.browser.filter, Some(FILTER_ID), Some("/"), move |value| {
+                Message::SetFilter(id, value)
+            });
         let mut right = row![].spacing(SPACE_2).align_y(Alignment::Center);
         right = right
             .push(container(search).width(260))
@@ -316,7 +341,7 @@ impl App {
         let id = tab.id;
         let Some(list) = &tab.browser.list else {
             return match &tab.browser.opening {
-                Some(kind) => widget::muted(t, format!("Reading the columns of {}...", kind.kind)),
+                Some(kind) => widget::loading(t, format!("Reading the columns of {}.", kind.kind)),
                 None => widget::muted(t, "Choose a kind."),
             };
         };
@@ -534,7 +559,12 @@ impl App {
                 ("YAML", panel.tab == DetailTab::Yaml, Message::ShowDetailTab(id, DetailTab::Yaml)),
             ],
         );
-        let mut bar = row![tabs, Space::new().width(Length::Fill)].spacing(SPACE_2).align_y(Alignment::Center);
+        // One height on every tab, so the control does not move when the
+        // YAML tab adds its buttons.
+        let mut bar = row![tabs, Space::new().width(Length::Fill)]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center)
+            .height(PANEL_BAR_HEIGHT);
         if panel.tab == DetailTab::Yaml {
             let (label, fold) = if panel.yaml.has_folds() { ("Expand all", false) } else { ("Collapse all", true) };
             bar = bar
@@ -602,13 +632,7 @@ impl App {
                 .join(": ");
             ConditionRow {
                 name: condition.kind.clone(),
-                // Whether True is good depends on the condition; only say
-                // what is certain.
-                status: match condition.status.as_str() {
-                    "True" => Status::Ok,
-                    "False" => Status::Inactive,
-                    _ => Status::Unknown,
-                },
+                status: detail::condition_status(&condition.kind, &condition.status),
                 state: condition.status.clone(),
                 detail,
                 since: condition.since.map(ago).unwrap_or_default(),
