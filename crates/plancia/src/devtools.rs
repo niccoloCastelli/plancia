@@ -11,6 +11,8 @@
 //!   by that much on every frame and prints how long the frames took.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
 //!   with that menu or dialog open.
+//! - `PLANCIA_IMPORT=<file>` imports that kubeconfig as if it had been
+//!   picked in the file dialog.
 //! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
 //!   all of that has happened (or, without `PLANCIA_SHOW`, once the first
 //!   cluster tab has connected), then exits.
@@ -52,8 +54,18 @@ pub fn boot(_app: &mut crate::app::App) {
 /// Called when the kubeconfig has loaded and no cluster is being opened.
 pub fn catalog_loaded() -> Task<Message> {
     #[cfg(feature = "screenshot")]
-    if std::env::var_os("PLANCIA_SCREENSHOT").is_some() {
-        return enabled::capture_soon();
+    {
+        // `PLANCIA_IMPORT=<file>` stands in for picking that file in the
+        // import dialog, once; the catalog then loads again.
+        static IMPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if let Some(path) = std::env::var_os("PLANCIA_IMPORT")
+            && !IMPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Task::done(Message::ImportPicked(Some(path.into())));
+        }
+        if std::env::var_os("PLANCIA_SCREENSHOT").is_some() {
+            return enabled::capture_soon();
+        }
     }
     Task::none()
 }

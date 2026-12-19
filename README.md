@@ -14,7 +14,15 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
-  open, each in its own tab, and shows the cluster's version and namespaces.
+  open, and shows each cluster's version and namespaces. Open clusters sit
+  in a rail at the far left, one avatar each; hovering shows the name and a
+  right click closes the cluster or stars it.
+- The window has its own title bar with the File, View and Help menus.
+  File > Import kubeconfig adds another kubeconfig file; Settings holds the
+  theme and the list of added files; Help > About shows the version,
+  licence and source link.
+- A cluster can be starred as a favourite. Favourites are listed first and
+  stay in the rail when they are not open.
 - Every kind the cluster serves, built in or custom, can be browsed live:
   the sidebar sections (Nodes, Workloads, Config, Network, Storage,
   Namespaces, Access Control, Custom Resources) list their kinds, and the
@@ -49,6 +57,26 @@ cargo run --release -- --context my-context
 Kubeconfig files come from `KUBECONFIG` (several files separated by `:`) or
 `~/.kube/config`. They are merged the way `kubectl` does it: the first file to
 define a context wins. Exec plugins and OIDC logins are honoured.
+
+### Settings
+
+Plancia keeps its settings in `$XDG_CONFIG_HOME/plancia/settings.toml`
+(`~/.config/plancia/settings.toml` when that variable is not set): the theme,
+the kubeconfig files you added and your favourites. An added kubeconfig is
+remembered by its path only; credentials stay in the kubeconfig file. Added
+files are read after `KUBECONFIG` or `~/.kube/config`, so those still win
+when two files define a context of the same name, and the catalog says which
+contexts were hidden that way.
+
+```toml
+theme = "system"        # or "light", "dark"
+title-bar = "auto"      # "system" gives the window back its desktop title bar
+kubeconfigs = ["/home/me/clusters/lab.yaml"]
+
+[[favourites]]
+kubeconfig = "/home/me/clusters/lab.yaml"
+context = "lab"
+```
 
 ### Without a window
 
