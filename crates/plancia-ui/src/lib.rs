@@ -20,7 +20,10 @@
 //! - [`detail`]: side panel, sections, label chips, condition list,
 //!   segmented control and a read-only code view.
 //! - [`input`]: search field and drop-down.
+//! - [`chrome`]: the window's own title bar with menus and window buttons,
+//!   menus, dialogs and the cluster rail.
 
+pub mod chrome;
 pub mod detail;
 pub mod font;
 pub mod icon;

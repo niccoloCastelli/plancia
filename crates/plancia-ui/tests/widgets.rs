@@ -7,9 +7,10 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use gallery::{Gallery, Message};
-use iced::{Element, Settings, Size};
+use iced::{Element, Event, Settings, Size, mouse};
 use iced_test::selector::id;
 use iced_test::{Error, Simulator};
+use plancia_ui::chrome::{self, WindowControls};
 use plancia_ui::detail::{self, ConditionRow};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
@@ -106,19 +107,180 @@ fn gallery_navigates_between_pages() {
 }
 
 #[test]
-fn gallery_closes_tabs() {
+fn rail_switches_and_closes_clusters() {
     let mut gallery = Gallery::default();
     drive(&mut gallery, |ui| {
-        ui.click("lab").expect("tab");
+        // Avatars show initials, not names.
+        ui.find("ST").expect("initials of staging");
+        ui.find("PR").expect("initials of production");
+        assert!(ui.find("staging").is_err(), "the name only shows on hover");
+        ui.click(id(chrome::rail_item_id("lab"))).expect("avatar");
     });
     assert_eq!(gallery.active_tab, 2);
+
+    // A right click on an avatar asks for its menu.
     drive(&mut gallery, |ui| {
-        ui.click(id(widget::tab_close_id("lab"))).expect("close button");
+        let target = ui.find(id(chrome::rail_item_id("lab"))).expect("avatar");
+        ui.point_at(target.bounds().center());
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+        ]);
+    });
+    assert_eq!(gallery.rail_menu, Some(2));
+    drive(&mut gallery, |ui| {
+        ui.find("Add to favourites").expect("menu row");
+        ui.click("Close lab").expect("menu row");
     });
     assert_eq!(gallery.tabs.len(), 2);
     assert_eq!(gallery.active_tab, 1);
+    assert_eq!(gallery.rail_menu, None, "choosing a row closes the menu");
     let mut ui = simulator(gallery.view());
-    assert!(ui.find("lab").is_err());
+    assert!(ui.find(id(chrome::rail_item_id("lab"))).is_err());
+}
+
+/// The name of a cluster shows in a tooltip while its avatar is hovered.
+/// The simulator cannot search a tooltip, so this draws the hovered rail,
+/// an open menu and the dialog into `target/snapshots/` for a human to
+/// look at.
+#[test]
+fn chrome_overlays_render() -> Result<(), Error> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    let save = |ui: &mut Simulator<'_, Message>, theme: &Theme, name: &str| -> Result<(), Error> {
+        let snapshot = ui.snapshot(&theme.iced_theme())?;
+        for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stale.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
+                let _ = std::fs::remove_file(stale.path());
+            }
+        }
+        assert!(snapshot.matches_image(dir.join(name))?);
+        Ok(())
+    };
+    for kind in [ThemeKind::Dark, ThemeKind::Light] {
+        let label = format!("{kind:?}").to_lowercase();
+        let gallery = Gallery { kind, ..Gallery::default() };
+        let mut ui = simulator(gallery.view());
+        let target = ui.find(id(chrome::rail_item_id("production"))).expect("avatar");
+        assert!(ui.find("production").is_err(), "the name is not on screen until the avatar is hovered");
+        ui.point_at(target.bounds().center());
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: target.bounds().center() })]);
+        save(&mut ui, gallery.theme(), &format!("chrome-{label}-rail-hover"))?;
+
+        let gallery = Gallery { kind, menu: Some(0), ..Gallery::default() };
+        save(&mut simulator(gallery.view()), gallery.theme(), &format!("chrome-{label}-menu"))?;
+        let gallery = Gallery { kind, rail_menu: Some(1), ..Gallery::default() };
+        save(&mut simulator(gallery.view()), gallery.theme(), &format!("chrome-{label}-rail-menu"))?;
+        let gallery = Gallery { kind, dialog: true, ..Gallery::default() };
+        save(&mut simulator(gallery.view()), gallery.theme(), &format!("chrome-{label}-dialog"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn title_bar_menus_open_switch_and_dismiss() {
+    let mut gallery = Gallery::default();
+    drive(&mut gallery, |ui| {
+        assert!(ui.find("Quit").is_err(), "menus start closed");
+        ui.click("File").expect("menu title");
+    });
+    assert_eq!(gallery.menu, Some(0));
+    drive(&mut gallery, |ui| {
+        ui.find("Open dialog...").expect("File menu rows");
+        ui.find("Quit").expect("File menu rows");
+        ui.click("View").expect("another title while a menu is open");
+    });
+    assert_eq!(gallery.menu, Some(1));
+    drive(&mut gallery, |ui| {
+        assert!(ui.find("Quit").is_err());
+        ui.click("Light theme").expect("View menu row");
+    });
+    assert_eq!(gallery.kind, ThemeKind::Light);
+    assert_eq!(gallery.menu, None, "choosing a row closes the menu");
+
+    // A disabled row sends nothing; a press outside the menu closes it.
+    let _ = gallery.update(Message::Menu(Some(0)));
+    drive(&mut gallery, |ui| {
+        ui.click("Not available").expect("disabled row");
+    });
+    assert_eq!(gallery.menu, Some(0));
+    drive(&mut gallery, |ui| {
+        ui.click("Status vocabulary").expect("somewhere on the page");
+    });
+    assert_eq!(gallery.menu, None);
+}
+
+#[test]
+fn title_bar_reports_window_actions() -> Result<(), Error> {
+    let controls = |maximized| WindowControls {
+        maximized,
+        on_drag: "drag",
+        on_toggle_maximize: "maximize",
+        on_minimize: "minimize",
+        on_close: "close",
+    };
+    let bar = |maximized| {
+        chrome::title_bar(
+            Theme::dark(),
+            &["File"],
+            None,
+            |_| "open",
+            |_| "hover",
+            "My window",
+            None,
+            Some(controls(maximized)),
+        )
+    };
+    let mut ui = simulator(bar(false));
+    ui.click(id(chrome::MINIMIZE_ID))?;
+    ui.click(id(chrome::MAXIMIZE_ID))?;
+    ui.click(id(chrome::CLOSE_ID))?;
+    // Pressing the title moves the window; the click also counts as a press.
+    ui.click("My window")?;
+    let messages: Vec<&str> = ui.into_messages().filter(|m| *m != "hover").collect();
+    assert_eq!(messages, ["minimize", "maximize", "close", "drag"]);
+
+    // Under the desktop's own title bar there are no window buttons.
+    let plain: Element<'_, &str> =
+        chrome::title_bar(Theme::dark(), &["File"], None, |_| "open", |_| "hover", "My window", None, None);
+    let mut ui = simulator(plain);
+    assert!(ui.find(id(chrome::CLOSE_ID)).is_err());
+    ui.click("File")?;
+    assert!(ui.into_messages().any(|m| m == "open"));
+    Ok(())
+}
+
+#[test]
+fn dialog_opens_from_the_menu_and_closes() {
+    let mut gallery = Gallery::default();
+    let _ = gallery.update(Message::Menu(Some(0)));
+    drive(&mut gallery, |ui| {
+        ui.click("Open dialog...").expect("menu row");
+    });
+    assert!(gallery.dialog);
+    drive(&mut gallery, |ui| {
+        ui.find("A dialog").expect("dialog title");
+        // The page behind the dialog does not react.
+        ui.click("Buttons").expect("nav item behind the backdrop");
+    });
+    assert_eq!(gallery.nav, 0);
+    assert!(!gallery.dialog, "a press on the backdrop closes the dialog");
+
+    let _ = gallery.update(Message::Dialog(true));
+    drive(&mut gallery, |ui| {
+        ui.click(id(chrome::DIALOG_CLOSE_ID)).expect("close button");
+    });
+    assert!(!gallery.dialog);
+}
+
+#[test]
+fn stars_toggle() {
+    let mut gallery = Gallery { nav: 6, ..Gallery::default() };
+    assert_eq!(gallery.starred, ["staging"]);
+    drive(&mut gallery, |ui| {
+        ui.click(id("star:lab")).expect("star");
+        ui.click(id("star:staging")).expect("star");
+    });
+    assert_eq!(gallery.starred, ["lab"]);
 }
 
 #[test]

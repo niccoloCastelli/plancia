@@ -24,3 +24,28 @@ pub const STATUS_DOT: f32 = 8.0;
 pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
 /// Width of a side panel, e.g. the detail of a selected row.
 pub const SIDE_PANEL_WIDTH: f32 = 460.0;
+
+/// Height of the title bar with the menus.
+pub const TITLE_BAR_HEIGHT: f32 = 32.0;
+/// Width of a minimise, maximise or close button in the title bar.
+pub const WINDOW_BUTTON_WIDTH: f32 = 44.0;
+pub const MENU_ITEM_HEIGHT: f32 = 28.0;
+pub const MENU_WIDTH: f32 = 248.0;
+/// Width of the cluster rail at the far left.
+pub const RAIL_WIDTH: f32 = 56.0;
+/// Side of a cluster avatar in the rail.
+pub const AVATAR: f32 = 36.0;
+/// Small glyphs: window buttons, check marks, dialog close.
+pub const ICON_SM: f32 = 14.0;
+/// Glyphs in buttons and toggles.
+pub const ICON_MD: f32 = 16.0;
+/// The glyph of a rail button.
+pub const ICON_LG: f32 = 18.0;
+/// Side of a square icon button.
+pub const ICON_BUTTON: f32 = 28.0;
+/// A status dot on the corner of an avatar, ring included.
+pub const BADGE_DOT: f32 = 12.0;
+/// Width of the marker beside the active rail item.
+pub const RAIL_MARKER: f32 = 3.0;
+/// Opacity of an avatar that stands for a cluster that is not open.
+pub const DIM_ALPHA: f32 = 0.45;

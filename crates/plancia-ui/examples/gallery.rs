@@ -7,8 +7,9 @@
 
 use std::borrow::Cow;
 
-use iced::widget::{column, container, row, scrollable, text_editor};
+use iced::widget::{column, container, row, scrollable, stack, text_editor};
 use iced::{Element, Length};
+use plancia_ui::chrome::{self, MenuItem, RailItem, WindowControls};
 use plancia_ui::detail::{self, ConditionRow};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
@@ -16,7 +17,9 @@ use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
 use plancia_ui::{Icon, Status, Theme, ThemeKind, font, input};
 
-pub const NAV: [&str; 7] = ["Badges", "Buttons", "Banners", "Details", "Table", "Detail panel", "Empty state"];
+pub const NAV: [&str; 8] =
+    ["Badges", "Buttons", "Banners", "Details", "Table", "Detail panel", "Chrome", "Empty state"];
+pub const MENUS: [&str; 3] = ["File", "View", "Help"];
 
 /// The rows of the table page: enough to show that length does not matter.
 pub const TABLE_ROWS: usize = 5000;
@@ -37,6 +40,13 @@ pub enum Message {
     Namespace(&'static str),
     DetailTab(bool),
     Yaml(text_editor::Action),
+    /// Open the title-bar menu at this index, or close the open one.
+    Menu(Option<usize>),
+    MenuHover(usize),
+    /// Open the pop-up menu of the rail item at this index, or close it.
+    RailMenu(Option<usize>),
+    Dialog(bool),
+    Star(usize),
 }
 
 pub struct Gallery {
@@ -53,6 +63,10 @@ pub struct Gallery {
     pub namespace: &'static str,
     pub show_yaml: bool,
     pub yaml: text_editor::Content,
+    pub menu: Option<usize>,
+    pub rail_menu: Option<usize>,
+    pub dialog: bool,
+    pub starred: Vec<&'static str>,
 }
 
 impl Default for Gallery {
@@ -77,8 +91,18 @@ impl Default for Gallery {
             namespace: NAMESPACES[0],
             show_yaml: false,
             yaml: text_editor::Content::with_text(YAML),
+            menu: None,
+            rail_menu: None,
+            dialog: false,
+            starred: vec!["staging"],
         }
     }
+}
+
+enum Kind {
+    Menu,
+    RailMenu,
+    Other,
 }
 
 impl Gallery {
@@ -87,6 +111,11 @@ impl Gallery {
     }
 
     pub fn update(&mut self, message: Message) {
+        let message_kind = match &message {
+            Message::Menu(_) | Message::MenuHover(_) => Kind::Menu,
+            Message::RailMenu(_) => Kind::RailMenu,
+            _ => Kind::Other,
+        };
         match message {
             Message::ToggleTheme => {
                 self.kind = match self.kind {
@@ -110,23 +139,34 @@ impl Gallery {
             Message::Namespace(namespace) => self.namespace = namespace,
             Message::DetailTab(yaml) => self.show_yaml = yaml,
             Message::Yaml(action) => detail::apply_read_only(&mut self.yaml, action),
+            Message::Menu(open) => self.menu = if self.menu == open { None } else { open },
+            Message::MenuHover(index) => {
+                if self.menu.is_some() {
+                    self.menu = Some(index);
+                }
+            }
+            Message::RailMenu(open) => self.rail_menu = open,
+            Message::Dialog(open) => self.dialog = open,
+            Message::Star(i) => {
+                if let Some((name, _)) = self.tabs.get(i) {
+                    match self.starred.iter().position(|s| s == name) {
+                        Some(at) => drop(self.starred.remove(at)),
+                        None => self.starred.push(name),
+                    }
+                }
+            }
+        }
+        // Choosing anything closes the menus, as in the app.
+        if !matches!(message_kind, Kind::Menu) {
+            self.menu = None;
+        }
+        if !matches!(message_kind, Kind::RailMenu) {
+            self.rail_menu = None;
         }
     }
 
     pub fn view(&self) -> Element<'_, Message> {
         let t = self.theme();
-        let tabs = self.tabs.iter().enumerate().map(|(i, (label, status))| Tab {
-            label: label.to_string(),
-            status: Some(*status),
-            active: i == self.active_tab,
-            on_select: Message::SelectTab(i),
-            on_close: Some(Message::CloseTab(i)),
-        });
-        let (glyph, tip) = match self.kind {
-            ThemeKind::Dark => (Icon::Sun, "Switch to the light theme"),
-            ThemeKind::Light => (Icon::Moon, "Switch to the dark theme"),
-        };
-        let toggle = widget::icon_button(t, glyph, tip, Some(Message::ToggleTheme));
         let nav = NAV.iter().enumerate().map(|(i, label)| NavItem {
             label: label.to_string(),
             selected: i == self.nav,
@@ -140,8 +180,9 @@ impl Gallery {
             1 => self.buttons(),
             2 => self.banners(),
             3 => self.details(),
-            4 => return self.shell(tabs, toggle, sidebar, self.table()),
-            5 => return self.shell(tabs, toggle, sidebar, self.detail_panel()),
+            4 => return self.shell(sidebar, self.table()),
+            5 => return self.shell(sidebar, self.detail_panel()),
+            6 => self.chrome(),
             _ => {
                 widget::placeholder(t, "Nothing here yet", "An empty state says what belongs here and why it is empty.")
             }
@@ -150,23 +191,136 @@ impl Gallery {
             column![widget::title(t, NAV[self.nav.min(NAV.len() - 1)]), page].spacing(SPACE_4).padding(SPACE_5);
 
         let page = scrollable(content).width(Length::Fill).height(Length::Fill).style(style::scroll(t));
-        self.shell(tabs, toggle, sidebar, page.into())
+        self.shell(sidebar, page.into())
     }
 
-    /// The chrome around a page: tab strip on top, sidebar on the left.
+    fn menu_items(&self, index: usize) -> Vec<MenuItem<Message>> {
+        match index {
+            0 => vec![
+                MenuItem::action("Open dialog...", Message::Dialog(true)),
+                MenuItem::disabled("Not available"),
+                MenuItem::Separator,
+                MenuItem::action("Quit", Message::Pressed("Quit")),
+            ],
+            1 => vec![
+                MenuItem::checked("Dark theme", self.kind == ThemeKind::Dark, Message::ToggleTheme),
+                MenuItem::checked("Light theme", self.kind == ThemeKind::Light, Message::ToggleTheme),
+            ],
+            _ => vec![MenuItem::action("About", Message::Dialog(true))],
+        }
+    }
+
+    /// The chrome around a page: the title bar with its menus on top, the
+    /// cluster rail at the far left, then the sidebar. Menus and the dialog
+    /// are layers above.
     fn shell<'a>(
         &'a self,
-        tabs: impl IntoIterator<Item = Tab<Message>>,
-        toggle: Element<'a, Message>,
         sidebar: impl Into<Element<'a, Message>>,
         page: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let t = self.theme();
-        container(column![widget::tab_bar(t, tabs, Some(toggle)), row![sidebar.into(), widget::divider_v(t), page]])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(style::app_bg(t))
+        let (glyph, tip) = match self.kind {
+            ThemeKind::Dark => (Icon::Sun, "Switch to the light theme"),
+            ThemeKind::Light => (Icon::Moon, "Switch to the dark theme"),
+        };
+        let toggle = widget::icon_button(t, glyph, tip, Some(Message::ToggleTheme));
+        let controls = WindowControls {
+            maximized: false,
+            on_drag: Message::Pressed("Drag"),
+            on_toggle_maximize: Message::Pressed("Maximize"),
+            on_minimize: Message::Pressed("Minimize"),
+            on_close: Message::Pressed("Close"),
+        };
+        let bar = chrome::title_bar(
+            t,
+            &MENUS,
+            self.menu,
+            |i| Message::Menu(Some(i)),
+            Message::MenuHover,
+            "Plancia widget gallery",
+            Some(toggle),
+            Some(controls),
+        );
+        let clusters = self.tabs.iter().enumerate().map(|(i, (name, status))| RailItem {
+            name: name.to_string(),
+            // The last cluster stands for a favourite that is not open.
+            status: (i < 2).then_some(*status),
+            active: i == self.active_tab,
+            on_press: Message::SelectTab(i),
+            on_menu: Some(Message::RailMenu(Some(i))),
+        });
+        let rail = chrome::rail(t, "Clusters", false, Message::Pressed("Home"), clusters);
+        let base = column![bar, row![rail, widget::divider_v(t), sidebar.into(), widget::divider_v(t), page]]
+            .width(Length::Fill);
+        let mut layers = stack![container(base).width(Length::Fill).height(Length::Fill).style(style::app_bg(t))];
+        if let Some(index) = self.menu {
+            layers = layers.push(chrome::menu_dropdown(
+                t,
+                chrome::menu_x(&MENUS, index),
+                self.menu_items(index),
+                Message::Menu(None),
+            ));
+        }
+        if let Some(index) = self.rail_menu
+            && let Some((name, _)) = self.tabs.get(index)
+        {
+            let star = if self.starred.contains(name) { "Remove from favourites" } else { "Add to favourites" };
+            let items = vec![
+                MenuItem::action(format!("Close {name}"), Message::CloseTab(index)),
+                MenuItem::action(star, Message::Star(index)),
+            ];
+            let y = TITLE_BAR_HEIGHT + chrome::rail_menu_y(index);
+            layers = layers.push(chrome::popup_menu(t, RAIL_WIDTH, y, items, Message::RailMenu(None)));
+        }
+        if self.dialog {
+            let body = column![
+                widget::muted(t, "A dialog sits over a dimmed backdrop. Press the backdrop or the cross to close it."),
+                row![widget::text_button(t, "Done", Btn::Primary, Some(Message::Dialog(false)))],
+            ]
+            .spacing(SPACE_4);
+            let card = chrome::dialog(t, "A dialog", 420.0, body, Message::Dialog(false));
+            layers = layers.push(chrome::modal(t, card, Message::Dialog(false)));
+        }
+        layers.into()
+    }
+
+    /// Menus, stars and the older tab strip, shown in place.
+    fn chrome(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let stars = row(self.tabs.iter().enumerate().map(|(i, (name, _))| {
+            row![
+                chrome::star(t, format!("star:{name}"), self.starred.contains(name), Message::Star(i)),
+                widget::muted(t, *name)
+            ]
+            .spacing(SPACE_1)
+            .align_y(iced::Alignment::Center)
             .into()
+        }))
+        .spacing(SPACE_4);
+        let tabs = self.tabs.iter().enumerate().map(|(i, (label, status))| Tab {
+            label: label.to_string(),
+            status: Some(*status),
+            active: i == self.active_tab,
+            on_select: Message::SelectTab(i),
+            on_close: Some(Message::CloseTab(i)),
+        });
+        column![
+            widget::muted(
+                t,
+                "The title bar, its menus and the cluster rail are around this page. \
+                 Right-click an avatar in the rail for its menu.",
+            ),
+            widget::card(t, widget::heading(t, "A menu"), chrome::menu_list(t, self.menu_items(0))),
+            widget::card(t, widget::heading(t, "Favourite stars"), stars),
+            widget::card(
+                t,
+                widget::heading(t, "Dialog"),
+                row![widget::text_button(t, "Open dialog", Btn::Secondary, Some(Message::Dialog(true)))],
+            ),
+            widget::card(t, widget::heading(t, "Tab strip"), widget::tab_bar(t, tabs, None)),
+        ]
+        .spacing(SPACE_4)
+        .into()
     }
 
     /// The made-up row at a display position, following the sort.

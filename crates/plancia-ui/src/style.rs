@@ -394,3 +394,140 @@ pub fn code(theme: &Theme) -> impl Fn(&iced::Theme, text_editor::Status) -> text
         selection: theme.color(T::Selection),
     }
 }
+
+/// A menu title in the title bar: flat, `accent-soft` while its menu is open.
+pub fn menu_title(theme: &Theme, open: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if open {
+            Some(theme.color(T::AccentSoft))
+        } else if hovered {
+            Some(theme.color(T::SurfaceRaised))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg.map(Background::Color),
+            text_color: theme.color(if open || hovered { T::Text } else { T::TextSecondary }),
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A row of a menu.
+pub fn menu_item(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let disabled = status == button::Status::Disabled;
+        button::Style {
+            background: hovered.then(|| theme.color(T::AccentSoft).into()),
+            text_color: if disabled { with_alpha(theme.color(T::Text), 0.4) } else { theme.color(T::Text) },
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Minimise, maximise and close in the title bar: square and flat; close
+/// turns `danger` on hover.
+pub fn window_button(theme: &Theme, close: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = match (hovered, close) {
+            (false, _) => None,
+            (true, true) => Some(theme.color(T::Danger)),
+            (true, false) => Some(theme.color(T::SurfaceRaised)),
+        };
+        button::Style {
+            background: bg.map(Background::Color),
+            text_color: theme.color(T::TextSecondary),
+            border: border::rounded(0),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The glyph of a window button: brighter on hover, `on-accent` on the
+/// hovered close button.
+pub fn window_glyph(theme: &Theme, close: bool) -> impl Fn(&iced::Theme, svg::Status) -> svg::Style + '_ {
+    move |_, status| svg::Style {
+        color: Some(theme.color(match status {
+            svg::Status::Hovered if close => T::OnAccent,
+            svg::Status::Hovered => T::Text,
+            svg::Status::Idle => T::TextSecondary,
+        })),
+    }
+}
+
+/// Dimmed backdrop behind a dialog.
+pub fn scrim(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style { background: Some(with_alpha(theme.shadow, 0.5).into()), ..Default::default() }
+}
+
+/// A dialog: a raised surface with a shadow.
+pub fn dialog(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    popover(theme, RADIUS_LG)
+}
+
+/// An avatar: a rounded square in the colour of its name. `dim` for one
+/// that stands for something not open.
+pub fn avatar<'a>(name: &str, dim: bool) -> impl Fn(&iced::Theme) -> container::Style + 'a {
+    let color = crate::theme::avatar_color(name);
+    move |_| container::Style {
+        background: Some(with_alpha(color, if dim { crate::space::DIM_ALPHA } else { 1.0 }).into()),
+        text_color: Some(with_alpha(crate::theme::AVATAR_TEXT, if dim { 0.8 } else { 1.0 })),
+        border: border::rounded(RADIUS_MD),
+        ..Default::default()
+    }
+}
+
+/// A status dot with a ring in the chrome colour, for sitting on the
+/// corner of an avatar.
+pub fn ringed_dot(theme: &Theme, status: Status) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(status.token()).into()),
+        border: Border { color: theme.color(T::BgSubtle), width: 2.0, radius: RADIUS_FULL.into() },
+        ..Default::default()
+    }
+}
+
+/// A button with no surface of its own; what it holds reacts instead.
+pub fn bare(_theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, _| button::Style { background: None, shadow: Shadow::default(), snap: true, ..Default::default() }
+}
+
+/// The square behind a rail button that is not an avatar (the catalog).
+pub fn rail_button(theme: &Theme, active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if active {
+            Some(theme.color(T::AccentSoft))
+        } else if hovered {
+            Some(theme.color(T::SurfaceRaised))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg.map(Background::Color),
+            text_color: theme.color(T::Text),
+            border: border::rounded(RADIUS_MD),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A star: `warning-text` when set, muted otherwise, brighter on hover.
+pub fn star(theme: &Theme, on: bool) -> impl Fn(&iced::Theme, svg::Status) -> svg::Style + '_ {
+    move |_, status| svg::Style {
+        color: Some(theme.color(match (on, status) {
+            (true, _) => T::WarningText,
+            (false, svg::Status::Hovered) => T::Text,
+            (false, svg::Status::Idle) => T::TextMuted,
+        })),
+    }
+}
