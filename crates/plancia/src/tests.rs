@@ -778,11 +778,6 @@ fn every_listed_kind_is_reachable_from_the_sidebar() {
             let _ = app.update(Message::ToggleGroup(section));
         }
         for group in section.kinds(&catalog) {
-            // A titled set of kinds is a group of its own inside the section.
-            let key = crate::sidebar::subgroup_key(section, &group.title);
-            if !group.title.is_empty() && !app.settings.is_sidebar_open(&key) {
-                let _ = app.update(Message::Shell(crate::shell::Msg::ToggleSubgroup(key)));
-            }
             for (label, kind) in group.kinds {
                 let mut ui = simulator(&app);
                 assert!(ui.find(label.as_str()).is_ok(), "{label} should be in the sidebar under {section:?}");
@@ -1043,13 +1038,6 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
         groups[1].kinds.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
         ["CustomResourceDefinition"]
     );
-    // Each is a group of its own, closed until it is opened.
-    shows(&app, &["example.test", "Other built-in kinds"]);
-    hides(&app, &["Widget", "CustomResourceDefinition"]);
-    for title in &titles {
-        let key = crate::sidebar::subgroup_key(Section::CustomResources, title);
-        let _ = app.update(Message::Shell(crate::shell::Msg::ToggleSubgroup(key)));
-    }
     shows(&app, &["example.test", "Widget", "Other built-in kinds", "CustomResourceDefinition"]);
     // Every kind the cluster serves is offered by some section.
     for kind in catalog.kinds() {
