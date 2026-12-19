@@ -2,10 +2,15 @@
 //! rail, and the dialogs. Assembled from `plancia_ui::chrome`; this file
 //! only decides what goes in them.
 
+use iced::keyboard::key::Named;
+use iced::keyboard::{Key, Modifiers};
 use iced::widget::{Space, column, container, row, text};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Point, Subscription, Task};
 use plancia_core::{TitleBar, display_path};
-use plancia_ui::chrome::{self, MenuItem, RailItem, WindowControls};
+use plancia_ui::chrome::{self, ClusterBarActions, ClusterTile, MenuItem, WindowControls};
+use plancia_ui::focus::Focus;
+use plancia_ui::menu::{self, MenuKey, MenuOutcome};
+use plancia_ui::nav::{self, HandleEvent, NavKey, Resized};
 use plancia_ui::space::*;
 use plancia_ui::style::Btn;
 use plancia_ui::typography::*;
@@ -14,10 +19,12 @@ use plancia_ui::{ColorToken as T, Icon, detail, font, input};
 
 use crate::app::{Active, App, Appearance, Dialog, Message, REPOSITORY, WindowCmd};
 use crate::icons::{action, named};
+use crate::keys::{self, CLUSTER_BAR, Command, LEFT_MENU, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
+use crate::section::Section;
 use crate::view::connection_status;
 
 /// The titles of the menus in the title bar.
-pub const MENUS: [&str; 3] = ["File", "View", "Help"];
+pub const MENUS: [&str; 4] = ["File", "View", "Cluster", "Help"];
 
 /// The widget id of the star of a context in the catalog, for tests.
 pub fn star_id(context: &str) -> String {
@@ -42,14 +49,24 @@ impl App {
                     close,
                     MenuItem::Separator,
                     MenuItem::action("Settings", Message::ShowDialog(Some(Dialog::Settings)))
-                        .with_icon(named(action::SETTINGS)),
+                        .with_icon(named(action::SETTINGS))
+                        .with_shortcut(keys::keys_of(Command::Settings)),
                     MenuItem::Separator,
-                    MenuItem::action("Quit", Message::Quit).with_icon(named(action::QUIT)),
+                    MenuItem::action("Quit", Message::Quit)
+                        .with_icon(named(action::QUIT))
+                        .with_shortcut(keys::keys_of(Command::Quit)),
                 ]
             }
             1 => vec![
                 MenuItem::checked("Clusters", self.active == Active::Catalog, Message::ShowCatalog)
                     .with_icon(named(action::CATALOG)),
+                MenuItem::checked(
+                    "Collapse left menu",
+                    self.settings.sidebar_collapsed,
+                    Message::Shell(Msg::ToggleSidebar),
+                )
+                .with_icon(named("panel-left"))
+                .with_shortcut(keys::keys_of(Command::ToggleSidebar)),
                 MenuItem::Separator,
                 MenuItem::checked(
                     "Theme: follow the system",
@@ -70,7 +87,40 @@ impl App {
                 )
                 .with_icon(named(action::THEME_DARK)),
             ],
+            2 => {
+                let tab = self.active_tab();
+                let favourite = match tab {
+                    Some(tab) => {
+                        let label = if self.is_favourite(&tab.context) {
+                            "Remove from favourites"
+                        } else {
+                            "Add to favourites"
+                        };
+                        MenuItem::action(label, Message::ToggleFavourite(tab.context.clone()))
+                    }
+                    None => MenuItem::disabled("Add to favourites"),
+                };
+                vec![
+                    match tab {
+                        Some(tab) => MenuItem::action("Reconnect", Message::Reconnect(tab.id)),
+                        None => MenuItem::disabled("Reconnect"),
+                    }
+                    .with_icon(named(action::CONNECT)),
+                    match tab {
+                        Some(tab) => MenuItem::action("Disconnect and close", Message::CloseTab(tab.id)),
+                        None => MenuItem::disabled("Disconnect and close"),
+                    }
+                    .with_icon(named(action::DISCONNECT)),
+                    MenuItem::Separator,
+                    MenuItem::action("Reload kubeconfig", Message::ReloadCatalog).with_icon(named(action::RELOAD)),
+                    favourite.with_icon(named(action::FAVOURITE)),
+                ]
+            }
             _ => vec![
+                MenuItem::action("Keyboard shortcuts", Message::Shell(Msg::Shortcuts(true)))
+                    .with_icon(named("keyboard"))
+                    .with_shortcut(keys::keys_of(Command::ShortcutsHelp)),
+                MenuItem::Separator,
                 MenuItem::action("About Plancia", Message::ShowDialog(Some(Dialog::About)))
                     .with_icon(named(action::ABOUT)),
             ],
@@ -85,6 +135,13 @@ impl App {
             Appearance::Dark => (Icon::Moon, "Theme: dark"),
         };
         let appearance = widget::icon_button(t, glyph, tip, Some(Message::CycleAppearance));
+        let toggle = widget::icon_button_with_keys(
+            t,
+            Icon::PanelLeft,
+            if self.settings.sidebar_collapsed { "Expand left menu" } else { "Collapse left menu" },
+            keys::keys_of(Command::ToggleSidebar).as_deref(),
+            self.active_tab().is_some().then_some(Message::Shell(Msg::ToggleSidebar)),
+        );
         let controls = self.custom_title_bar.then(|| WindowControls {
             maximized: self.maximized,
             on_drag: Message::Window(WindowCmd::Drag),
@@ -93,7 +150,7 @@ impl App {
             on_close: Message::Window(WindowCmd::Close),
         });
         // Under the desktop's own title bar the name is already shown above.
-        let title = if self.custom_title_bar { self.title() } else { String::new() };
+        let title = if self.custom_title_bar { self.window_title() } else { String::new() };
         chrome::title_bar(
             t,
             &MENUS,
@@ -101,19 +158,53 @@ impl App {
             |index| Message::Menu(Some(index)),
             Message::MenuHover,
             title,
-            Some(appearance),
+            Some(row![toggle, appearance].spacing(SPACE_1).into()),
             controls,
         )
     }
 
+    /// The window's title: the cluster, a middle dot, then the view, e.g.
+    /// "dev · Pods". "Plancia" on the Clusters page.
+    pub fn window_title(&self) -> String {
+        let Some(tab) = self.active_tab() else { return "Plancia".to_string() };
+        let view = match tab.browser.current_kind().filter(|_| tab.section.browses()) {
+            Some(kind) => tab
+                .section
+                .builtin_kinds()
+                .iter()
+                .find(|(group, name, _)| kind.is(group, name))
+                .map(|(_, _, label)| label.to_string())
+                .unwrap_or_else(|| kind.kind.clone()),
+            None => tab.section.label().to_string(),
+        };
+        format!("{} \u{b7} {view}", tab.context)
+    }
+
+    /// The clusters of the cluster bar as `(context, favourite)`, in the
+    /// bar's order: favourites first, then the other open clusters, both
+    /// in kubeconfig order.
+    pub fn cluster_tiles(&self) -> Vec<(&str, bool)> {
+        self.rail_contexts().into_iter().map(|context| (context, self.is_favourite(context))).collect()
+    }
+
     pub(crate) fn rail(&self) -> Element<'_, Message> {
         let t = self.theme();
-        let items = self.rail_contexts().into_iter().map(|context| {
+        let tiles = self.cluster_tiles().into_iter().enumerate().map(|(index, (context, favourite))| {
             let tab = self.tabs.iter().find(|tab| tab.context == context);
-            RailItem {
+            let (status, state) = match tab {
+                Some(tab) => connection_status(&tab.state),
+                None => (plancia_ui::Status::Inactive, "Not connected"),
+            };
+            ClusterTile {
                 name: context.to_string(),
-                status: tab.map(|tab| connection_status(&tab.state).0),
+                favourite,
+                status,
+                state: state.to_string(),
                 active: tab.is_some_and(|tab| self.active == Active::Cluster(tab.id)),
+                shortcut: u8::try_from(index + 1)
+                    .ok()
+                    .filter(|n| *n <= 9)
+                    .and_then(|n| keys::keys_of(Command::OpenCluster(n))),
                 on_press: match tab {
                     Some(tab) => Message::SelectTab(tab.id),
                     None => Message::Open(context.to_string()),
@@ -121,7 +212,78 @@ impl App {
                 on_menu: Some(Message::RailMenu(Some(context.to_string()))),
             }
         });
-        chrome::rail(t, "Clusters", self.active == Active::Catalog, Message::ShowCatalog, items)
+        let actions = ClusterBarActions {
+            on_home: Message::ShowCatalog,
+            home_active: self.active == Active::Catalog,
+            on_add: Some(Message::ImportKubeconfig),
+            on_settings: Some(Message::ShowDialog(Some(Dialog::Settings))),
+            settings_shortcut: keys::keys_of(Command::Settings),
+        };
+        let cursor = self.shell.cluster_cursor.filter(|_| self.shows_ring(CLUSTER_BAR));
+        chrome::cluster_bar(t, actions, tiles, cursor)
+    }
+
+    /// Whether `region` should draw its focus ring now: it has keyboard
+    /// focus and nothing floats above the window.
+    pub fn shows_ring(&self, region: plancia_ui::focus::Region) -> bool {
+        self.shell.focus.shows_ring(region) && !self.popup_open()
+    }
+
+    /// Whether a menu or dialog is open.
+    fn popup_open(&self) -> bool {
+        self.menu.is_some()
+            || self.rail_menu.is_some()
+            || self.shell.group_menu.is_some()
+            || self.dialog.is_some()
+            || self.shell.shortcuts
+    }
+
+    /// The rows of the pop-up menu of a cluster tile.
+    fn cluster_menu_items(&self, context: &str) -> Vec<MenuItem<Message>> {
+        let open = match self.tabs.iter().find(|tab| tab.context == context) {
+            Some(tab) => MenuItem::action("Disconnect", Message::CloseTab(tab.id)).with_icon(named(action::DISCONNECT)),
+            None => MenuItem::action("Connect", Message::Open(context.to_string())).with_icon(named(action::CONNECT)),
+        };
+        let favourite = if self.is_favourite(context) { "Remove from favourites" } else { "Add to favourites" };
+        vec![
+            MenuItem::disabled(context.to_string()),
+            MenuItem::Separator,
+            open,
+            MenuItem::action(favourite, Message::ToggleFavourite(context.to_string()))
+                .with_icon(named(action::FAVOURITE)),
+        ]
+    }
+
+    /// The rows of the menu of a group of the collapsed left menu: its
+    /// kinds, the current one checked.
+    fn group_menu_items(&self, section: Section) -> Vec<MenuItem<Message>> {
+        let Some(tab) = self.active_tab() else { return Vec::new() };
+        let Some(catalog) = tab.browser.catalog() else {
+            return vec![MenuItem::disabled("Waiting for the cluster...")];
+        };
+        let current = (section == tab.section).then(|| tab.browser.current_kind()).flatten();
+        let mut items = vec![MenuItem::disabled(section.label()), MenuItem::Separator];
+        for group in section.kinds(catalog) {
+            for (label, kind) in group.kinds {
+                let icon = crate::icons::icon_of(&kind.kind, kind.custom);
+                let checked = current == Some(&kind);
+                items.push(
+                    MenuItem::action(label, Message::OpenKind(tab.id, section, kind)).with_icon(icon).check(checked),
+                );
+            }
+        }
+        items
+    }
+
+    /// The menu the keyboard is in, if one is open: its rows.
+    fn open_menu_items(&self) -> Option<Vec<MenuItem<Message>>> {
+        if let Some(index) = self.menu {
+            Some(self.menu_items(index))
+        } else if let Some(context) = &self.rail_menu {
+            Some(self.cluster_menu_items(context))
+        } else {
+            self.shell.group_menu.map(|section| self.group_menu_items(section))
+        }
     }
 
     /// The layers above the page: an open menu, the rail's pop-up menu, a
@@ -129,44 +291,83 @@ impl App {
     pub(crate) fn overlays(&self) -> Vec<Element<'_, Message>> {
         let t = self.theme();
         let mut layers = Vec::new();
+        let row = self.shell.menu_row;
         if let Some(index) = self.menu {
-            layers.push(chrome::menu_dropdown(
-                t,
-                chrome::menu_x(&MENUS, index),
-                self.menu_items(index),
-                Message::Menu(None),
-            ));
+            let anchor = iced::Rectangle {
+                x: chrome::menu_x(&MENUS, index),
+                y: 0.0,
+                width: chrome::menu_title_width(MENUS[index]),
+                height: TITLE_BAR + BORDER_WIDTH - menu::ANCHOR_GAP,
+            };
+            layers.push(menu::under(anchor, menu::menu(t, self.menu_items(index), row), Message::Menu(None)));
         }
-        if let Some(context) = &self.rail_menu
-            && let Some(position) = self.rail_contexts().iter().position(|c| c == context)
-        {
-            let open =
-                match self.tabs.iter().find(|tab| &tab.context == context) {
-                    Some(tab) => MenuItem::action("Close cluster", Message::CloseTab(tab.id))
-                        .with_icon(named(action::DISCONNECT)),
-                    None => MenuItem::action("Open cluster", Message::Open(context.clone()))
-                        .with_icon(named(action::CONNECT)),
-                };
-            let favourite = if self.is_favourite(context) { "Remove from favourites" } else { "Add to favourites" };
-            let items = vec![
-                MenuItem::disabled(context.clone()),
-                MenuItem::Separator,
-                open,
-                MenuItem::action(favourite, Message::ToggleFavourite(context.clone()))
-                    .with_icon(named(action::FAVOURITE)),
-            ];
-            let y = TITLE_BAR + BORDER_WIDTH + chrome::rail_menu_y(position);
-            layers.push(chrome::popup_menu(t, RAIL_WIDTH, y, items, Message::RailMenu(None)));
+        if let Some(context) = &self.rail_menu {
+            let tiles = self.cluster_tiles();
+            if let Some(position) = tiles.iter().position(|(c, _)| c == context) {
+                let favourites = tiles.iter().filter(|(_, favourite)| *favourite).count();
+                let y = TITLE_BAR + BORDER_WIDTH + chrome::cluster_menu_y(position, favourites, tiles.len());
+                let items = self.cluster_menu_items(context);
+                let at = menu::place(
+                    Point::new(CLUSTER_BAR_WIDTH, y),
+                    iced::Size::new(MENU_WIDTH, menu::height(&items)),
+                    iced::Size::new(f32::MAX, self.shell.window_height),
+                );
+                layers.push(menu::at(at, menu::menu(t, items, row), Message::RailMenu(None)));
+            }
+        }
+        if let Some(section) = self.shell.group_menu {
+            let index = Section::ALL.iter().position(|s| *s == section).unwrap_or_default();
+            let items = self.group_menu_items(section);
+            let x = CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH;
+            let y = TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index);
+            let at = menu::place(
+                Point::new(x, y),
+                iced::Size::new(MENU_WIDTH, menu::height(&items)),
+                iced::Size::new(f32::MAX, self.shell.window_height),
+            );
+            layers.push(menu::at(at, menu::menu(t, items, row), Message::Shell(Msg::GroupMenu(None))));
         }
         match self.dialog {
             Some(Dialog::Settings) => layers.push(self.settings_dialog()),
             Some(Dialog::About) => layers.push(self.about_dialog()),
             None => {}
         }
+        if self.shell.shortcuts {
+            layers.push(self.shortcuts_dialog());
+        }
         if self.custom_title_bar && !self.maximized {
             layers.push(chrome::resize_edges(|direction| Message::Window(WindowCmd::Resize(direction))));
         }
         layers
+    }
+
+    /// Help > Keyboard shortcuts: every shortcut of the registry.
+    fn shortcuts_dialog(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let close = Message::Shell(Msg::Shortcuts(false));
+        let rows = keys::SHORTCUTS.iter().map(|shortcut| {
+            row![
+                text(shortcut.label).size(UI).color(t.color(T::Text)).width(Length::Fill),
+                plancia_ui::tip::key_caps(t, &shortcut.keys()),
+            ]
+            .spacing(SPACE_4)
+            .align_y(Alignment::Center)
+            .into()
+        });
+        let body = column![
+            column(rows).spacing(SPACE_2),
+            widget::muted(
+                t,
+                "In a list, the arrow keys move and single letters act on the selected row. \
+                 Letters never act while you type in a field.",
+            ),
+            row![
+                Space::new().width(Length::Fill),
+                widget::text_button(t, "Close", Btn::Secondary, Some(close.clone()))
+            ],
+        ]
+        .spacing(SPACE_4);
+        chrome::modal(t, chrome::dialog(t, "Keyboard shortcuts", 560.0, body, close.clone()), close)
     }
 
     fn settings_dialog(&self) -> Element<'_, Message> {
@@ -263,5 +464,434 @@ impl App {
         let message = self.notice.clone()?;
         let dismiss = widget::text_button(t, "Dismiss", Btn::Ghost, Some(Message::DismissNotice));
         Some(container(widget::banner(t, plancia_ui::style::Banner::Warning, message, Some(dismiss))).into())
+    }
+}
+
+/// What the shell's own controls and the keyboard report.
+#[derive(Debug, Clone)]
+pub enum Msg {
+    /// A key was pressed. `captured` when a widget (a text field) took it.
+    Key(Key, Modifiers, bool),
+    /// The resize handle of the left menu.
+    SidebarHandle(HandleEvent),
+    /// While dragging the handle: the pointer is at this x in the window.
+    SidebarDrag(f32),
+    SidebarDragEnd,
+    /// Collapse or expand the left menu.
+    ToggleSidebar,
+    /// Open the menu of a group of the collapsed left menu, or close it.
+    GroupMenu(Option<Section>),
+    /// Show or hide the list of keyboard shortcuts.
+    Shortcuts(bool),
+    /// The window is this tall now (for placing menus).
+    WindowHeight(f32),
+}
+
+/// The shell's own state: keyboard focus and what belongs to it.
+#[derive(Debug, Clone)]
+pub struct State {
+    /// Which region of the window has keyboard focus.
+    pub focus: Focus,
+    /// The highlighted row of the open menu.
+    pub menu_row: Option<usize>,
+    /// The tile of the cluster bar the keyboard is on.
+    pub cluster_cursor: Option<usize>,
+    /// The row of the left menu the keyboard is on.
+    pub nav_cursor: Option<usize>,
+    /// The left menu's edge is being dragged.
+    pub dragging: bool,
+    /// The group of the collapsed left menu whose menu is open.
+    pub group_menu: Option<Section>,
+    /// The list of keyboard shortcuts is open.
+    pub shortcuts: bool,
+    /// The message being handled came from the keyboard, so the focus
+    /// ring stays.
+    from_keyboard: bool,
+    /// Which menu `menu_row` belongs to; a different menu starts fresh.
+    menu_of: Option<String>,
+    window_height: f32,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            focus: Focus::new([CLUSTER_BAR]),
+            menu_row: None,
+            cluster_cursor: None,
+            nav_cursor: None,
+            dragging: false,
+            group_menu: None,
+            shortcuts: false,
+            from_keyboard: false,
+            menu_of: None,
+            window_height: 800.0,
+        }
+    }
+}
+
+impl App {
+    /// The regions that can hold keyboard focus now, in reading order.
+    /// The view header, the table and the side panel belong to the
+    /// resource views: they draw their own ring with
+    /// `app.shows_ring(keys::TABLE)` and take their keys in
+    /// [`App::key_in_region`].
+    fn regions(&self) -> Vec<plancia_ui::focus::Region> {
+        match self.active_tab() {
+            None => vec![CLUSTER_BAR],
+            Some(tab) => {
+                let mut regions = vec![CLUSTER_BAR, LEFT_MENU];
+                if tab.section.browses() {
+                    regions.extend([VIEW_HEADER, TABLE]);
+                    if tab.browser.detail.is_some() {
+                        regions.push(SIDE_PANEL);
+                    }
+                }
+                regions
+            }
+        }
+    }
+
+    /// Bring the focus state in line with what is on screen: the regions
+    /// that exist, focus inside an open menu or dialog, and a fresh
+    /// highlight for a menu that just opened.
+    fn sync_focus(&mut self) {
+        let regions = self.regions();
+        if self.shell.focus.order() != regions.as_slice() {
+            self.shell.focus.set_order(regions);
+        }
+        let menu = self
+            .menu
+            .map(|index| format!("bar:{index}"))
+            .or_else(|| self.rail_menu.as_ref().map(|context| format!("cluster:{context}")))
+            .or_else(|| self.shell.group_menu.map(|section| format!("group:{}", section.key())));
+        if menu != self.shell.menu_of {
+            self.shell.menu_of = menu;
+            self.shell.menu_row = None;
+        }
+        match (self.popup_open(), self.shell.focus.in_popup()) {
+            (true, false) => self.shell.focus.enter(POPUP),
+            (false, true) => self.shell.focus.leave(),
+            _ => {}
+        }
+    }
+
+    /// Called for every message before it is handled: a press in the
+    /// cluster bar or the left menu focuses that region, without the ring
+    /// unless the keyboard did it.
+    pub(crate) fn observe(&mut self, message: &Message) {
+        // Going somewhere closes the menu of a collapsed group.
+        if matches!(
+            message,
+            Message::OpenKind(..)
+                | Message::SelectSection(..)
+                | Message::Open(_)
+                | Message::SelectTab(_)
+                | Message::ShowCatalog
+                | Message::Menu(Some(_))
+                | Message::RailMenu(Some(_))
+                | Message::ShowDialog(_)
+        ) {
+            self.shell.group_menu = None;
+        }
+        if self.shell.from_keyboard {
+            return;
+        }
+        let region = match message {
+            Message::Open(_) | Message::SelectTab(_) | Message::ShowCatalog | Message::RailMenu(Some(_)) => CLUSTER_BAR,
+            Message::SelectSection(..) | Message::OpenKind(..) | Message::ToggleGroup(_) => LEFT_MENU,
+            _ => return,
+        };
+        if self.shell.focus.order().contains(&region) || region == CLUSTER_BAR {
+            self.shell.focus.pointer(region);
+        }
+    }
+
+    pub(crate) fn shell_subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![iced::event::listen_with(|event, status, _window| match event {
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                Some(Message::Shell(Msg::Key(key, modifiers, status == iced::event::Status::Captured)))
+            }
+            iced::Event::Window(iced::window::Event::Resized(size)) => {
+                Some(Message::Shell(Msg::WindowHeight(size.height)))
+            }
+            _ => None,
+        })];
+        if self.shell.dragging {
+            subs.push(iced::event::listen_with(|event, _status, _window| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::Shell(Msg::SidebarDrag(position.x)))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+                    Some(Message::Shell(Msg::SidebarDragEnd))
+                }
+                _ => None,
+            }));
+        }
+        Subscription::batch(subs)
+    }
+
+    /// Run a message that the keyboard caused, keeping the focus ring.
+    fn run_from_keyboard(&mut self, message: Message) -> Task<Message> {
+        self.shell.from_keyboard = true;
+        let task = self.update(message);
+        self.shell.from_keyboard = false;
+        task
+    }
+
+    pub(crate) fn update_shell(&mut self, message: Msg) -> Task<Message> {
+        // A command of the shell's own closes the menu it was chosen from.
+        if matches!(message, Msg::ToggleSidebar | Msg::Shortcuts(_) | Msg::GroupMenu(Some(_)) | Msg::SidebarHandle(_)) {
+            self.menu = None;
+            self.rail_menu = None;
+        }
+        self.sync_focus();
+        let task = match message {
+            Msg::Key(key, modifiers, captured) => self.key_pressed(key, modifiers, captured),
+            Msg::SidebarHandle(HandleEvent::DragStart) => {
+                self.shell.dragging = true;
+                Task::none()
+            }
+            Msg::SidebarHandle(HandleEvent::Reset) => {
+                self.shell.dragging = false;
+                self.settings.sidebar_width = SIDEBAR_WIDTH as u16;
+                self.settings.sidebar_collapsed = false;
+                self.save_shell_settings()
+            }
+            Msg::SidebarDrag(x) => {
+                if self.shell.dragging {
+                    match nav::resized(x - CLUSTER_BAR_WIDTH - BORDER_WIDTH) {
+                        Resized::Width(width) => {
+                            self.settings.sidebar_width = width.round() as u16;
+                            self.settings.sidebar_collapsed = false;
+                        }
+                        Resized::Collapsed => self.settings.sidebar_collapsed = true,
+                    }
+                }
+                Task::none()
+            }
+            Msg::SidebarDragEnd => {
+                if std::mem::take(&mut self.shell.dragging) {
+                    self.save_shell_settings()
+                } else {
+                    Task::none()
+                }
+            }
+            Msg::ToggleSidebar => {
+                self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+                self.shell.group_menu = None;
+                self.save_shell_settings()
+            }
+            Msg::GroupMenu(section) => {
+                self.shell.group_menu = section;
+                Task::none()
+            }
+            Msg::Shortcuts(open) => {
+                self.shell.shortcuts = open;
+                Task::none()
+            }
+            Msg::WindowHeight(height) => {
+                self.shell.window_height = height;
+                Task::none()
+            }
+        };
+        self.sync_focus();
+        task
+    }
+
+    /// The width of the left menu now.
+    pub fn sidebar_width(&self) -> f32 {
+        if self.settings.sidebar_collapsed {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            f32::from(self.settings.sidebar_width).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+        }
+    }
+
+    fn key_pressed(&mut self, key: Key, modifiers: Modifiers, captured: bool) -> Task<Message> {
+        // 1. An open menu takes the keys.
+        if let Some(items) = self.open_menu_items() {
+            let menu_key = match key.as_ref() {
+                Key::Named(Named::ArrowUp) => Some(MenuKey::Up),
+                Key::Named(Named::ArrowDown) => Some(MenuKey::Down),
+                Key::Named(Named::Home) => Some(MenuKey::Home),
+                Key::Named(Named::End) => Some(MenuKey::End),
+                Key::Named(Named::Enter) => Some(MenuKey::Enter),
+                Key::Named(Named::Escape) => Some(MenuKey::Escape),
+                Key::Character(c) if !modifiers.command() && !modifiers.alt() => c.chars().next().map(MenuKey::Char),
+                _ => None,
+            };
+            // Left and Right walk the menus of the title bar.
+            if let (Some(index), Key::Named(named @ (Named::ArrowLeft | Named::ArrowRight))) = (self.menu, key.as_ref())
+            {
+                let count = MENUS.len();
+                let next = if named == Named::ArrowRight { (index + 1) % count } else { (index + count - 1) % count };
+                return self.run_from_keyboard(Message::Menu(Some(next)));
+            }
+            let Some(menu_key) = menu_key else { return Task::none() };
+            return match menu::handle_key(&mut self.shell.menu_row, &items, menu_key) {
+                MenuOutcome::Moved => Task::none(),
+                MenuOutcome::Run(message) => {
+                    self.shell.group_menu = None;
+                    self.run_from_keyboard(message)
+                }
+                MenuOutcome::Close => {
+                    self.shell.group_menu = None;
+                    // Escape already closes the bar's and the tiles' menus.
+                    Task::none()
+                }
+            };
+        }
+        // 2. A dialog keeps the keys to itself; Escape closes it.
+        if self.shell.shortcuts || self.dialog.is_some() {
+            if key == Key::Named(Named::Escape) {
+                self.shell.shortcuts = false;
+            }
+            return Task::none();
+        }
+        // 3. Shortcuts.
+        if let Some(command) = keys::command_of(&key, modifiers) {
+            return self.run_command(command);
+        }
+        // 4. The rest belongs to whatever has focus. A text field that took
+        // the key keeps it.
+        if captured {
+            return Task::none();
+        }
+        match self.shell.focus.current() {
+            Some(region) if region == CLUSTER_BAR => self.key_in_cluster_bar(&key),
+            Some(region) if region == LEFT_MENU => self.key_in_left_menu(&key),
+            Some(region) => self.key_in_region(region, &key, modifiers),
+            None => Task::none(),
+        }
+    }
+
+    fn run_command(&mut self, command: Command) -> Task<Message> {
+        // A reserved shortcut is only kept free: its owner handles the key.
+        if keys::is_reserved(command) {
+            return Task::none();
+        }
+        match command {
+            Command::OpenCluster(n) => {
+                let context = self.cluster_tiles().get(usize::from(n) - 1).map(|(context, _)| context.to_string());
+                match context {
+                    Some(context) => self.update(Message::Open(context)),
+                    None => Task::none(),
+                }
+            }
+            Command::NextCluster => {
+                let at = self.tabs.iter().position(|tab| self.active == Active::Cluster(tab.id));
+                let next = match at {
+                    Some(at) => self.tabs.get((at + 1) % self.tabs.len()),
+                    None => self.tabs.first(),
+                };
+                match next.map(|tab| tab.id) {
+                    Some(id) => self.update(Message::SelectTab(id)),
+                    None => Task::none(),
+                }
+            }
+            Command::ToggleSidebar => self.update_shell(Msg::ToggleSidebar),
+            Command::ShortcutsHelp => {
+                self.shell.shortcuts = true;
+                Task::none()
+            }
+            Command::NextRegion | Command::PreviousRegion => {
+                let region =
+                    if command == Command::NextRegion { self.shell.focus.forward() } else { self.shell.focus.back() };
+                // Entering a region puts the keyboard on its current item.
+                if region == Some(CLUSTER_BAR) {
+                    let tiles = self.cluster_tiles();
+                    let active = self.active_tab().and_then(|tab| tiles.iter().position(|(c, _)| *c == tab.context));
+                    self.shell.cluster_cursor = active.or((!tiles.is_empty()).then_some(0));
+                } else if region == Some(LEFT_MENU) && self.shell.nav_cursor.is_none() {
+                    self.shell.nav_cursor =
+                        self.active_tab().and_then(|tab| nav::selected_row(&self.sidebar_nodes(tab)));
+                }
+                Task::none()
+            }
+            // Settings and Quit are handled where they always were; the
+            // reserved ones belong to their owners.
+            Command::Settings
+            | Command::Quit
+            | Command::NamespaceChecklist
+            | Command::Palette
+            | Command::FocusFilter => Task::none(),
+        }
+    }
+
+    /// Up and Down move between tiles; Enter opens the tile's cluster.
+    fn key_in_cluster_bar(&mut self, key: &Key) -> Task<Message> {
+        let tiles: Vec<String> = self.cluster_tiles().into_iter().map(|(context, _)| context.to_string()).collect();
+        if tiles.is_empty() {
+            return Task::none();
+        }
+        let last = tiles.len() - 1;
+        let at = self.shell.cluster_cursor.map(|at| at.min(last));
+        match key.as_ref() {
+            Key::Named(Named::ArrowDown) => self.shell.cluster_cursor = Some(at.map_or(0, |at| (at + 1).min(last))),
+            Key::Named(Named::ArrowUp) => self.shell.cluster_cursor = Some(at.map_or(0, |at| at.saturating_sub(1))),
+            Key::Named(Named::Enter) => {
+                if let Some(at) = at {
+                    self.shell.focus.used_keyboard();
+                    return self.run_from_keyboard(Message::Open(tiles[at].clone()));
+                }
+            }
+            _ => return Task::none(),
+        }
+        self.shell.focus.used_keyboard();
+        Task::none()
+    }
+
+    /// The arrow keys move through the rows of the left menu, open and
+    /// close its groups; Enter opens the view.
+    fn key_in_left_menu(&mut self, key: &Key) -> Task<Message> {
+        let nav_key = match key.as_ref() {
+            Key::Named(Named::ArrowUp) => NavKey::Up,
+            Key::Named(Named::ArrowDown) => NavKey::Down,
+            Key::Named(Named::ArrowLeft) => NavKey::Left,
+            Key::Named(Named::ArrowRight) => NavKey::Right,
+            Key::Named(Named::Enter) => NavKey::Enter,
+            _ => return Task::none(),
+        };
+        let Some(tab) = self.active_tab() else { return Task::none() };
+        let nodes = self.sidebar_nodes(tab);
+        let mut cursor = self.shell.nav_cursor;
+        let message = nav::handle_key(&mut cursor, &nodes, nav_key);
+        drop(nodes);
+        self.shell.nav_cursor = cursor;
+        self.shell.focus.used_keyboard();
+        match message {
+            Some(message) => self.run_from_keyboard(message),
+            None => Task::none(),
+        }
+    }
+
+    /// Keys for a region that is not the shell's: the view header, the
+    /// table and the side panel. This is where the resource views plug in
+    /// their key handling: add an arm per region that returns the task of
+    /// the message the key stands for. A key reaches here only when no
+    /// menu or dialog is open, it is not a shortcut of the registry, and
+    /// no text field took it; plain letters and the slash arrive untouched.
+    fn key_in_region(&mut self, region: plancia_ui::focus::Region, key: &Key, modifiers: Modifiers) -> Task<Message> {
+        let _ = (key, modifiers);
+        match region {
+            _ if region == VIEW_HEADER || region == TABLE || region == SIDE_PANEL => Task::none(),
+            _ => Task::none(),
+        }
+    }
+
+    /// Write the settings after the left menu changed.
+    fn save_shell_settings(&mut self) -> Task<Message> {
+        self.settings.theme = self.appearance;
+        let Some(path) = self.settings_path() else { return Task::none() };
+        let settings = self.settings.clone();
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || settings.save(&path)).await {
+                    Ok(result) => result.map_err(|err| err.to_string()),
+                    Err(err) => Err(err.to_string()),
+                }
+            },
+            Message::SettingsSaved,
+        )
     }
 }

@@ -123,7 +123,7 @@ fn opening_a_context_starts_connecting_in_its_own_tab() {
     let mut app = app_with(&["first.yaml", "second.yaml"]);
     let id = open(&mut app, "beta");
     assert_eq!(app.active, Active::Cluster(id));
-    assert_eq!(app.title(), "beta - Plancia");
+    assert_eq!(app.window_title(), "beta \u{b7} Overview");
     assert_eq!(app.tab(id).unwrap().state, ConnectionState::Connecting);
     assert_eq!(state(&app, "beta"), &ConnectionState::Connecting);
     assert_eq!(state(&app, "alpha"), &ConnectionState::Disconnected);
@@ -194,7 +194,7 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
 
     // Closing the tab drops the session and resets the catalog entry.
     let _ = app.update(Message::RailMenu(Some("fake".into())));
-    drive(&mut app, |ui| ui.click("Close cluster").map(drop));
+    drive(&mut app, |ui| ui.click("Disconnect").map(drop));
     assert!(app.tabs.is_empty());
     assert_eq!(app.active, Active::Catalog);
     assert_eq!(state(&app, "fake"), &ConnectionState::Disconnected);
@@ -419,7 +419,7 @@ fn the_title_bar_has_menus_and_window_buttons() {
     }
     // The bar shows the window title, which names the open cluster.
     open(&mut app, "alpha");
-    shows(&app, &["alpha - Plancia"]);
+    shows(&app, &["alpha \u{b7} Overview"]);
 
     // With the desktop's title bar there are menus but no window buttons.
     let settings = Settings { title_bar: TitleBar::System, ..Settings::default() };
@@ -463,7 +463,7 @@ fn menus_open_and_run_their_rows() {
     drive(&mut app, |ui| ui.click("Help").map(drop));
     let _ = app.update(Message::Tick);
     let _ = app.update(Message::SystemDark(true));
-    assert_eq!(app.menu, Some(2));
+    assert_eq!(app.menu, Some(3));
 }
 
 #[test]
@@ -644,7 +644,7 @@ fn favourites_are_starred_grouped_and_kept_in_the_rail() {
 
     // Its menu removes it from the favourites.
     let _ = app.update(Message::RailMenu(Some("beta".into())));
-    shows(&app, &["Open cluster", "Remove from favourites"]);
+    shows(&app, &["Connect", "Remove from favourites"]);
     drive(&mut app, |ui| ui.click("Remove from favourites").map(drop));
     assert!(!app.is_favourite("beta"));
     assert!(app.settings.favourites.is_empty());
@@ -676,7 +676,7 @@ fn the_rail_switches_between_open_clusters() {
     assert_eq!(app.rail_contexts(), ["alpha", "beta"]);
     assert_eq!(app.active, Active::Cluster(beta));
     // Avatars show initials; the name is in the tooltip and the title bar.
-    shows(&app, &["AL", "BE", "beta - Plancia"]);
+    shows(&app, &["AL", "BE", "beta \u{b7} Overview"]);
 
     drive(&mut app, |ui| ui.click(selector::id(chrome::rail_item_id("alpha"))).map(drop));
     assert_eq!(app.active, Active::Cluster(alpha));
@@ -686,11 +686,11 @@ fn the_rail_switches_between_open_clusters() {
 
     // The avatar's menu closes its cluster or stars it.
     let _ = app.update(Message::RailMenu(Some("alpha".into())));
-    shows(&app, &["Close cluster", "Add to favourites"]);
+    shows(&app, &["Disconnect", "Add to favourites"]);
     drive(&mut app, |ui| ui.click("Add to favourites").map(drop));
     assert!(app.is_favourite("alpha"));
     let _ = app.update(Message::RailMenu(Some("beta".into())));
-    drive(&mut app, |ui| ui.click("Close cluster").map(drop));
+    drive(&mut app, |ui| ui.click("Disconnect").map(drop));
     assert!(app.tab(beta).is_none());
     assert_eq!(app.rail_contexts(), ["alpha"]);
     assert_eq!(state(&app, "beta"), &ConnectionState::Disconnected);

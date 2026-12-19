@@ -183,6 +183,8 @@ pub enum Message {
     WindowResized,
     Maximized(bool),
     Quit,
+    /// The shell's own controls and the keyboard (`crate::shell`).
+    Shell(crate::shell::Msg),
     /// A frame was drawn (only subscribed to while tracing startup).
     Frame,
     #[cfg(feature = "screenshot")]
@@ -213,6 +215,8 @@ pub struct App {
     /// Whether the app draws its own title bar (no desktop decorations).
     pub custom_title_bar: bool,
     pub maximized: bool,
+    /// Keyboard focus and the rest of the shell's own state.
+    pub shell: crate::shell::State,
     system_dark: bool,
     iced_theme: iced::Theme,
     next_tab: u64,
@@ -280,6 +284,7 @@ impl App {
             dialog: None,
             import_path: String::new(),
             maximized: false,
+            shell: crate::shell::State::default(),
             system_dark: true,
             iced_theme: Theme::dark().iced_theme(),
             next_tab: 0,
@@ -294,13 +299,6 @@ impl App {
         let system = iced::system::theme().map(|mode| Message::SystemDark(mode != iced::theme::Mode::Light));
         let load = app.load_catalog();
         (app, Task::batch([load, system]))
-    }
-
-    pub fn title(&self) -> String {
-        match self.active_tab() {
-            Some(tab) => format!("{} - Plancia", tab.context),
-            None => "Plancia".to_string(),
-        }
     }
 
     pub fn theme(&self) -> &'static Theme {
@@ -374,11 +372,13 @@ impl App {
                 _ => None,
             }));
         }
+        subs.push(self.shell_subscription());
         subs.push(devtools::subscription());
         Subscription::batch(subs)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        self.observe(&message);
         // Anything that is not about a menu closes the menus: a row was
         // chosen, or something else happened and the menu is stale.
         if matches!(message, Message::Dismiss) && self.menu.is_none() && self.rail_menu.is_none() {
@@ -399,7 +399,8 @@ impl App {
             | Message::CatalogLoaded(_)
             | Message::SettingsSaved(_)
             | Message::WindowResized
-            | Message::Maximized(_) => {}
+            | Message::Maximized(_)
+            | Message::Shell(_) => {}
             #[cfg(feature = "screenshot")]
             Message::Dev(_) => {}
             _ => {
@@ -694,6 +695,7 @@ impl App {
                 Task::none()
             }
             Message::Quit => iced::exit(),
+            Message::Shell(message) => self.update_shell(message),
             Message::SystemDark(dark) => {
                 self.system_dark = dark;
                 self.iced_theme = self.theme().iced_theme();
@@ -809,6 +811,14 @@ impl App {
             .filter(|entry| self.settings.is_favourite(&entry.source, &entry.context))
             .map(|entry| entry.context.as_str())
             .collect();
+        // Then the other open clusters, in kubeconfig order too.
+        for entry in self.catalog.entries() {
+            let context = entry.context.as_str();
+            if !contexts.contains(&context) && self.tabs.iter().any(|tab| tab.context == context) {
+                contexts.push(context);
+            }
+        }
+        // A tab whose context left the kubeconfig still has its tile.
         for tab in &self.tabs {
             if !contexts.contains(&tab.context.as_str()) {
                 contexts.push(&tab.context);

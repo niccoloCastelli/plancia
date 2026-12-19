@@ -9,12 +9,15 @@ mod browser_view;
 mod cli;
 mod devtools;
 mod icons;
+mod keys;
 mod section;
 mod shell;
 mod sidebar;
 mod trace;
 mod view;
 
+#[cfg(test)]
+mod shell_tests;
 #[cfg(test)]
 mod tests;
 
@@ -59,7 +62,7 @@ fn gui(open_context: Option<String>) -> iced::Result {
         App::with_settings(open_context.clone(), loaded.settings.clone(), settings_path.clone(), loaded.warning.clone())
     };
     let app = iced::application(boot, App::update, App::view)
-        .title(App::title)
+        .title(App::window_title)
         .theme(App::iced_theme)
         .subscription(App::subscription)
         .default_font(plancia_ui::font::UI)

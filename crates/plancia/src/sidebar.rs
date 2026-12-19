@@ -11,26 +11,46 @@ use crate::icons::{icon_of, section_icon};
 use crate::section::Section;
 
 impl App {
+    /// The entries of the left menu, top to bottom.
+    pub(crate) fn sidebar_nodes(&self, tab: &ClusterTab) -> Vec<NavNode<Message>> {
+        Section::ALL
+            .into_iter()
+            .map(|section| {
+                if section.is_group() {
+                    NavNode::Group(self.sidebar_group(tab, section))
+                } else {
+                    NavNode::Item(NavLeaf::new(
+                        section.label(),
+                        section_icon(section),
+                        section == tab.section,
+                        Message::SelectSection(tab.id, section),
+                    ))
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn sidebar<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
-        let nodes = Section::ALL.into_iter().map(|section| {
-            if section.is_group() {
-                NavNode::Group(self.sidebar_group(tab, section))
-            } else {
-                NavNode::Item(NavLeaf::new(
-                    section.label(),
-                    section_icon(section),
-                    section == tab.section,
-                    Message::SelectSection(tab.id, section),
-                ))
-            }
-        });
-        nav::sidebar(self.theme(), nodes, self.sidebar_footer(tab))
+        let collapsed = self.settings.sidebar_collapsed;
+        let cursor = self.shell.nav_cursor.filter(|_| self.shows_ring(crate::keys::LEFT_MENU));
+        nav::Sidebar::new(self.theme(), self.sidebar_nodes(tab))
+            .footer(self.sidebar_footer(tab, collapsed))
+            .collapsed(collapsed)
+            .cursor(cursor)
+            .on_handle(self.shell.dragging, |event| Message::Shell(crate::shell::Msg::SidebarHandle(event)))
+            .on_group_menu(|index| Message::Shell(crate::shell::Msg::GroupMenu(Section::ALL.get(index).copied())))
+            .view()
     }
 
     /// What sits under the accordion, fixed while it scrolls: the
     /// namespace picker of the cluster. Its menu opens upward, over the
-    /// page (`App::with_namespace_menu`).
-    fn sidebar_footer<'a>(&'a self, tab: &'a ClusterTab) -> Option<NavFooter<'a, Message>> {
+    /// page (`App::with_namespace_menu`). `collapsed` is the compact mode:
+    /// the left menu is 44 px wide and the slot wants a small button; until
+    /// the picker has one, the footer is left out while collapsed.
+    fn sidebar_footer<'a>(&'a self, tab: &'a ClusterTab, collapsed: bool) -> Option<NavFooter<'a, Message>> {
+        if collapsed {
+            return None;
+        }
         let content = self.namespace_picker(tab, Length::Fill, "chevrons-up-down");
         Some(NavFooter { label: "Namespaces".to_string(), content })
     }

@@ -179,7 +179,8 @@ impl App {
 
     fn cluster_view<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
         let t = self.theme();
-        let sidebar = container(self.sidebar(tab)).width(SIDEBAR_WIDTH).height(Length::Fill).style(style::chrome(t));
+        let sidebar =
+            container(self.sidebar(tab)).width(self.sidebar_width()).height(Length::Fill).style(style::chrome(t));
         let page = match (tab.section, tab.section.planned()) {
             (section, Some(milestone)) => widget::placeholder(
                 t,
