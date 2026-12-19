@@ -12,48 +12,53 @@ under "Where the code differs".
 
 ## 1. Theme tokens
 
-Colours are solid; no token is used with an alpha.
+Colours are solid; no token is used with an alpha. The table holds the
+values after the second design pass, which corrected contrast: in the dark
+theme border-strong and danger-border, and in the light theme bg (no longer
+white, so surface and surface-raised stand apart from it), bg-subtle, the
+hover and selection tokens, border, border-strong, accent-text, focus-ring,
+accent-soft, danger-border, danger-line and the -soft tokens.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| bg | #0D1218 | #FFFFFF | app background behind tables and content |
-| bg-subtle | #19212D | #EBEFF3 | chrome: cluster bar, left menu, title bar, table header |
+| bg | #0D1218 | #F6F8FA | app background behind tables and content |
+| bg-subtle | #19212D | #E3E8EE | chrome: cluster bar, left menu, title bar, table header |
 | surface | #212D3C | #FFFFFF | cards, the side panel, fields at rest inside panels, secondary buttons |
 | surface-raised | #2A3849 | #FFFFFF | floating things: menus, pop-ups, tooltips, dialogs, toasts |
-| row-hover | #212E3E | #D6DEE7 | hover fill of a row on bg (tables, trees, code lines) |
-| chrome-hover | #2A384A | #C6CFDB | hover fill of an item on bg-subtle (left menu, cluster bar, tabs) |
-| surface-hover | #324255 | #D6DEE7 | hover fill on surface (secondary and ghost buttons, panel rows) |
-| menu-hover | #3B4C62 | #D6DEE7 | hover fill of an item on surface-raised (menus, pop-up lists) |
-| selected | #334357 | #B5C0CE | neutral selection: current item in the left menu, cluster bar and segmented control, with medium weight text |
-| selected-inactive | #353D46 | #C3C7CC | selected table rows while keyboard focus is somewhere else |
-| border | #313F50 | #DDE2E9 | hairlines: row dividers, card and panel edges, 1px |
-| border-strong | #647790 | #78889E | resting border of every control you can type in or toggle (fields, drop-downs, checkboxes, secondary buttons); scrollbar thumb; key caps |
+| row-hover | #212E3E | #CFD8E2 | hover fill of a row on bg (tables, trees, code lines) |
+| chrome-hover | #2A384A | #BEC9D6 | hover fill of an item on bg-subtle (left menu, cluster bar, tabs) |
+| surface-hover | #324255 | #CFD8E2 | hover fill on surface (secondary and ghost buttons, panel rows) |
+| menu-hover | #3B4C62 | #CFD8E2 | hover fill of an item on surface-raised (menus, pop-up lists) |
+| selected | #334357 | #AEB9C9 | neutral selection: current item in the left menu, cluster bar and segmented control, with medium weight text |
+| selected-inactive | #353D46 | #BDC1C6 | selected table rows while keyboard focus is somewhere else |
+| border | #313F50 | #D6DCE3 | hairlines: row dividers, card and panel edges, 1px |
+| border-strong | #71839C | #738499 | resting border of every control you can type in or toggle (fields, drop-downs, checkboxes, secondary buttons); scrollbar thumb; key caps |
 | text | #E6EBF2 | #151B24 | primary text; the only text colour allowed on selected rows |
 | text-secondary | #B4BECC | #3D4756 | secondary text, inactive items, key labels, captions |
 | text-muted | #8B99AD | #5C6879 | table headers, placeholders, counts, Inactive and Unknown status marks; only on bg, bg-subtle and surface |
 | accent | #E86A43 | #D9542B | ember: the line that marks the active cluster and active tab, the resize handle while dragging, the logo needle; graphics only, never text |
-| accent-text | #FF8A5C | #B03F1C | ember text and links |
-| accent-soft | #623322 | #F7CAB9 | selected table and tree rows while the table has keyboard focus |
+| accent-text | #FF8A5C | #A03814 | ember text and links |
+| accent-soft | #623322 | #F6C2AE | selected table and tree rows while the table has keyboard focus |
 | accent-strong | #FF7A45 | #C2471F | primary button fill, one per view |
 | accent-strong-hover | #FF9466 | #A83C18 | primary button fill on hover and press |
 | on-accent | #0D1218 | #FFFFFF | label on accent-strong fills, semibold |
-| focus-ring | #FF8A5C | #B03F1C | keyboard focus outline, 2px wide and 1px outside the control; same value as accent-text |
+| focus-ring | #FF8A5C | #A03814 | keyboard focus outline, 2px wide and 1px outside the control; same value as accent-text |
 | selection | #2C4A73 | #C9DCF5 | text selection highlight (cool blue so it stays visible on selected rows) |
 | danger | #F26493 | #A11242 | error status mark, error icons, gauge over its limit, OOM honeycomb cell outline |
 | danger-fill | #AF1C4D | #A11242 | fill of the Delete button on hover and of the confirm button in a destructive dialog; OOM cell fill |
 | danger-fill-hover | #C72058 | #8A0F38 | hover and press of a filled destructive button |
 | on-danger | #FFFFFF | #FFFFFF | label on danger-fill, semibold |
 | danger-text | #FF88B0 | #A11242 | label of the quiet Delete button and of destructive menu items; error text under a field |
-| danger-border | #C34B73 | #C56585 | border of the quiet Delete button and of a field with an error |
-| danger-line | #74374F | #D594AA | border of an error banner |
-| danger-soft | #321F2C | #F4E3E8 | solid ground of error banners, the quiet Delete button and OOM badges |
+| danger-border | #CA5F82 | #C25F80 | border of the quiet Delete button and of a field with an error |
+| danger-line | #74374F | #D090A7 | border of an error banner |
+| danger-soft | #321F2C | #ECDCE4 | solid ground of error banners, the quiet Delete button and OOM badges |
 | success | #6FBF86 | #2F7042 | Ok status mark (Running, Ready, Healthy, Synced); gauge fill under the request line |
-| success-soft | #1D2E2A | #E6EEE8 | solid ground of success banners and toasts; healthy honeycomb cells |
+| success-soft | #1D2E2A | #DEE8E4 | solid ground of success banners and toasts; healthy honeycomb cells |
 | info | #7FB2E5 | #2A66A3 | Progress status mark (Pending, Connecting, Progressing); loading line |
-| info-soft | #1F2C39 | #E5EDF4 | solid ground of info banners; pending honeycomb cells |
+| info-soft | #1F2C39 | #DEE6F0 | solid ground of info banners; pending honeycomb cells |
 | warning | #D6A24A | #7D5200 | warning status mark and warning text; gauge fill between request and limit |
-| warning-soft | #2D2920 | #EFEAE0 | solid ground of warning banners; warning honeycomb cells |
-| neutral-soft | #212830 | #EBEDEF | solid ground of neutral chips and count badges; inactive honeycomb cells |
+| warning-soft | #2D2920 | #E7E4DC | solid ground of warning banners; warning honeycomb cells |
+| neutral-soft | #212830 | #E4E7EB | solid ground of neutral chips and count badges; inactive honeycomb cells |
 | syntax-key | #96B6D7 | #2B5F94 | YAML keys and JSON property names in the code view |
 
 Renames and removals:
@@ -88,6 +93,22 @@ bg-subtle, surface at 4.5; accent-text, syntax-key, danger-text on their
 grounds at 4.5; on-accent on accent-strong and its hover at 4.5; on-danger on
 danger-fill and its hover at 4.5; border-strong, danger-border and focus-ring
 on their grounds at 3.
+
+Rules added by the second design pass:
+
+- text-muted is used only on bg, bg-subtle and surface at rest, never on a
+  hover, selected or raised ground. So menu shortcuts use text-secondary;
+  counts in the left menu use text-secondary and the count on the current
+  item uses text; a search placeholder inside a pop-up uses text-secondary.
+- A destructive menu item hovers on danger-soft, not menu-hover.
+- border-strong and danger-border reach 3:1 on surface-raised as well as on
+  their other grounds.
+- Shortcuts on macOS (for later): Ctrl becomes Cmd, except Ctrl+Tab, which
+  stays Ctrl+Tab.
+- In the resource UI, tables have no type-ahead; the single letters L, S and
+  E are shortcuts and the slash key filters. Region focus and the shortcut
+  registry must not swallow those keys while a table, tree or side panel has
+  focus.
 
 Migration: the renamed or removed names (warning-text, warning-bg,
 danger-hover, radius-lg, eyebrow) stay as marked deprecated aliases that map
@@ -141,7 +162,7 @@ stable-colour avatars: tiles are neutral now.
 **Menus.** Surface is surface-raised with a 1px border, radius-md corners,
 the popover shadow and 4px padding, 200 to 280px wide. Items are 28px rows
 with radius-sm corners: a 16px icon in text-secondary, the label in text, and
-the shortcut right-aligned in mono text-muted. Every item has an icon. The
+the shortcut right-aligned in mono text-secondary. Every item has an icon. The
 item under the pointer or the arrow keys fills with menu-hover. Groups are
 separated by a 1px border line with 4px above and below. A label ends in an
 ellipsis when the command asks for more before acting. Disabled items are 45
@@ -187,7 +208,7 @@ clipped value; the name and state of a cluster. Never holds buttons or links.
 - Chevron: chevron-right when closed, chevron-down when open, as two icons.
   The rotating one is acceptable if swapping is awkward.
 - Counts: shown only for groups that are open, at the right in ui-small
-  text-muted with tabular figures. A count of 0 is shown as 0. The numbers
+  text-secondary (text on the current item) with tabular figures. A count of 0 is shown as 0. The numbers
   come from the app.
 - Resize and collapse: the right edge is a resize handle (8px hit area, 2px
   border-strong line on hover, accent while dragging). Width between 176 and
@@ -298,9 +319,7 @@ the Linux app icon SVG. PNG and ICO exports do not exist yet.
 
 This section is filled in as the work lands.
 
-- Contrast: with the values above every listed pair passes except one. In
-  the dark theme border-strong on surface-raised reaches 2.60:1, short of
-  3:1; this matters for a field inside a dialog or menu. It is recorded in
-  `KNOWN_SHORTFALLS` in `crates/plancia-ui/src/theme.rs`.
+- Contrast: with the corrected values all 63 pairs of the crate test pass in
+  both themes.
 - Tabular figures: iced 0.14 has no way to set a font feature, so `tnum`
   cannot be switched on. Number columns can use the mono face instead.

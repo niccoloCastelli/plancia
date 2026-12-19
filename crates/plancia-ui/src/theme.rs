@@ -167,7 +167,7 @@ static DARK: Theme = Theme {
         hex(0x334357), // selected
         hex(0x353D46), // selected-inactive
         hex(0x313F50), // border
-        hex(0x647790), // border-strong
+        hex(0x71839C), // border-strong
         hex(0xE6EBF2), // text
         hex(0xB4BECC), // text-secondary
         hex(0x8B99AD), // text-muted
@@ -184,7 +184,7 @@ static DARK: Theme = Theme {
         hex(0xC72058), // danger-fill-hover
         hex(0xFFFFFF), // on-danger
         hex(0xFF88B0), // danger-text
-        hex(0xC34B73), // danger-border
+        hex(0xCA5F82), // danger-border
         hex(0x74374F), // danger-line
         hex(0x321F2C), // danger-soft
         hex(0x6FBF86), // success
@@ -203,44 +203,44 @@ static LIGHT: Theme = Theme {
     name: "Plancia Light",
     kind: ThemeKind::Light,
     colors: [
-        hex(0xFFFFFF), // bg
-        hex(0xEBEFF3), // bg-subtle
+        hex(0xF6F8FA), // bg
+        hex(0xE3E8EE), // bg-subtle
         hex(0xFFFFFF), // surface
         hex(0xFFFFFF), // surface-raised
-        hex(0xD6DEE7), // row-hover
-        hex(0xC6CFDB), // chrome-hover
-        hex(0xD6DEE7), // surface-hover
-        hex(0xD6DEE7), // menu-hover
-        hex(0xB5C0CE), // selected
-        hex(0xC3C7CC), // selected-inactive
-        hex(0xDDE2E9), // border
-        hex(0x78889E), // border-strong
+        hex(0xCFD8E2), // row-hover
+        hex(0xBEC9D6), // chrome-hover
+        hex(0xCFD8E2), // surface-hover
+        hex(0xCFD8E2), // menu-hover
+        hex(0xAEB9C9), // selected
+        hex(0xBDC1C6), // selected-inactive
+        hex(0xD6DCE3), // border
+        hex(0x738499), // border-strong
         hex(0x151B24), // text
         hex(0x3D4756), // text-secondary
         hex(0x5C6879), // text-muted
         hex(0xD9542B), // accent
-        hex(0xB03F1C), // accent-text
-        hex(0xF7CAB9), // accent-soft
+        hex(0xA03814), // accent-text
+        hex(0xF6C2AE), // accent-soft
         hex(0xC2471F), // accent-strong
         hex(0xA83C18), // accent-strong-hover
         hex(0xFFFFFF), // on-accent
-        hex(0xB03F1C), // focus-ring
+        hex(0xA03814), // focus-ring
         hex(0xC9DCF5), // selection
         hex(0xA11242), // danger
         hex(0xA11242), // danger-fill
         hex(0x8A0F38), // danger-fill-hover
         hex(0xFFFFFF), // on-danger
         hex(0xA11242), // danger-text
-        hex(0xC56585), // danger-border
-        hex(0xD594AA), // danger-line
-        hex(0xF4E3E8), // danger-soft
+        hex(0xC25F80), // danger-border
+        hex(0xD090A7), // danger-line
+        hex(0xECDCE4), // danger-soft
         hex(0x2F7042), // success
-        hex(0xE6EEE8), // success-soft
+        hex(0xDEE8E4), // success-soft
         hex(0x2A66A3), // info
-        hex(0xE5EDF4), // info-soft
+        hex(0xDEE6F0), // info-soft
         hex(0x7D5200), // warning
-        hex(0xEFEAE0), // warning-soft
-        hex(0xEBEDEF), // neutral-soft
+        hex(0xE7E4DC), // warning-soft
+        hex(0xE4E7EB), // neutral-soft
         hex(0x2B5F94), // syntax-key
     ],
     shadow: with_alpha(hex(0x151B24), 0.14),
@@ -354,22 +354,15 @@ pub fn contrast_pairs() -> Vec<(ColorToken, ColorToken, f32)> {
     pairs.push((OnAccent, AccentStrongHover, 4.5));
     pairs.push((OnDanger, DangerFill, 4.5));
     pairs.push((OnDanger, DangerFillHover, 4.5));
-    // The border of a control on the grounds controls sit on. On
-    // `surface-raised` the dark theme falls short; see `KNOWN_SHORTFALLS`.
-    for ground in [Bg, BgSubtle, Surface] {
+    // The border of a control, on every ground a control can sit on.
+    for ground in grounds {
         pairs.push((BorderStrong, ground, 3.0));
     }
-    for ground in [DangerSoft, Surface, Bg] {
+    for ground in [DangerSoft, Surface, Bg, SurfaceRaised] {
         pairs.push((DangerBorder, ground, 3.0));
     }
     pairs
 }
-
-/// Pairs the design asks for that the current values do not meet, with
-/// the theme and the ratio they reach. Listed so the test notices when a
-/// value changes, and so the gap is not forgotten.
-pub const KNOWN_SHORTFALLS: &[(ThemeKind, ColorToken, ColorToken, f32, f32)] =
-    &[(ThemeKind::Dark, ColorToken::BorderStrong, ColorToken::SurfaceRaised, 3.0, 2.60)];
 
 #[cfg(test)]
 mod tests {
@@ -394,18 +387,20 @@ mod tests {
         assert_eq!(dark.color(BgSubtle), hex(0x19212D));
         assert_eq!(dark.color(MenuHover), hex(0x3B4C62));
         assert_eq!(dark.color(Selected), hex(0x334357));
-        assert_eq!(dark.color(BorderStrong), hex(0x647790));
+        assert_eq!(dark.color(BorderStrong), hex(0x71839C));
         assert_eq!(dark.color(Accent), hex(0xE86A43));
         assert_eq!(dark.color(FocusRing), dark.color(AccentText));
         assert_eq!(dark.color(DangerFill), hex(0xAF1C4D));
         assert_eq!(dark.color(WarningSoft), hex(0x2D2920));
         assert_eq!(dark.color(SyntaxKey), hex(0x96B6D7));
         assert_eq!(light.color(Text), hex(0x151B24));
-        assert_eq!(light.color(ChromeHover), hex(0xC6CFDB));
+        assert_eq!(light.color(ChromeHover), hex(0xBEC9D6));
+        assert_eq!(light.color(Bg), hex(0xF6F8FA));
+        assert_eq!(light.color(Surface), hex(0xFFFFFF));
         assert_eq!(light.color(AccentStrong), hex(0xC2471F));
         assert_eq!(light.color(FocusRing), light.color(AccentText));
-        assert_eq!(light.color(DangerLine), hex(0xD594AA));
-        assert_eq!(light.color(NeutralSoft), hex(0xEBEDEF));
+        assert_eq!(light.color(DangerLine), hex(0xD090A7));
+        assert_eq!(light.color(NeutralSoft), hex(0xE4E7EB));
         assert_eq!(light.color(SyntaxKey), hex(0x2B5F94));
         assert_eq!(ColorToken::ALL.len(), TOKENS);
         assert_eq!(TOKENS, 39);
@@ -448,7 +443,7 @@ mod tests {
     #[test]
     fn built_ins_meet_wcag_aa() {
         let pairs = contrast_pairs();
-        assert_eq!(pairs.len(), 61);
+        assert_eq!(pairs.len(), 63);
         let mut failures = Vec::new();
         for theme in [Theme::dark(), Theme::light()] {
             for &(fg, bg, required) in &pairs {
@@ -464,15 +459,5 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    #[test]
-    fn known_shortfalls_are_still_what_was_reported() {
-        for &(kind, fg, bg, required, reported) in KNOWN_SHORTFALLS {
-            let theme = Theme::for_kind(kind);
-            let ratio = contrast(theme.color(fg), theme.color(bg));
-            assert!(ratio < required, "{} on {} now passes: remove it from KNOWN_SHORTFALLS", fg.name(), bg.name());
-            assert!((ratio - reported).abs() < 0.01, "{} on {} is {ratio:.2}", fg.name(), bg.name());
-        }
     }
 }
