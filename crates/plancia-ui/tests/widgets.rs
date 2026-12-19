@@ -515,3 +515,47 @@ fn the_confirmation_dialog_names_what_it_is_about() {
     gallery.update(Message::ConfirmKey(DialogKey::Enter));
     assert!(!gallery.confirming && gallery.confirmed);
 }
+
+/// Text aligned to the right keeps the same distance from the line after
+/// its column as text aligned to the left keeps from the line before it.
+#[test]
+fn right_aligned_cells_and_headers_keep_clear_of_the_separator() -> Result<(), Error> {
+    use plancia_ui::space::SPACE_3;
+    use plancia_ui::table::{Resize, Sort, column_widths, separator_x};
+    for width in [48.0, 88.0, 300.0] {
+        let columns = [
+            Column::new("Name", ColumnWidth::Fill(1)),
+            Column::new("Restarts", ColumnWidth::Fixed(width)).right(),
+            Column::new("Node", ColumnWidth::Fill(1)),
+        ];
+        let widths = column_widths(&columns, 1000.0);
+        let line = separator_x(&widths, 1);
+        for sort in [None, Some(Sort { column: 1, descending: true })] {
+            let table: Element<'_, ()> = Table::new(Theme::dark(), &columns, 1, |_| {
+                vec![Cell::Text("web".into()), Cell::Number("7".into()), Cell::Text("node-a".into())]
+            })
+            .sort(sort)
+            .on_sort(|_| ())
+            .on_resize(|_, _: Resize| ())
+            .view();
+            let mut ui = simulator(table);
+            let number = ui.find("7")?.bounds();
+            assert!(
+                line - (number.x + number.width) >= SPACE_3 - 0.5,
+                "the number ends {} px before the line at width {width}",
+                line - (number.x + number.width)
+            );
+            // The next column starts as far after the line.
+            let next = ui.find("node-a")?.bounds();
+            assert!((next.x - line - SPACE_3).abs() < 0.5);
+            // The header: its title, or the sort arrow after it.
+            if width >= 88.0 {
+                let title = ui.find("RESTARTS")?.bounds();
+                let arrow = if sort.is_some() { plancia_ui::space::ICON_XS + plancia_ui::space::SPACE_1 } else { 0.0 };
+                let end = title.x + title.width + arrow;
+                assert!(line - end >= SPACE_3 - 0.5, "the header ends {} px before the line", line - end);
+            }
+        }
+    }
+    Ok(())
+}

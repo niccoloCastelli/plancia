@@ -135,10 +135,28 @@ pub fn dragged_width(start: f32, anchor: f32, x: f32) -> f32 {
     (start + x - anchor).clamp(MIN_COLUMN, MAX_COLUMN)
 }
 
-/// The width that shows `chars` characters of UI text in a cell, for
-/// fitting a column to its content.
-pub fn width_for(chars: usize) -> f32 {
-    (chars as f32 * UI * UI_ADVANCE + SPACE_2).ceil().clamp(MIN_COLUMN, MAX_COLUMN)
+/// The width that shows `chars` characters of UI text in a cell of a
+/// column aligned to `align`, for fitting a column to its content.
+pub fn width_for(chars: usize, align: Align) -> f32 {
+    (chars as f32 * UI * UI_ADVANCE + SPACE_2 + end_gap(align)).ceil().clamp(MIN_COLUMN, MAX_COLUMN)
+}
+
+/// The space a cell keeps free at its right end. Columns are [`SPACE_3`]
+/// apart and the line between two columns is at the right edge of the
+/// left one, so text aligned to the left starts that far from the line
+/// before it. Text aligned to the right gets the same distance from the
+/// line after it.
+pub fn end_gap(align: Align) -> f32 {
+    match align {
+        Align::Left => 0.0,
+        Align::Right => SPACE_3,
+    }
+}
+
+/// Where the line at the right edge of column `index` is, from the left
+/// edge of a table with columns `widths` wide.
+pub fn separator_x(widths: &[f32], index: usize) -> f32 {
+    SPACE_3 + widths[..=index].iter().sum::<f32>() + index as f32 * SPACE_3
 }
 
 /// The rows to build for a viewport `height` pixels tall scrolled down by
@@ -420,11 +438,15 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 }
                 let on_press = on_sort.as_ref().map(|f| f(index));
                 let sortable = on_press.is_some();
-                let label = container(label).center_y(Length::Fill).width(Length::Fill);
+                let end = Padding { right: end_gap(column.align), ..Padding::ZERO };
+                // Cut inside the gap, so a title too long for its column
+                // never reaches the line either.
+                let label = container(label).center_y(Length::Fill).width(Length::Fill).clip(true);
                 let label = match column.align {
                     Align::Left => label,
                     Align::Right => label.align_right(Length::Fill),
                 };
+                let label = container(label).width(Length::Fill).height(Length::Fill).padding(end);
                 let title: Element<'a, M> = button(label)
                     .padding(0)
                     .width(Length::Fill)
@@ -437,8 +459,11 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     let hint = container(widget::icon(theme, Icon::ArrowUpDown, ICON_XS, T::TextMuted))
                         .center_y(Length::Fill)
                         .width(Length::Fill);
+                    // At the right it keeps clear of the line and its handle.
                     let hint = match column.align {
-                        Align::Left => hint.align_right(Length::Fill),
+                        Align::Left => {
+                            hint.align_right(Length::Fill).padding(Padding { right: SPACE_3, ..Padding::ZERO })
+                        }
                         Align::Right => hint.align_left(Length::Fill),
                     };
                     hover(title, hint)
@@ -488,7 +513,8 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                         // Bars of varied length, the same on every draw.
                         let share = [0.72, 0.5, 0.86, 0.6, 0.44][(index * 3 + at) % 5];
                         let bar = container(Space::new()).width(width * share).height(8).style(style::skeleton(theme));
-                        let cell = container(bar).width(*width);
+                        let end = Padding { right: end_gap(column.align), ..Padding::ZERO };
+                        let cell = container(bar).width(*width).padding(end);
                         line = line.push(match column.align {
                             Align::Left => cell,
                             Align::Right => cell.align_right(*width),
@@ -509,7 +535,14 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
                 let alpha = if dimmed(index) { DISABLED_ALPHA } else { 1.0 };
                 for ((column, width), cell) in columns.iter().zip(&widths).zip(cells(index)) {
-                    let cell = container(cell_view(theme, cell, *width, alpha)).width(*width).clip(true);
+                    let gap = end_gap(column.align);
+                    let end = Padding { right: gap, ..Padding::ZERO };
+                    let cell = container(cell_view(theme, cell, *width - gap, alpha)).width(Length::Fill).clip(true);
+                    let cell = match column.align {
+                        Align::Left => cell,
+                        Align::Right => cell.align_right(Length::Fill),
+                    };
+                    let cell = container(cell).width(*width).padding(end);
                     line = line.push(match column.align {
                         Align::Left => cell,
                         Align::Right => cell.align_right(*width),
@@ -672,8 +705,10 @@ mod tests {
         assert_eq!(dragged_width(120.0, 400.0, 300.0), MIN_COLUMN);
         assert_eq!(dragged_width(120.0, 400.0, 5000.0), MAX_COLUMN);
         // Fitting: wide enough for the longest text, never below the minimum.
-        assert!(width_for(40) > 40.0 * UI * 0.5);
-        assert_eq!(width_for(1), MIN_COLUMN);
+        assert!(width_for(40, Align::Left) > 40.0 * UI * 0.5);
+        assert_eq!(width_for(1, Align::Left), MIN_COLUMN);
+        // A fitted column of numbers includes the gap to the line.
+        assert_eq!(width_for(40, Align::Right), width_for(40, Align::Left) + SPACE_3);
     }
 
     #[test]

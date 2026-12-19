@@ -16,7 +16,8 @@ use plancia_core::{
     Size, Update, WatchHandle, WatchStatus, yaml,
 };
 use plancia_ui::code::CodeDoc;
-use plancia_ui::table::{Column, ColumnWidth, Sort};
+use plancia_ui::space::SPACE_3;
+use plancia_ui::table::{Align, Column, ColumnWidth, Sort};
 use plancia_ui::toast::{self, Toasts};
 use plancia_ui::{drawer, picker};
 
@@ -238,6 +239,9 @@ pub struct ColumnLayout {
 /// The columns of `view` to show under `layout`: for each, its index in
 /// the view and how the table draws it. The first column, the name, is
 /// always shown.
+/// The width of a small column, before the user resizes it.
+const SMALL_COLUMN: f32 = 76.0;
+
 fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)> {
     view.columns
         .iter()
@@ -246,7 +250,9 @@ fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)>
         .map(|(index, column)| {
             let width = match (layout.widths.get(&column.title), column.size) {
                 (Some(width), _) => ColumnWidth::Fixed(*width),
-                (None, Size::Small) => ColumnWidth::Fixed(76.0),
+                // A number keeps a gap to the line at its right.
+                (None, Size::Small) if column.numeric => ColumnWidth::Fixed(SMALL_COLUMN + SPACE_3),
+                (None, Size::Small) => ColumnWidth::Fixed(SMALL_COLUMN),
                 (None, Size::Medium) => ColumnWidth::Fill(2),
                 (None, Size::Large) => ColumnWidth::Fill(3),
                 (None, Size::Fill) => ColumnWidth::Fill(4),
@@ -394,7 +400,8 @@ impl List {
             })
             .max()
             .unwrap_or(0);
-        plancia_ui::table::width_for(title.max(longest) + 1)
+        let align = if self.view.columns[column].numeric { Align::Right } else { Align::Left };
+        plancia_ui::table::width_for(title.max(longest) + 1, align)
     }
 
     /// Recompute which rows show and in what order: the filter, then the
