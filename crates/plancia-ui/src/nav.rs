@@ -8,14 +8,16 @@
 use std::f32::consts::FRAC_PI_2;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, row, scrollable, svg, text};
+use iced::widget::{Space, button, column, container, hover, mouse_area, row, scrollable, stack, svg, text};
 use iced::{Alignment, Background, Element, Length, Padding, Radians, Shadow, border};
 
+use crate::focus;
 use crate::font;
 use crate::icon::Icon;
 use crate::space::*;
 use crate::style;
 use crate::theme::{ColorToken as T, Theme};
+use crate::tip;
 use crate::typography::*;
 use crate::widget;
 
@@ -65,21 +67,32 @@ pub fn group_id(label: &str) -> String {
     format!("nav-group:{label}")
 }
 
-/// A group row: always in the main text colour; filled like a selected
-/// item when it is closed around the selection.
-fn group_style(theme: &Theme, holds_selection: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+/// The widget id of the icon of the entry with this label in a collapsed
+/// sidebar, for tests.
+pub fn collapsed_id(label: &str) -> String {
+    format!("nav-icon:{label}")
+}
+
+/// A row of the menu on `bg-subtle`: `text-secondary` at rest, `text` on
+/// `chrome-hover` under the pointer, and the neutral `selected` fill with
+/// `text` for the current item.
+fn row_style(
+    theme: &Theme,
+    selected: bool,
+    group: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let bg = if holds_selection {
-            Some(theme.color(T::AccentSoft))
+        let bg = if selected {
+            Some(theme.color(T::Selected))
         } else if hovered {
-            Some(theme.color(T::SurfaceRaised))
+            Some(theme.color(T::ChromeHover))
         } else {
             None
         };
         button::Style {
             background: bg.map(Background::Color),
-            text_color: theme.color(T::Text),
+            text_color: theme.color(if selected || hovered || group { T::Text } else { T::TextSecondary }),
             border: border::rounded(RADIUS_MD),
             shadow: Shadow::default(),
             snap: true,
@@ -89,7 +102,13 @@ fn group_style(theme: &Theme, holds_selection: bool) -> impl Fn(&iced::Theme, bu
 
 /// `keep_slot` leaves room for an icon the item does not have, so its
 /// label lines up with its neighbours that have one.
-fn leaf<'a, M: Clone + 'a>(theme: &'a Theme, item: NavLeaf<M>, indent: f32, keep_slot: bool) -> Element<'a, M> {
+fn leaf<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    item: NavLeaf<M>,
+    indent: f32,
+    keep_slot: bool,
+    ring: bool,
+) -> Element<'a, M> {
     let weight = if item.selected { font::UI_MEDIUM } else { font::UI };
     let mut content = row![].spacing(NAV_GAP).align_y(Alignment::Center);
     if let Some(glyph) = item.icon {
@@ -103,31 +122,314 @@ fn leaf<'a, M: Clone + 'a>(theme: &'a Theme, item: NavLeaf<M>, indent: f32, keep
         container(text(item.label).size(UI).font(weight).wrapping(Wrapping::None)).width(Length::Fill).clip(true),
     );
     if let Some(count) = item.count {
-        content = content
-            .push(text(count.to_string()).size(UI_SMALL).color(theme.color(T::TextMuted)).wrapping(Wrapping::None));
+        // Never `text-muted`: the row may be on its hover or selected fill.
+        let token = if item.selected { T::Text } else { T::TextSecondary };
+        content =
+            content.push(text(count.to_string()).size(UI_SMALL).color(theme.color(token)).wrapping(Wrapping::None));
     }
-    button(container(content).center_y(Length::Fill).padding(Padding { left: indent, right: SPACE_2, ..Padding::ZERO }))
-        .width(Length::Fill)
-        .height(NAV_ITEM_HEIGHT)
-        .padding(0)
-        .style(style::nav_item(theme, item.selected))
-        .on_press(item.on_press)
-        .into()
+    let row = button(container(content).center_y(Length::Fill).padding(Padding {
+        left: indent,
+        right: SPACE_2,
+        ..Padding::ZERO
+    }))
+    .width(Length::Fill)
+    .height(NAV_ITEM_HEIGHT)
+    .padding(0)
+    .style(row_style(theme, item.selected, false))
+    .on_press(item.on_press);
+    focus::ring_inside(theme, row, ring, RADIUS_MD)
 }
 
-/// The accordion: `nodes` from top to bottom, scrolling when it is taller
-/// than its space.
-pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<Item = NavNode<M>>) -> Element<'a, M> {
-    let nodes: Vec<NavNode<M>> = nodes.into_iter().collect();
+/// A row of the accordion as the keyboard sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    Item,
+    /// A group row, open or closed.
+    Group {
+        open: bool,
+    },
+    /// An item inside the group whose row is at this index.
+    Child {
+        group: usize,
+    },
+}
+
+/// The rows the keyboard can be on, top to bottom, with what Enter does.
+fn rows<M: Clone>(nodes: &[NavNode<M>]) -> Vec<(RowKind, M)> {
+    let mut rows = Vec::new();
+    for node in nodes {
+        match node {
+            NavNode::Item(item) => rows.push((RowKind::Item, item.on_press.clone())),
+            NavNode::Group(group) => {
+                let at = rows.len();
+                rows.push((RowKind::Group { open: group.open }, group.on_toggle.clone()));
+                if group.open {
+                    for child in &group.children {
+                        if let NavChild::Item(item) = child {
+                            rows.push((RowKind::Child { group: at }, item.on_press.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The index, among the rows the keyboard can be on, of the selected
+/// item; of its group's row when the group is closed.
+pub fn selected_row<M: Clone>(nodes: &[NavNode<M>]) -> Option<usize> {
+    let mut index = 0;
+    for node in nodes {
+        match node {
+            NavNode::Item(item) => {
+                if item.selected {
+                    return Some(index);
+                }
+                index += 1;
+            }
+            NavNode::Group(group) => {
+                let row = index;
+                index += 1;
+                for child in &group.children {
+                    if let NavChild::Item(item) = child {
+                        if item.selected {
+                            return Some(if group.open { index } else { row });
+                        }
+                        if group.open {
+                            index += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A key the accordion understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+}
+
+/// Apply `key` to the accordion whose keyboard row is `cursor` (an index
+/// among the visible rows). Up and Down move through visible rows; Right
+/// opens a closed group; Left closes an open group or moves to the group
+/// of an item; Enter opens the view of an item or toggles a group. Returns
+/// the message to send, if the key does more than move.
+pub fn handle_key<M: Clone>(cursor: &mut Option<usize>, nodes: &[NavNode<M>], key: NavKey) -> Option<M> {
+    let rows = rows(nodes);
+    if rows.is_empty() {
+        *cursor = None;
+        return None;
+    }
+    let last = rows.len() - 1;
+    let Some(at) = cursor.map(|at| at.min(last)) else {
+        // The first key lands on the selected row, or the first one.
+        *cursor = Some(selected_row(nodes).unwrap_or(0).min(last));
+        return None;
+    };
+    *cursor = Some(at);
+    let (kind, message) = &rows[at];
+    match (key, kind) {
+        (NavKey::Down, _) => *cursor = Some((at + 1).min(last)),
+        (NavKey::Up, _) => *cursor = Some(at.saturating_sub(1)),
+        (NavKey::Enter, _) => return Some(message.clone()),
+        (NavKey::Right, RowKind::Group { open: false }) => return Some(message.clone()),
+        (NavKey::Right, RowKind::Group { open: true }) => *cursor = Some((at + 1).min(last)),
+        (NavKey::Left, RowKind::Group { open: true }) => return Some(message.clone()),
+        (NavKey::Left, RowKind::Child { group }) => *cursor = Some(*group),
+        (NavKey::Left | NavKey::Right, _) => {}
+    }
+    None
+}
+
+/// What dragging the sidebar's edge to a width means.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Resized {
+    /// The sidebar is this wide, within its limits.
+    Width(f32),
+    /// Dragged below the minimum: icons only.
+    Collapsed,
+}
+
+/// The sidebar's state for a wanted width: between
+/// [`SIDEBAR_MIN_WIDTH`] and [`SIDEBAR_MAX_WIDTH`], or collapsed when
+/// dragged below the minimum.
+pub fn resized(wanted: f32) -> Resized {
+    if wanted < SIDEBAR_MIN_WIDTH { Resized::Collapsed } else { Resized::Width(wanted.min(SIDEBAR_MAX_WIDTH)) }
+}
+
+/// What the resize handle on the sidebar's right edge reports. While a
+/// drag is on, the application follows the pointer (a window-wide mouse
+/// subscription), passes the pointer's distance from the sidebar's left
+/// edge to [`resized`], and ends the drag when the button is released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandleEvent {
+    /// The handle was pressed: a drag starts.
+    DragStart,
+    /// The handle was double-clicked: back to the default width.
+    Reset,
+}
+
+/// The widget id of the resize handle, for tests.
+pub const HANDLE_ID: &str = "nav-resize";
+
+/// Something fixed under the accordion, e.g. a filter that applies to
+/// every list: a label and whatever element the application supplies.
+pub struct NavFooter<'a, M> {
+    /// Shown above the content as a caption. Not shown when collapsed.
+    pub label: String,
+    /// Laid out at the full width of the sidebar. When the sidebar is
+    /// collapsed the application passes its compact form here (the
+    /// application knows the state: it is what it gave [`Sidebar::collapsed`]).
+    pub content: Element<'a, M>,
+}
+
+/// The widget id of the footer of a sidebar, for tests.
+pub const FOOTER_ID: &str = "nav-footer";
+
+/// The whole left menu: the accordion, which scrolls on its own; an
+/// optional footer that stays in place under it; a resize handle on the
+/// right edge; and a collapsed form with icons only.
+pub struct Sidebar<'a, M> {
+    theme: &'a Theme,
+    nodes: Vec<NavNode<M>>,
+    footer: Option<NavFooter<'a, M>>,
+    collapsed: bool,
+    cursor: Option<usize>,
+    dragging: bool,
+    on_handle: Option<Box<dyn Fn(HandleEvent) -> M + 'a>>,
+    on_group_menu: Option<Box<dyn Fn(usize) -> M + 'a>>,
+}
+
+impl<'a, M: Clone + 'a> Sidebar<'a, M> {
+    pub fn new(theme: &'a Theme, nodes: impl IntoIterator<Item = NavNode<M>>) -> Self {
+        Self {
+            theme,
+            nodes: nodes.into_iter().collect(),
+            footer: None,
+            collapsed: false,
+            cursor: None,
+            dragging: false,
+            on_handle: None,
+            on_group_menu: None,
+        }
+    }
+
+    pub fn footer(mut self, footer: Option<NavFooter<'a, M>>) -> Self {
+        self.footer = footer;
+        self
+    }
+
+    /// Icons only, one per top-level entry and group, each with a tooltip.
+    pub fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+
+    /// The row that wears the focus ring: an index among the visible rows
+    /// ([`handle_key`]), given while the menu has keyboard focus.
+    pub fn cursor(mut self, cursor: Option<usize>) -> Self {
+        self.cursor = cursor;
+        self
+    }
+
+    /// Show the resize handle on the right edge. `dragging` draws its line
+    /// in the accent colour.
+    pub fn on_handle(mut self, dragging: bool, on_handle: impl Fn(HandleEvent) -> M + 'a) -> Self {
+        self.dragging = dragging;
+        self.on_handle = Some(Box::new(on_handle));
+        self
+    }
+
+    /// While collapsed, pressing a group's icon sends this with the
+    /// group's index among the nodes, so the application can show the
+    /// group's items as a menu beside it ([`collapsed_y`] places it).
+    pub fn on_group_menu(mut self, on_group_menu: impl Fn(usize) -> M + 'a) -> Self {
+        self.on_group_menu = Some(Box::new(on_group_menu));
+        self
+    }
+
+    pub fn view(self) -> Element<'a, M> {
+        let theme = self.theme;
+        let list = if self.collapsed {
+            collapsed_list(theme, self.nodes, self.on_group_menu)
+        } else {
+            expanded_list(theme, self.nodes, self.cursor)
+        };
+        let body: Element<'a, M> = match self.footer {
+            None => list,
+            Some(footer) => {
+                let slot = container(footer.content).width(Length::Fill);
+                let content: Element<'a, M> = if self.collapsed {
+                    container(slot).center_x(Length::Fill).into()
+                } else {
+                    column![widget::label(theme, footer.label), slot].spacing(SPACE_1).width(Length::Fill).into()
+                };
+                let padding = if self.collapsed { SPACE_1 } else { SPACE_2 };
+                column![
+                    list,
+                    widget::divider_h(theme),
+                    container(content).id(FOOTER_ID).padding(padding).width(Length::Fill),
+                ]
+                .height(Length::Fill)
+                .into()
+            }
+        };
+        let Some(on_handle) = self.on_handle else { return body };
+        // The handle lies over the right edge: a strip that shows a line
+        // under the pointer and while it is dragged.
+        let line = |token: T| -> Element<'a, M> {
+            container(container(Space::new()).width(RESIZE_LINE).height(Length::Fill).style(move |_| {
+                container::Style { background: Some(theme.color(token).into()), ..container::Style::default() }
+            }))
+            .align_right(RESIZE_HIT)
+            .height(Length::Fill)
+            .into()
+        };
+        let strip: Element<'a, M> = if self.dragging {
+            line(T::Accent)
+        } else {
+            hover(container(Space::new()).width(RESIZE_HIT).height(Length::Fill), line(T::BorderStrong))
+        };
+        let handle = mouse_area(container(strip).id(HANDLE_ID))
+            .on_press(on_handle(HandleEvent::DragStart))
+            .on_double_click(on_handle(HandleEvent::Reset))
+            .interaction(iced::mouse::Interaction::ResizingHorizontally);
+        stack![body, container(handle).align_right(Length::Fill).height(Length::Fill)].into()
+    }
+}
+
+/// The width of the resize handle's hit area and of the line it shows.
+const RESIZE_HIT: f32 = 8.0;
+const RESIZE_LINE: f32 = 2.0;
+
+fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cursor: Option<usize>) -> Element<'a, M> {
     // Where some entries of a level have icons, the others keep the slot.
     let top_icons = nodes.iter().any(|node| match node {
         NavNode::Item(item) => item.icon.is_some(),
         NavNode::Group(group) => group.icon.is_some(),
     });
     let mut list = column![].spacing(NAV_ROW_GAP).padding(SPACE_2).width(Length::Fill);
+    // The index of the next row the keyboard can be on.
+    let mut index = 0;
+    let ring = |index: &mut usize| {
+        let on = cursor == Some(*index);
+        *index += 1;
+        on
+    };
     for node in nodes {
         match node {
-            NavNode::Item(item) => list = list.push(leaf(theme, item, NAV_INDENT_ITEM, top_icons)),
+            NavNode::Item(item) => {
+                let on = ring(&mut index);
+                list = list.push(leaf(theme, item, NAV_INDENT_ITEM, top_icons, on));
+            }
             NavNode::Group(group) => {
                 let holds_selection =
                     group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.selected));
@@ -136,7 +438,7 @@ pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<I
                     .width(ICON_SM)
                     .height(ICON_SM)
                     .rotation(Radians(if group.open { FRAC_PI_2 } else { 0.0 }))
-                    .style(style::icon(theme, T::TextMuted));
+                    .style(style::icon(theme, T::TextSecondary));
                 let mut content = row![chevron].spacing(NAV_GAP).align_y(Alignment::Center);
                 if let Some(glyph) = group.icon {
                     content = content.push(widget::icon(theme, glyph, ICON_MD, T::Text));
@@ -145,28 +447,31 @@ pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<I
                 }
                 content =
                     content.push(text(group.label.clone()).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None));
-                list = list.push(
-                    button(
-                        container(content)
-                            .id(group_id(&group.label))
-                            .center_y(Length::Fill)
-                            .width(Length::Fill)
-                            .padding(Padding { left: NAV_INDENT_GROUP, right: SPACE_2, ..Padding::ZERO }),
-                    )
-                    .width(Length::Fill)
-                    .height(NAV_ITEM_HEIGHT)
-                    .padding(0)
-                    .style(group_style(theme, holds_selection && !group.open))
-                    .on_press(group.on_toggle),
-                );
+                let row = button(
+                    container(content)
+                        .id(group_id(&group.label))
+                        .center_y(Length::Fill)
+                        .width(Length::Fill)
+                        .padding(Padding { left: NAV_INDENT_GROUP, right: SPACE_2, ..Padding::ZERO }),
+                )
+                .width(Length::Fill)
+                .height(NAV_ITEM_HEIGHT)
+                .padding(0)
+                .style(row_style(theme, holds_selection && !group.open, true))
+                .on_press(group.on_toggle);
+                let on = ring(&mut index);
+                list = list.push(focus::ring_inside(theme, row, on, RADIUS_MD));
                 if group.open {
                     let child_icons =
                         group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.icon.is_some()));
                     for child in group.children {
                         list = match child {
-                            NavChild::Item(item) => list.push(leaf(theme, item, NAV_INDENT_CHILD, child_icons)),
+                            NavChild::Item(item) => {
+                                let on = ring(&mut index);
+                                list.push(leaf(theme, item, NAV_INDENT_CHILD, child_icons, on))
+                            }
                             NavChild::Heading(label) => list.push(
-                                container(widget::eyebrow(theme, &label))
+                                container(widget::label(theme, label))
                                     .padding(Padding {
                                         top: SPACE_2,
                                         bottom: SPACE_1,
@@ -186,37 +491,163 @@ pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<I
     scrollable(list).height(Length::Fill).style(style::scroll(theme)).into()
 }
 
-/// Something fixed under the accordion, e.g. a filter that applies to
-/// every list: a label and whatever element the application supplies.
-pub struct NavFooter<'a, M> {
-    /// Shown above the content as an eyebrow.
-    pub label: String,
-    /// Laid out at the full width of the sidebar.
-    pub content: Element<'a, M>,
+/// The vertical position, from the top of a collapsed sidebar, of the icon
+/// of the node at `index`: where to put the menu of a group.
+pub fn collapsed_y(index: usize) -> f32 {
+    SPACE_2 + index as f32 * (COLLAPSED_ITEM + NAV_ROW_GAP)
 }
 
-/// The widget id of the footer of a [`sidebar`], for tests.
-pub const FOOTER_ID: &str = "nav-footer";
+/// Side of an icon button in the collapsed sidebar.
+const COLLAPSED_ITEM: f32 = 28.0;
 
-/// A whole sidebar: the [`accordion`], which scrolls on its own, and under
-/// it an optional `footer` that stays in place, separated by a line.
-/// Without a footer this is the accordion alone.
+fn collapsed_list<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    nodes: Vec<NavNode<M>>,
+    on_group_menu: Option<Box<dyn Fn(usize) -> M + 'a>>,
+) -> Element<'a, M> {
+    let mut list = column![].spacing(NAV_ROW_GAP).padding(SPACE_2).align_x(Alignment::Center).width(Length::Fill);
+    for (index, node) in nodes.into_iter().enumerate() {
+        let (label, glyph, selected, on_press) = match node {
+            NavNode::Item(item) => (item.label, item.icon, item.selected, Some(item.on_press)),
+            NavNode::Group(group) => {
+                let holds = group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.selected));
+                (group.label, group.icon, holds, on_group_menu.as_ref().map(|open| open(index)))
+            }
+        };
+        let token = if selected { T::Text } else { T::TextSecondary };
+        let face: Element<'a, M> = match glyph {
+            Some(glyph) => widget::icon(theme, glyph, ICON_MD, token),
+            // Without an icon, the first letter stands in.
+            None => text(label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
+                .size(UI)
+                .font(font::UI_SEMIBOLD)
+                .color(theme.color(token))
+                .into(),
+        };
+        let button = button(container(face).id(collapsed_id(&label)).center(Length::Fill))
+            .width(COLLAPSED_ITEM)
+            .height(COLLAPSED_ITEM)
+            .padding(0)
+            .style(row_style(theme, selected, false))
+            .on_press_maybe(on_press);
+        list = list.push(tip::tip_at(
+            theme,
+            button,
+            text(label).size(UI_SMALL).wrapping(Wrapping::None),
+            tip::Position::Right,
+            tip::DELAY,
+        ));
+    }
+    scrollable(list).height(Length::Fill).style(style::scroll(theme)).into()
+}
+
+/// The accordion alone: `nodes` from top to bottom, scrolling when it is
+/// taller than its space.
+pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<Item = NavNode<M>>) -> Element<'a, M> {
+    Sidebar::new(theme, nodes).view()
+}
+
+/// The accordion over an optional `footer` that stays in place while the
+/// list scrolls. [`Sidebar`] has the full set of options.
 pub fn sidebar<'a, M: Clone + 'a>(
     theme: &'a Theme,
     nodes: impl IntoIterator<Item = NavNode<M>>,
     footer: Option<NavFooter<'a, M>>,
 ) -> Element<'a, M> {
-    let list = accordion(theme, nodes);
-    let Some(footer) = footer else { return list };
-    let slot = container(footer.content).width(Length::Fill);
-    column![
-        list,
-        widget::divider_h(theme),
-        container(column![widget::eyebrow(theme, &footer.label), slot].spacing(SPACE_1).width(Length::Fill))
-            .id(FOOTER_ID)
-            .padding(SPACE_2)
-            .width(Length::Fill),
-    ]
-    .height(Length::Fill)
-    .into()
+    Sidebar::new(theme, nodes).footer(footer).view()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaf(label: &str, selected: bool) -> NavLeaf<String> {
+        NavLeaf::new(label, None, selected, format!("go {label}"))
+    }
+
+    fn nodes(open: &[&str], selected: &str) -> Vec<NavNode<String>> {
+        let group = |label: &str, items: &[&str]| {
+            NavNode::Group(NavGroup {
+                label: label.to_string(),
+                icon: None,
+                open: open.contains(&label),
+                on_toggle: format!("toggle {label}"),
+                children: std::iter::once(NavChild::Heading("apps".to_string()))
+                    .chain(items.iter().map(|item| NavChild::Item(leaf(item, *item == selected))))
+                    .collect(),
+            })
+        };
+        vec![
+            NavNode::Item(leaf("Overview", selected == "Overview")),
+            group("Workloads", &["Pods", "Jobs"]),
+            group("Network", &["Services"]),
+            NavNode::Item(leaf("Helm", selected == "Helm")),
+        ]
+    }
+
+    #[test]
+    fn up_and_down_move_through_the_visible_rows() {
+        // Rows: Overview, Workloads, Pods, Jobs, Network, Helm.
+        let nodes = nodes(&["Workloads"], "Pods");
+        let mut cursor = None;
+        assert_eq!(handle_key(&mut cursor, &nodes, NavKey::Down), None);
+        assert_eq!(cursor, Some(2), "the first key lands on the selected row");
+        handle_key(&mut cursor, &nodes, NavKey::Down);
+        handle_key(&mut cursor, &nodes, NavKey::Down);
+        assert_eq!(cursor, Some(4), "past the last item of the open group, onto the next group");
+        handle_key(&mut cursor, &nodes, NavKey::Down);
+        handle_key(&mut cursor, &nodes, NavKey::Down);
+        assert_eq!(cursor, Some(5), "Down stops at the last row");
+        for _ in 0..9 {
+            handle_key(&mut cursor, &nodes, NavKey::Up);
+        }
+        assert_eq!(cursor, Some(0), "Up stops at the first");
+    }
+
+    #[test]
+    fn right_opens_left_closes_and_enter_opens_the_view() {
+        let closed = nodes(&[], "Overview");
+        let mut cursor = Some(1);
+        assert_eq!(handle_key(&mut cursor, &closed, NavKey::Right), Some("toggle Workloads".to_string()));
+        assert_eq!(handle_key(&mut cursor, &closed, NavKey::Left), None, "Left on a closed group does nothing");
+
+        let open = nodes(&["Workloads"], "Overview");
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Right), None);
+        assert_eq!(cursor, Some(2), "Right on an open group steps into it");
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Enter), Some("go Pods".to_string()));
+        handle_key(&mut cursor, &open, NavKey::Down);
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Left), None);
+        assert_eq!(cursor, Some(1), "Left on an item moves to its group");
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Left), Some("toggle Workloads".to_string()));
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Enter), Some("toggle Workloads".to_string()));
+        cursor = Some(0);
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Enter), Some("go Overview".to_string()));
+    }
+
+    #[test]
+    fn the_cursor_survives_rows_going_away() {
+        let open = nodes(&["Workloads", "Network"], "Services");
+        assert_eq!(selected_row(&open), Some(5));
+        let mut cursor = Some(6);
+        // The groups close: fewer rows than the cursor's index.
+        let closed = nodes(&[], "Services");
+        assert_eq!(selected_row(&closed), Some(2), "a closed group stands for its selected item");
+        handle_key(&mut cursor, &closed, NavKey::Down);
+        assert_eq!(cursor, Some(3), "clamped to the last row");
+        let none: Vec<NavNode<String>> = Vec::new();
+        assert_eq!(handle_key(&mut cursor, &none, NavKey::Down), None);
+        assert_eq!(cursor, None);
+    }
+
+    #[test]
+    fn resizing_keeps_to_the_limits_and_collapses_below_the_minimum() {
+        assert_eq!(resized(208.0), Resized::Width(208.0));
+        assert_eq!(resized(176.0), Resized::Width(176.0), "the minimum itself is allowed");
+        assert_eq!(resized(175.0), Resized::Collapsed);
+        assert_eq!(resized(20.0), Resized::Collapsed);
+        assert_eq!(resized(360.0), Resized::Width(360.0));
+        assert_eq!(resized(900.0), Resized::Width(360.0), "never wider than the maximum");
+        assert_eq!(SIDEBAR_WIDTH, 208.0);
+        assert_eq!(SIDEBAR_COLLAPSED_WIDTH, 44.0);
+    }
 }

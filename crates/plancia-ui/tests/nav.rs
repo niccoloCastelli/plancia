@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use iced::{Element, Settings, Size};
 use iced_test::selector::id;
 use iced_test::{Error, Simulator};
-use plancia_ui::nav::{self, NavChild, NavGroup, NavLeaf, NavNode};
+use plancia_ui::nav::{self, HandleEvent, NavChild, NavGroup, NavLeaf, NavNode};
 use plancia_ui::{Icon, Theme, font};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +94,7 @@ fn groups_open_and_close_independently() {
 
     drive(&mut sidebar, |ui| ui.click("Workloads").map(drop));
     assert_eq!(sidebar.open, ["Workloads"]);
-    assert!(shown(&sidebar, "Pods") && shown(&sidebar, "Jobs") && shown(&sidebar, "APPS"));
+    assert!(shown(&sidebar, "Pods") && shown(&sidebar, "Jobs") && shown(&sidebar, "apps"));
     assert!(shown(&sidebar, "131"), "an item can show a count");
     assert!(!shown(&sidebar, "Services"));
     assert_eq!(sidebar.selected, "Overview", "opening a group selects nothing");
@@ -181,10 +181,10 @@ fn the_footer_stays_while_the_accordion_scrolls() -> Result<(), Error> {
     // Without a footer there is none.
     let mut ui = simulator(view(false));
     assert!(ui.find(id(nav::FOOTER_ID)).is_err());
-    assert!(ui.find("NAMESPACES").is_err());
+    assert!(ui.find("Namespaces").is_err());
 
     let mut ui = simulator(view(true));
-    ui.find("NAMESPACES")?;
+    ui.find("Namespaces")?;
     ui.find("the picker goes here")?;
     let footer = ui.find(id(nav::FOOTER_ID))?.bounds();
     assert_eq!(footer.x, 0.0);
@@ -209,5 +209,128 @@ fn the_footer_stays_while_the_accordion_scrolls() -> Result<(), Error> {
         }
     }
     assert!(snapshot.matches_image(dir.join("nav-footer-scrolled"))?);
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Wide {
+    Go(&'static str),
+    Toggle(&'static str),
+    Handle(HandleEvent),
+    GroupMenu(usize),
+}
+
+fn wide_nodes(open: bool, selected: &'static str) -> Vec<NavNode<Wide>> {
+    let leaf = |label: &'static str, icon| NavLeaf::new(label, icon, label == selected, Wide::Go(label));
+    vec![
+        NavNode::Item(leaf("Overview", Some(Icon::LayoutGrid))),
+        NavNode::Group(NavGroup {
+            label: "Workloads".to_string(),
+            icon: Some(Icon::Pod),
+            open,
+            on_toggle: Wide::Toggle("Workloads"),
+            children: vec![
+                NavChild::Item(leaf("Pods", Some(Icon::Pod))),
+                NavChild::Item(leaf("Jobs", Some(Icon::Job))),
+            ],
+        }),
+        // No icon: its first letter stands in when collapsed.
+        NavNode::Item(leaf("Helm", None)),
+    ]
+}
+
+fn wide<'a>(element: impl Into<Element<'a, Wide>>, width: f32) -> Simulator<'a, Wide> {
+    let settings =
+        Settings { fonts: font::files().map(Cow::Borrowed).collect(), default_font: font::UI, ..Settings::default() };
+    Simulator::with_size(settings, Size::new(width, 400.0), element)
+}
+
+#[test]
+fn the_resize_handle_starts_a_drag_and_resets_on_double_click() -> Result<(), Error> {
+    use iced::{Event, mouse};
+    let view = nav::Sidebar::new(Theme::dark(), wide_nodes(true, "Pods")).on_handle(false, Wide::Handle).view();
+    let mut ui = wide(view, 208.0);
+    let handle = ui.find(id(nav::HANDLE_ID))?.bounds();
+    assert_eq!(handle.width, 8.0, "an 8 px hit area");
+    assert!((handle.x + handle.width - 208.0).abs() < 0.5, "on the right edge");
+    ui.point_at(handle.center());
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let _ = ui.simulate([press.clone(), release.clone(), press, release]);
+    let messages: Vec<Wide> = ui.into_messages().collect();
+    assert_eq!(messages.first(), Some(&Wide::Handle(HandleEvent::DragStart)));
+    assert!(messages.contains(&Wide::Handle(HandleEvent::Reset)), "{messages:?}");
+
+    // The rest of the menu still works under the handle's layer.
+    let view = nav::Sidebar::new(Theme::dark(), wide_nodes(true, "Pods")).on_handle(false, Wide::Handle).view();
+    let mut ui = wide(view, 208.0);
+    ui.click("Jobs")?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Wide::Go("Jobs")]);
+
+    // Without `on_handle` there is no handle.
+    let mut plain = wide(nav::Sidebar::new(Theme::dark(), wide_nodes(true, "Pods")).view(), 208.0);
+    assert!(plain.find(id(nav::HANDLE_ID)).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_collapsed_sidebar_shows_icons_only() -> Result<(), Error> {
+    let view = |selected| {
+        nav::Sidebar::new(Theme::dark(), wide_nodes(true, selected))
+            .collapsed(true)
+            .on_group_menu(Wide::GroupMenu)
+            .view()
+    };
+    let mut ui = wide(view("Pods"), 44.0);
+    for hidden in ["Overview", "Workloads", "Pods", "Jobs", "Helm"] {
+        assert!(ui.find(hidden).is_err(), "{hidden} is a tooltip now, not a label");
+    }
+    ui.find("H").expect("an entry without an icon shows its first letter");
+    let overview = ui.find(id(nav::collapsed_id("Overview")))?.bounds();
+    assert!(overview.x >= 0.0 && overview.x + overview.width <= 44.0, "inside the 44 px strip: {overview:?}");
+
+    // An item's icon opens its view; a group's icon asks for its menu.
+    ui.click(id(nav::collapsed_id("Overview")))?;
+    ui.click(id(nav::collapsed_id("Workloads")))?;
+    ui.click(id(nav::collapsed_id("Helm")))?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Wide::Go("Overview"), Wide::GroupMenu(1), Wide::Go("Helm")]);
+    assert_eq!(nav::collapsed_y(1) - nav::collapsed_y(0), 30.0);
+
+    // The group that holds the current item is marked; pictures for a human.
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    for (name, selected) in [("nav-collapsed-group", "Pods"), ("nav-collapsed-item", "Helm")] {
+        let mut ui = wide(view(selected), 44.0);
+        let snapshot = ui.snapshot(&Theme::dark().iced_theme())?;
+        for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stale.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
+                let _ = std::fs::remove_file(stale.path());
+            }
+        }
+        assert!(snapshot.matches_image(dir.join(name))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_footer_gets_the_compact_content_when_collapsed() -> Result<(), Error> {
+    use plancia_ui::nav::NavFooter;
+    let footer = |compact: bool| {
+        Some(NavFooter {
+            label: "Namespaces".to_string(),
+            content: iced::widget::text(if compact { "3" } else { "3 namespaces" }).into(),
+        })
+    };
+    let mut full =
+        wide(nav::Sidebar::new(Theme::dark(), wide_nodes(false, "Pods")).footer(footer(false)).view(), 208.0);
+    full.find("Namespaces")?;
+    full.find("3 namespaces")?;
+    let mut compact = wide(
+        nav::Sidebar::new(Theme::dark(), wide_nodes(false, "Pods")).collapsed(true).footer(footer(true)).view(),
+        44.0,
+    );
+    assert!(compact.find("Namespaces").is_err(), "no caption when collapsed");
+    compact.find("3")?;
+    let slot = compact.find(id(nav::FOOTER_ID))?.bounds();
+    assert_eq!(slot.width, 44.0);
     Ok(())
 }
