@@ -140,8 +140,10 @@ pub enum Message {
     NamespacesLoaded(TabId, u64, Result<Vec<NamespaceInfo>, SessionError>),
     /// What the cluster serves, for the connection with this number.
     ApiLoaded(TabId, u64, Result<ApiCatalog, SessionError>),
-    /// Show the list of a kind in the tab's current section.
-    SelectKind(TabId, ResourceKind),
+    /// Go to a section and show the list of one of its kinds.
+    OpenKind(TabId, Section, ResourceKind),
+    /// Open or close a group of the sidebar.
+    ToggleGroup(Section),
     /// The printer columns of a custom kind, or why they could not be read.
     ColumnsLoaded(TabId, u64, ResourceKind, Result<Vec<PrinterColumn>, SessionError>),
     /// A batch of changes from the tab's resource store.
@@ -436,7 +438,21 @@ impl App {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 tab.section = section;
                 let effect = tab.browser.enter(section);
-                self.run(id, effect)
+                // Selecting something inside a group opens the group.
+                let saved = self.open_group(section);
+                Task::batch([self.run(id, effect), saved])
+            }
+            Message::OpenKind(id, section, kind) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                tab.section = section;
+                let effect = tab.browser.open(section, kind);
+                let saved = self.open_group(section);
+                Task::batch([self.run(id, effect), saved])
+            }
+            Message::ToggleGroup(section) => {
+                let open = self.settings.is_sidebar_open(section.key());
+                self.settings.set_sidebar_open(section.key(), !open);
+                self.save_settings()
             }
             Message::ApiLoaded(id, connection, result) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
@@ -455,11 +471,6 @@ impl App {
                     }
                 };
                 Task::batch([self.run(id, effect), devtools::api_loaded(id)])
-            }
-            Message::SelectKind(id, kind) => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
-                let effect = tab.browser.open(tab.section, kind);
-                self.run(id, effect)
             }
             Message::ColumnsLoaded(id, connection, kind, result) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
@@ -718,6 +729,15 @@ impl App {
         });
         self.active = Active::Cluster(id);
         self.connect(id)
+    }
+
+    /// Make sure the sidebar group of `section` is open, if it is a group.
+    fn open_group(&mut self, section: Section) -> Task<Message> {
+        if section.is_group() && self.settings.set_sidebar_open(section.key(), true) {
+            self.save_settings()
+        } else {
+            Task::none()
+        }
     }
 
     fn set_appearance(&mut self, appearance: Appearance) -> Task<Message> {

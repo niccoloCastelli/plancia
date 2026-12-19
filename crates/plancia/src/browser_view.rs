@@ -5,22 +5,21 @@
 
 use std::borrow::Cow;
 
-use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, row, scrollable, stack, text};
+use iced::widget::{Space, column, container, row, stack, text};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::object::age;
-use plancia_core::{ApiCatalog, CellValue, Level, ResourceKind, WatchStatus};
+use plancia_core::{ApiCatalog, CellValue, Level, WatchStatus};
 use plancia_ui::detail::{self, ConditionRow};
 use plancia_ui::space::*;
-use plancia_ui::style::{self, Banner, Btn};
+use plancia_ui::style::{Banner, Btn};
 use plancia_ui::table::{Cell, Table};
 use plancia_ui::typography::*;
 use plancia_ui::widget::{self, Field};
-use plancia_ui::{ColorToken as T, Status, font, input};
+use plancia_ui::{ColorToken as T, Status, input};
 
 use crate::app::{App, ClusterTab, Message, NamespaceChoice, Namespaces, table_id};
 use crate::browser::{Api, Detail, DetailState, DetailTab, List};
-use crate::section::{KindGroup, Section};
+use crate::section::Section;
 
 /// The longest label or annotation chip that fits the detail panel.
 const PAIR_CHARS: usize = 54;
@@ -101,84 +100,8 @@ impl App {
             };
             return widget::placeholder(t, "Nothing to list", detail);
         }
-        let current = tab.browser.current_kind();
-        let list = self.list_area(tab);
-        if tab.section == Section::CustomResources {
-            return row![self.kind_list(tab, groups, current), widget::divider_v(t), list]
-                .spacing(SPACE_4)
-                .height(Length::Fill)
-                .into();
-        }
-        let kinds = groups.into_iter().flat_map(|group| group.kinds).collect::<Vec<_>>();
-        if kinds.len() < 2 {
-            return list;
-        }
-        // Icons show only when every kind of the section has one.
-        let with_icons = kinds.iter().all(|(_, kind)| crate::icons::kind_icon(&kind.kind).is_some());
-        let chips: Vec<Element<'a, Message>> = kinds
-            .into_iter()
-            .map(|(label, kind)| {
-                let active = current == Some(&kind);
-                let weight = if active { font::UI_SEMIBOLD } else { font::UI_MEDIUM };
-                let mut content = row![].spacing(SPACE_2).align_y(iced::Alignment::Center);
-                if let Some(glyph) = crate::icons::kind_icon(&kind.kind).filter(|_| with_icons) {
-                    let token = if active { T::Text } else { T::TextSecondary };
-                    content = content.push(widget::icon(t, glyph, ICON_MD, token));
-                }
-                content = content.push(text(label).size(UI).font(weight).wrapping(Wrapping::None));
-                button(content)
-                    .padding(Padding::from([SPACE_1, SPACE_3]))
-                    .style(style::segment(t, active))
-                    .on_press(Message::SelectKind(tab.id, kind))
-                    .into()
-            })
-            .collect();
-        column![row(chips).spacing(SPACE_1).wrap().vertical_spacing(SPACE_1), list]
-            .spacing(SPACE_3)
-            .height(Length::Fill)
-            .into()
-    }
-
-    /// The kinds of Custom Resources: a scrolling list grouped by API group.
-    fn kind_list<'a>(
-        &'a self,
-        tab: &'a ClusterTab,
-        groups: Vec<KindGroup>,
-        current: Option<&ResourceKind>,
-    ) -> Element<'a, Message> {
-        let t = self.theme();
-        let mut list = column![].spacing(2).width(Length::Fill);
-        for (index, group) in groups.into_iter().enumerate() {
-            let top = if index == 0 { 0.0 } else { SPACE_3 };
-            list = list.push(container(widget::eyebrow(t, &group.title)).padding(Padding {
-                top,
-                bottom: SPACE_1,
-                left: SPACE_2,
-                right: SPACE_2,
-            }));
-            for (label, kind) in group.kinds {
-                let selected = current == Some(&kind);
-                let weight = if selected { font::UI_SEMIBOLD } else { font::UI };
-                list = list.push(
-                    button(
-                        container(text(label).size(UI).font(weight).wrapping(Wrapping::None))
-                            .center_y(Length::Fill)
-                            .padding(Padding::from([0.0, SPACE_2]))
-                            .clip(true),
-                    )
-                    .width(Length::Fill)
-                    .height(NAV_ITEM_HEIGHT - 2.0)
-                    .padding(0)
-                    .style(style::nav_item(t, selected))
-                    .on_press(Message::SelectKind(tab.id, kind)),
-                );
-            }
-        }
-        scrollable(container(list).padding(Padding { right: SPACE_3, bottom: SPACE_4, ..Padding::ZERO }))
-            .width(250)
-            .height(Length::Fill)
-            .style(style::scroll(t))
-            .into()
+        // The kinds are chosen in the sidebar; the page is the list.
+        self.list_area(tab)
     }
 
     /// The choices of the namespace filter: every namespace the cluster

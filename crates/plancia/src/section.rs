@@ -55,6 +55,39 @@ impl Section {
         }
     }
 
+    /// The name of the section in the settings file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Section::Cluster => "cluster",
+            Section::Nodes => "nodes",
+            Section::Workloads => "workloads",
+            Section::Config => "config",
+            Section::Network => "network",
+            Section::Storage => "storage",
+            Section::Namespaces => "namespaces",
+            Section::Events => "events",
+            Section::Helm => "helm",
+            Section::ArgoCd => "argo-cd",
+            Section::AccessControl => "access-control",
+            Section::CustomResources => "custom-resources",
+            Section::Automations => "automations",
+        }
+    }
+
+    /// Whether the sidebar shows the section as a group of kinds rather
+    /// than as one item.
+    pub fn is_group(self) -> bool {
+        matches!(
+            self,
+            Section::Workloads
+                | Section::Config
+                | Section::Network
+                | Section::Storage
+                | Section::AccessControl
+                | Section::CustomResources
+        )
+    }
+
     /// For a section that is not built yet: the roadmap milestone that
     /// brings it (docs/spec.md, "Development steps"). `None` once it exists.
     pub fn planned(self) -> Option<&'static str> {

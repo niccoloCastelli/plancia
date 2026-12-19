@@ -224,7 +224,7 @@ mod enabled {
                 let kind = app.tab(tab).and_then(|t| t.browser.catalog()).and_then(|c| c.lookup(kind)).cloned();
                 let open = Task::done(Message::SelectSection(tab, section));
                 match kind {
-                    Some(kind) => open.chain(Task::done(Message::SelectKind(tab, kind))),
+                    Some(kind) => open.chain(Task::done(Message::OpenKind(tab, section, kind))),
                     None => open,
                 }
             }

@@ -182,7 +182,7 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     // Sections that browse resources wait for discovery; later milestones
     // are placeholders.
     let _ = app.update(Message::SelectTab(id));
-    drive(&mut app, |ui| ui.click("Workloads").map(drop));
+    drive(&mut app, |ui| ui.click("Pods").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
     shows(&app, &["Asking the cluster which kinds it serves..."]);
     hides(&app, &["old-project"]);
@@ -695,6 +695,90 @@ fn the_rail_switches_between_open_clusters() {
     assert_eq!(state(&app, "beta"), &ConnectionState::Disconnected);
 }
 
+/// The sidebar is an accordion: groups open and close, the open ones are
+/// kept in the settings, and the kinds of a group are chosen in it.
+#[test]
+fn the_sidebar_groups_kinds_in_an_accordion() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+
+    // Workloads is open on a first start; the other groups are closed.
+    assert_eq!(app.settings.sidebar_open, ["workloads"]);
+    shows(&app, &["Cluster", "Nodes", "Workloads", "Pods", "Deployments", "Config", "Network", "Helm"]);
+    hides(&app, &["Secrets", "Services", "Role bindings"]);
+
+    // Opening a group selects nothing and is remembered.
+    drive(&mut app, |ui| ui.click("Config").map(drop));
+    assert_eq!(app.settings.sidebar_open, ["workloads", "config"]);
+    assert_eq!(app.tab(id).unwrap().section, Section::Cluster);
+    shows(&app, &["ConfigMaps", "Secrets", "Pods"]);
+    drive(&mut app, |ui| ui.click("Workloads").map(drop));
+    assert_eq!(app.settings.sidebar_open, ["config"]);
+    hides(&app, &["Pods", "Deployments"]);
+
+    // An item of a group goes to that kind, whatever section was on screen.
+    drive(&mut app, |ui| ui.click("Secrets").map(drop));
+    assert_eq!(app.tab(id).unwrap().section, Section::Config);
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(list(&app, id).kind.kind, "Secret");
+    let total = list(&app, id).total().to_string();
+    shows(&app, &[&format!("{total} secrets"), &total]);
+
+    // Going to a kind of a closed group opens the group.
+    let pods = app.tab(id).unwrap().browser.catalog().unwrap().lookup("pods").unwrap().clone();
+    let _ = app.update(Message::OpenKind(id, Section::Workloads, pods));
+    assert_eq!(app.settings.sidebar_open, ["config", "workloads"]);
+    pump_live(&runtime, &mut app, id);
+    shows(&app, &["Pods", "40 pods", "40"]);
+
+    // Closing the group that holds the selection keeps the page.
+    drive(&mut app, |ui| ui.click("Workloads").map(drop));
+    hides(&app, &["Deployments"]);
+    assert_eq!(list(&app, id).kind.kind, "Pod");
+    shows(&app, &["40 pods"]);
+
+    // The pills above the table are gone: a kind shows once, in the sidebar.
+    drive(&mut app, |ui| ui.click("Workloads").map(drop));
+    let mut ui = simulator(&app);
+    let deployments = ui.find("Deployments").expect("in the sidebar");
+    assert!(deployments.bounds().x < plancia_ui::space::RAIL_WIDTH + plancia_ui::space::SIDEBAR_WIDTH);
+
+    // The open groups are part of what is saved.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    app.settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).settings.sidebar_open, ["config", "workloads"]);
+}
+
+/// Every kind the sections list can be reached from the sidebar.
+#[test]
+fn every_listed_kind_is_reachable_from_the_sidebar() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let catalog = app.tab(id).unwrap().browser.catalog().unwrap().clone();
+    let mut reached = 0;
+    for section in Section::ALL.into_iter().filter(|s| s.is_group()) {
+        if !app.settings.is_sidebar_open(section.key()) {
+            let _ = app.update(Message::ToggleGroup(section));
+        }
+        for group in section.kinds(&catalog) {
+            for (label, kind) in group.kinds {
+                let mut ui = simulator(&app);
+                assert!(ui.find(label.as_str()).is_ok(), "{label} should be in the sidebar under {section:?}");
+                drop(ui);
+                let _ = app.update(Message::OpenKind(id, section, kind.clone()));
+                assert_eq!(app.tab(id).unwrap().section, section);
+                assert_eq!(app.tab(id).unwrap().browser.current_kind(), Some(&kind), "{label}");
+                reached += 1;
+            }
+        }
+        let _ = app.update(Message::ToggleGroup(section));
+    }
+    assert!(reached >= 5, "the fake cluster serves several kinds: {reached}");
+}
+
 // ---------------------------------------------------------------------
 // M1: the resource browser, against the fake API server.
 // ---------------------------------------------------------------------
@@ -796,7 +880,8 @@ fn a_built_in_kind_is_browsed_live() {
     let (mut app, id) = connected(&runtime, &server);
 
     // The section offers the kinds the cluster serves, and opens the first.
-    drive(&mut app, |ui| ui.click("Workloads").map(drop));
+    drive(&mut app, |ui| ui.click("Pods").map(drop));
+    assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
     shows(&app, &["Pods", "Deployments", "Loading"]);
     hides(&app, &["StatefulSets", "CronJobs"]);
     pump_live(&runtime, &mut app, id);
@@ -923,7 +1008,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     // A kind without specific columns is listed from metadata only; the
     // detail panel reads the whole object when a row is selected.
     let definitions = catalog.lookup("customresourcedefinitions").unwrap().clone();
-    let _ = app.update(Message::SelectKind(id, definitions.clone()));
+    let _ = app.update(Message::OpenKind(id, Section::CustomResources, definitions.clone()));
     pump_live(&runtime, &mut app, id);
     assert!(list(&app, id).view.metadata_only);
     shows(&app, &["1 customresourcedefinitions", "widgets.example.test"]);
@@ -940,7 +1025,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     // Secrets list their keys but never show their values.
     let _ = app.update(Message::SelectSection(id, Section::Config));
     let secrets = catalog.lookup("secrets").unwrap().clone();
-    let _ = app.update(Message::SelectKind(id, secrets));
+    let _ = app.update(Message::OpenKind(id, Section::Config, secrets));
     pump_live(&runtime, &mut app, id);
     shows(&app, &["1 secrets", "Opaque"]);
     let _ = app.update(Message::SelectRow(id, 0));

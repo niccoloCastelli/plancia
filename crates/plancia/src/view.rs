@@ -9,7 +9,7 @@ use plancia_core::{ClusterEntry, ConnectionState, NamespacePhase, display_path};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::typography::*;
-use plancia_ui::widget::{self, Field, NavItem};
+use plancia_ui::widget::{self, Field};
 use plancia_ui::{ColorToken as T, Icon, Status, Theme, chrome, font};
 
 use crate::app::{App, ClusterTab, Message, Namespaces};
@@ -174,14 +174,7 @@ impl App {
 
     fn cluster_view<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
         let t = self.theme();
-        let nav = Section::ALL.into_iter().map(|section| NavItem {
-            label: section.label().to_string(),
-            icon: crate::icons::section_icon(section),
-            selected: section == tab.section,
-            on_press: Message::SelectSection(tab.id, section),
-        });
-        let sidebar =
-            container(widget::nav_list(t, nav)).width(SIDEBAR_WIDTH).height(Length::Fill).style(style::chrome(t));
+        let sidebar = container(self.sidebar(tab)).width(SIDEBAR_WIDTH).height(Length::Fill).style(style::chrome(t));
         let page = match (tab.section, tab.section.planned()) {
             (section, Some(milestone)) => widget::placeholder(
                 t,

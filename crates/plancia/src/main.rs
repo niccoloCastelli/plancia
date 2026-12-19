@@ -11,6 +11,7 @@ mod devtools;
 mod icons;
 mod section;
 mod shell;
+mod sidebar;
 mod trace;
 mod view;
 
