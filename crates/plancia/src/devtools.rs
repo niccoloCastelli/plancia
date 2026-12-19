@@ -225,7 +225,13 @@ mod enabled {
                 if std::env::var_os("PLANCIA_SCREENSHOT").is_none() {
                     return iced::exit();
                 }
-                iced::window::latest().and_then(iced::window::screenshot).map(|shot| Message::Dev(Msg::Captured(shot)))
+                // The picture is of what was last drawn, and a text editor's
+                // text is only in it if nothing was laid out since. So wait
+                // for this message's redraw, then capture without another
+                // message in between.
+                Task::future(tokio::time::sleep(Duration::from_millis(300)))
+                    .then(|()| iced::window::latest().and_then(iced::window::screenshot))
+                    .map(|shot| Message::Dev(Msg::Captured(shot)))
             }
             Msg::Captured(shot) => {
                 if let Some(path) = std::env::var_os("PLANCIA_SCREENSHOT") {

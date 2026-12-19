@@ -251,14 +251,16 @@ pub fn tab_surface(theme: &Theme, active: bool) -> impl Fn(&iced::Theme) -> cont
     }
 }
 
-/// A row of a table: the selected row is tinted, others only when hovered.
+/// The fill of a table row: the selected row is tinted, and selection
+/// wins over hover; other rows are filled only while hovered. The hairline
+/// under each row is a [`divider`].
 pub fn table_row(theme: &Theme, selected: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let background = if selected {
             Some(theme.color(T::AccentSoft))
         } else if hovered {
-            Some(theme.color(T::SurfaceRaised))
+            Some(theme.color(T::RowHover))
         } else {
             None
         };

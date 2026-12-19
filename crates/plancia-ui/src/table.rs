@@ -1,5 +1,7 @@
 //! The resource table: a list of any length with a fixed header, sortable
-//! columns and one selected row.
+//! columns and one selected row. Each row ends in a hairline; the hovered
+//! and the selected row are filled. The look comes from
+//! [`style::table_row`] and [`style::divider`], so it is set in one place.
 //!
 //! Rows are virtualised: only the ones in view (plus a few above and
 //! below) are built, between two spacers that stand in for the rest, so a
@@ -212,14 +214,14 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 for (column, cell) in columns.iter().zip(cells(index)) {
                     line = line.push(container(cell_view(theme, cell)).width(column.width).clip(true));
                 }
-                list = list.push(
-                    button(container(line).center_y(Length::Fill))
-                        .width(Length::Fill)
-                        .height(ROW_HEIGHT)
-                        .padding(0)
-                        .style(style::table_row(theme, selected == Some(index)))
-                        .on_press_maybe(on_select.as_ref().map(|f| f(index))),
-                );
+                // The fill and the hairline under it make up ROW_HEIGHT.
+                let fill = button(container(line).center_y(Length::Fill))
+                    .width(Length::Fill)
+                    .height(ROW_HEIGHT - BORDER_WIDTH)
+                    .padding(0)
+                    .style(style::table_row(theme, selected == Some(index)))
+                    .on_press_maybe(on_select.as_ref().map(|f| f(index)));
+                list = list.push(column![fill, widget::divider_h(theme)]);
             }
             list = list.push(Space::new().height(below));
             let mut body = scrollable(list).width(Length::Fill).height(Length::Fill).style(style::scroll(theme));

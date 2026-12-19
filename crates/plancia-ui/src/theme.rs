@@ -34,6 +34,7 @@ color_tokens! {
     BgSubtle => "bg-subtle",
     Surface => "surface",
     SurfaceRaised => "surface-raised",
+    RowHover => "row-hover",
     Border => "border",
     BorderStrong => "border-strong",
     Text => "text",
@@ -86,6 +87,7 @@ static DARK: Theme = Theme {
         hex(0x161514), // bg-subtle
         hex(0x1B1A19), // surface
         hex(0x1E1E1E), // surface-raised
+        hex(0x242322), // row-hover
         hex(0x302F2E), // border
         hex(0x444342), // border-strong
         hex(0xEAEAE9), // text
@@ -113,6 +115,7 @@ static LIGHT: Theme = Theme {
         hex(0xF5F3F1), // bg-subtle
         hex(0xFFFFFF), // surface
         hex(0xFBFAFA), // surface-raised
+        hex(0xF5F3F1), // row-hover
         hex(0xE3DFDA), // border
         hex(0xC6C5C3), // border-strong
         hex(0x1B1A19), // text
@@ -196,6 +199,9 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, f32)] = {
         (Text, Surface, 4.5),
         (Text, SurfaceRaised, 4.5),
         (Text, AccentSoft, 4.5),
+        (Text, RowHover, 4.5),
+        (TextSecondary, RowHover, 4.5),
+        (TextMuted, RowHover, 4.5),
         (TextSecondary, Bg, 4.5),
         (TextSecondary, BgSubtle, 4.5),
         (TextSecondary, Surface, 4.5),
