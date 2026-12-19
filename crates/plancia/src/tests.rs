@@ -1011,7 +1011,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
         groups[1].kinds.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
         ["CustomResourceDefinition"]
     );
-    shows(&app, &["EXAMPLE.TEST", "Widget", "OTHER BUILT-IN KINDS", "CustomResourceDefinition"]);
+    shows(&app, &["example.test", "Widget", "Other built-in kinds", "CustomResourceDefinition"]);
     // Every kind the cluster serves is offered by some section.
     for kind in catalog.kinds() {
         let offered =
