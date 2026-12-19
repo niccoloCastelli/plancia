@@ -14,11 +14,14 @@ use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     Id, Space, button, column, container, mouse_area, pin, responsive, row, scrollable, svg, text, text_editor,
 };
-use iced::{Alignment, Element, Length, Padding, Pixels};
+use std::ops::Range;
+
+use iced::advanced::text::highlighter::{self, Highlighter};
+use iced::{Alignment, Color, Element, Length, Padding, Pixels};
 
 use crate::icon::Icon;
 use crate::space::*;
-use crate::theme::{ColorToken as T, Theme, ThemeKind};
+use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
 use crate::{font, style};
 
@@ -27,6 +30,98 @@ use crate::{font, style};
 const ADVANCE: f32 = 0.6;
 /// Lines built above and below the visible ones in the gutter.
 const OVERSCAN: usize = 8;
+
+/// The colours of a YAML view: keys and comments. Values keep the text
+/// colour whatever their type, and nothing is ember.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct YamlColors {
+    pub key: Color,
+    pub comment: Color,
+}
+
+/// The parts of a YAML line that are coloured: the key before a colon,
+/// and a comment. Byte ranges into the line.
+pub fn yaml_spans(line: &str, colors: YamlColors) -> Vec<(Range<usize>, Color)> {
+    let mut spans = Vec::new();
+    let body = line.trim_start_matches(' ');
+    let mut start = line.len() - body.len();
+    // "- " starts a sequence item; the key, if any, comes after it.
+    let mut rest = body;
+    while let Some(item) = rest.strip_prefix("- ") {
+        start += 2;
+        rest = item;
+    }
+    if rest.starts_with('#') {
+        spans.push((start..line.len(), colors.comment));
+        return spans;
+    }
+    let mut quote: Option<char> = None;
+    let mut key_end = None;
+    let mut comment = None;
+    let mut previous = ' ';
+    for (at, c) in rest.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, ':') if key_end.is_none() => {
+                let after = rest[at + 1..].chars().next();
+                if after.is_none() || after == Some(' ') {
+                    key_end = Some(at);
+                }
+            }
+            (None, '#') if previous == ' ' => {
+                comment = Some(at);
+                break;
+            }
+            _ => {}
+        }
+        previous = c;
+    }
+    // A fold note ends the line; it is not a key even if it has a colon.
+    if let Some(end) = key_end.filter(|end| *end > 0 && comment.is_none_or(|c| *end < c)) {
+        spans.push((start..start + end, colors.key));
+    }
+    if let Some(at) = comment {
+        spans.push((start + at..line.len(), colors.comment));
+    }
+    spans
+}
+
+/// Colours YAML line by line for the editor. It keeps no state between
+/// lines, so a change anywhere costs only the lines redrawn.
+pub struct YamlHighlighter {
+    colors: YamlColors,
+    line: usize,
+}
+
+impl Highlighter for YamlHighlighter {
+    type Settings = YamlColors;
+    type Highlight = Color;
+    type Iterator<'a> = std::vec::IntoIter<(Range<usize>, Color)>;
+
+    fn new(settings: &YamlColors) -> Self {
+        Self { colors: *settings, line: 0 }
+    }
+
+    fn update(&mut self, settings: &YamlColors) {
+        self.colors = *settings;
+        self.line = 0;
+    }
+
+    fn change_line(&mut self, line: usize) {
+        self.line = self.line.min(line);
+    }
+
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        self.line += 1;
+        yaml_spans(line, self.colors).into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.line
+    }
+}
 
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
@@ -176,6 +271,36 @@ impl CodeDoc {
         self.render();
     }
 
+    /// Fold or unfold the block the caret is in: the one its line heads,
+    /// else the nearest one around it.
+    pub fn fold_at_caret(&mut self, fold: bool) {
+        let caret = self.content.cursor().position.line;
+        let Some(mut line) = self.source_line(caret) else { return };
+        loop {
+            match self.marker(line) {
+                Marker::Open if fold => return self.toggle(line),
+                Marker::Folded if !fold => return self.toggle(line),
+                _ => {}
+            }
+            // The block around this line: the nearest earlier line that
+            // is indented less.
+            let own = indent(&self.lines[line]);
+            match (0..line).rev().find(|&at| !self.lines[at].trim().is_empty() && indent(&self.lines[at]) < own) {
+                Some(parent) => line = parent,
+                None => return,
+            }
+        }
+    }
+
+    /// Put the caret on a line of the text as shown, for tests and for
+    /// opening a view at a place.
+    pub fn move_caret(&mut self, shown_line: usize) {
+        self.content.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: shown_line, column: 0 },
+            selection: None,
+        });
+    }
+
     /// Fold every block below the top level, or unfold everything.
     pub fn fold_all(&mut self, fold: bool) {
         self.folded = if fold {
@@ -263,10 +388,10 @@ pub fn code_view<'a, M: Clone + 'a>(
     on_scroll: impl Fn(f32) -> M + Clone + 'a,
     on_wheel: impl Fn(f32) -> M + Clone + 'a,
 ) -> Element<'a, M> {
-    let highlight = match theme.kind {
-        ThemeKind::Dark => iced::highlighter::Theme::Base16Ocean,
-        ThemeKind::Light => iced::highlighter::Theme::InspiredGitHub,
-    };
+    // Keys in their own colour, comments muted, values plain: YAML is the
+    // only syntax so far, and anything else is shown without colours.
+    let colors = YamlColors { key: theme.color(T::SyntaxKey), comment: theme.color(T::TextMuted) };
+    let coloured = syntax == "yaml";
     let gutter_width = CODE_NUMBERS_WIDTH + CODE_FOLD_WIDTH;
     let body = responsive(move |size| {
         let text_height = doc.len() as f32 * CODE_LINE_HEIGHT + 2.0 * SPACE_2;
@@ -279,8 +404,17 @@ pub fn code_view<'a, M: Clone + 'a>(
             .wrapping(Wrapping::None)
             .height(Length::Fixed(text_height.max(size.height)))
             .on_action(on_action.clone())
-            .highlight(syntax, highlight)
             .style(style::selectable(theme));
+        let editor: Element<'a, M> = if coloured {
+            editor
+                .highlight_with::<YamlHighlighter>(colors, |color, _| highlighter::Format {
+                    color: Some(*color),
+                    font: None,
+                })
+                .into()
+        } else {
+            editor.into()
+        };
         let on_scroll = on_scroll.clone();
         let rail = || Scrollbar::new().width(8).scroller_width(8).margin(2);
         let code = scrollable(container(editor).width(Length::Fixed(text_width.max(size.width - gutter_width))))
@@ -448,6 +582,53 @@ status:
         assert_eq!(doc.marker(spec), Marker::Folded, "found again one line further down");
         assert_eq!(doc.folded.len(), 1, "the block whose first line is gone is unfolded");
         assert_eq!(doc.source(), changed);
+    }
+
+    #[test]
+    fn keys_and_comments_are_coloured_values_are_not() {
+        let key = Color::from_rgb(0.0, 0.0, 1.0);
+        let comment = Color::from_rgb(0.5, 0.5, 0.5);
+        let colors = YamlColors { key, comment };
+        let spans = |line: &str| -> Vec<(String, Color)> {
+            yaml_spans(line, colors).into_iter().map(|(range, color)| (line[range].to_string(), color)).collect()
+        };
+        assert_eq!(spans("kind: Pod"), [("kind".to_string(), key)]);
+        assert_eq!(spans("  labels:"), [("labels".to_string(), key)]);
+        assert_eq!(spans("  - name: web"), [("name".to_string(), key)]);
+        assert_eq!(spans("    - - nested: 1"), [("nested".to_string(), key)]);
+        assert_eq!(spans("  app.kubernetes.io/name: db"), [("app.kubernetes.io/name".to_string(), key)]);
+        // A colon inside a value or a quoted string is not a key's colon.
+        assert_eq!(spans("  image: registry:5000/web:1.2"), [("image".to_string(), key)]);
+        assert_eq!(spans("  - \"a: b\""), []);
+        assert_eq!(spans("  - registry:5000/web"), []);
+        assert_eq!(spans("  - plain value"), []);
+        // Comments, alone or after a value; a # inside a value is not one.
+        assert_eq!(spans("# a note"), [("# a note".to_string(), comment)]);
+        assert_eq!(spans("  port: 80 # http"), [("port".to_string(), key), ("# http".to_string(), comment)]);
+        assert_eq!(spans("  colour: a#b"), [("colour".to_string(), key)]);
+        // The note of a folded block is not coloured as a key.
+        assert_eq!(spans("metadata:  \u{2026} 8 lines"), [("metadata".to_string(), key)]);
+    }
+
+    #[test]
+    fn the_block_at_the_caret_folds_and_unfolds() {
+        let mut doc = CodeDoc::new(YAML);
+        // The caret on a line inside "labels" folds labels; again from
+        // there, the block around it.
+        doc.move_caret(5); // "    app: web"
+        doc.fold_at_caret(true);
+        assert_eq!(doc.marker(4), Marker::Folded);
+        doc.move_caret(4);
+        doc.fold_at_caret(true);
+        assert_eq!(doc.marker(2), Marker::Folded, "labels is folded already: its parent folds");
+        doc.move_caret(2);
+        doc.fold_at_caret(false);
+        assert_eq!(doc.marker(2), Marker::Open);
+        assert_eq!(doc.marker(4), Marker::Folded, "the inner fold is kept");
+        // On a line that is in no block nothing happens.
+        doc.move_caret(0);
+        doc.fold_at_caret(true);
+        assert_eq!(doc.folded.len(), 1);
     }
 
     #[test]

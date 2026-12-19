@@ -29,6 +29,7 @@
 
 pub mod chrome;
 pub mod code;
+pub mod confirm;
 pub mod detail;
 pub mod drawer;
 pub mod empty;

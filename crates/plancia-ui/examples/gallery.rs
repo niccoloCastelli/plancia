@@ -19,7 +19,7 @@ use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
-use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, drawer, font, input, picker, toast};
+use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, confirm, drawer, font, input, picker, toast};
 
 pub const NAV: [&str; 10] = [
     "Badges",
@@ -89,6 +89,8 @@ pub enum Message {
     Toast(toast::Kind),
     DismissToast(u64),
     HoverToast(u64, bool),
+    /// Show or close the confirmation dialog.
+    Confirm(bool),
     /// Open the title-bar menu at this index, or close the open one.
     Menu(Option<usize>),
     MenuHover(usize),
@@ -121,6 +123,7 @@ pub struct Gallery {
     pub yaml_offset: f32,
     pub drawer: drawer::State,
     pub toasts: toast::Toasts,
+    pub confirming: bool,
     pub menu: Option<usize>,
     pub rail_menu: Option<usize>,
     pub dialog: bool,
@@ -156,6 +159,7 @@ impl Default for Gallery {
             yaml_offset: 0.0,
             drawer: drawer::State::default(),
             toasts: toast::Toasts::default(),
+            confirming: false,
             menu: None,
             rail_menu: None,
             dialog: false,
@@ -221,6 +225,7 @@ impl Gallery {
                 };
                 self.toasts.push(kind, text, seconds());
             }
+            Message::Confirm(open) => self.confirming = open,
             Message::DismissToast(id) => self.toasts.dismiss(id),
             Message::HoverToast(id, hovered) => self.toasts.hover(id, hovered, seconds()),
             Message::Menu(open) => self.menu = if self.menu == open { None } else { open },
@@ -735,9 +740,31 @@ impl Gallery {
             widget::text_button(t, "Toast: failure", Btn::Secondary, Some(Message::Toast(toast::Kind::Failure))),
         ]
         .spacing(SPACE_2);
-        let page = column![banners, widget::card(t, widget::heading(t, "Toasts"), show)].spacing(SPACE_4).height(420);
-        stack![page, toast::stack(t, &self.toasts, Message::DismissToast, Message::HoverToast, Message::DismissToast)]
-            .into()
+        let ask = widget::text_button(t, "Delete 12 pods...", Btn::Secondary, Some(Message::Confirm(true)));
+        let page = column![
+            banners,
+            widget::card(t, widget::heading(t, "Toasts"), show),
+            widget::card(t, widget::heading(t, "Confirmation dialog"), ask),
+        ]
+        .spacing(SPACE_4)
+        .height(520);
+        let mut layers = vec![
+            page.into(),
+            toast::stack(t, &self.toasts, Message::DismissToast, Message::HoverToast, Message::DismissToast),
+        ];
+        if self.confirming {
+            let question = confirm::Confirm {
+                title: "Delete 12 pods?".into(),
+                namespace: Some("shop".into()),
+                cluster: "staging".into(),
+                sentence: "Their controllers will start new pods in their place.".into(),
+                objects: (0..12).map(|i| format!("web-7d4b9c-{i:05}")).collect(),
+                action: "Delete 12 pods".into(),
+                destructive: true,
+            };
+            layers.push(confirm::confirm(t, &question, Message::Confirm(false), Message::Confirm(false)));
+        }
+        stack(layers).into()
     }
 
     fn details(&self) -> Element<'_, Message> {

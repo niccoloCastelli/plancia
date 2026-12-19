@@ -483,3 +483,22 @@ fn a_loading_table_shows_its_header_and_an_empty_state_its_way_on() -> Result<()
     assert_eq!(ui.into_messages().collect::<Vec<_>>(), ["clear"]);
     Ok(())
 }
+
+#[test]
+fn the_confirmation_dialog_names_what_it_is_about() {
+    let mut gallery = Gallery { nav: 2, ..Gallery::default() };
+    drive(&mut gallery, |ui| {
+        assert!(ui.find("Delete 12 pods?").is_err());
+        ui.click("Delete 12 pods...").expect("button");
+    });
+    assert!(gallery.confirming);
+    drive(&mut gallery, |ui| {
+        for text in ["Delete 12 pods?", "shop", "staging", "web-7d4b9c-00007", "and 4 more", "Cancel", "Delete 12 pods"]
+        {
+            ui.find(text).unwrap_or_else(|_| panic!("the dialog should show {text}"));
+        }
+        assert!(ui.find("web-7d4b9c-00008").is_err(), "only eight are named");
+        ui.click("Cancel").expect("cancel");
+    });
+    assert!(!gallery.confirming);
+}
