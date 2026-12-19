@@ -78,7 +78,7 @@ pub fn text_button<'a, M: Clone + 'a>(
     kind: Btn,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let weight = if kind == Btn::Primary { font::UI_SEMIBOLD } else { font::UI_MEDIUM };
+    let weight = if matches!(kind, Btn::Primary | Btn::Danger) { font::UI_SEMIBOLD } else { font::UI_MEDIUM };
     button(text(label.into()).size(UI).font(weight).wrapping(Wrapping::None))
         .padding(Padding::from([5.0, SPACE_3]))
         .style(style::btn(theme, kind))

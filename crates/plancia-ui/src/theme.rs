@@ -45,6 +45,12 @@ color_tokens! {
     AccentSoft => "accent-soft",
     Selection => "selection",
     OnAccent => "on-accent",
+    AccentStrong => "accent-strong",
+    AccentStrongHover => "accent-strong-hover",
+    DangerSoft => "danger-soft",
+    DangerBorder => "danger-border",
+    DangerText => "danger-text",
+    DangerHover => "danger-hover",
     WarningBg => "warning-bg",
     WarningText => "warning-text",
     Danger => "danger",
@@ -98,6 +104,12 @@ static DARK: Theme = Theme {
         hex(0x3A261F), // accent-soft
         hex(0x5E3221), // selection
         hex(0x0D1218), // on-accent
+        hex(0xFF7A45), // accent-strong
+        hex(0xFF9466), // accent-strong-hover
+        hex(0x2A1518), // danger-soft
+        hex(0xB0505C), // danger-border
+        hex(0xFF8A95), // danger-text
+        hex(0xFF5C6B), // danger-hover
         hex(0x2B2414), // warning-bg
         hex(0xD6A24A), // warning-text
         hex(0xF0707F), // danger
@@ -126,6 +138,12 @@ static LIGHT: Theme = Theme {
         hex(0xFBE9E2), // accent-soft
         hex(0xF6CBBA), // selection
         hex(0xFFFFFF), // on-accent
+        hex(0xD9542B), // accent-strong
+        hex(0xC2471F), // accent-strong-hover
+        hex(0xFCEBED), // danger-soft
+        hex(0xD0707C), // danger-border
+        hex(0xB42335), // danger-text
+        hex(0xB42335), // danger-hover
         hex(0xFBF0D9), // warning-bg
         hex(0x8A5A00), // warning-text
         hex(0xB42335), // danger
@@ -236,6 +254,10 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, f32)] = {
         (AccentText, Surface, 4.5),
         (AccentText, AccentSoft, 4.5),
         (OnAccent, Accent, 3.0),
+        (OnAccent, AccentStrong, 3.0),
+        (OnAccent, AccentStrongHover, 3.0),
+        (DangerText, DangerSoft, 4.5),
+        (OnAccent, DangerHover, 3.0),
         (WarningText, WarningBg, 4.5),
         (Danger, Bg, 4.5),
         (Danger, Surface, 4.5),
@@ -273,6 +295,29 @@ mod tests {
         assert_eq!(Theme::light().color(ColorToken::Info), hex(0x2F6FAE));
         assert_eq!(ColorToken::ALL.len(), TOKENS);
         assert_eq!(ColorToken::Info as usize, TOKENS - 1);
+    }
+
+    #[test]
+    fn button_tokens_have_their_values() {
+        use ColorToken::*;
+        let dark = Theme::dark();
+        assert_eq!(dark.color(AccentStrong), hex(0xFF7A45));
+        assert_eq!(dark.color(AccentStrongHover), hex(0xFF9466));
+        assert_eq!(dark.color(DangerSoft), hex(0x2A1518));
+        assert_eq!(dark.color(DangerBorder), hex(0xB0505C));
+        assert_eq!(dark.color(DangerText), hex(0xFF8A95));
+        assert_eq!(dark.color(DangerHover), hex(0xFF5C6B));
+        assert_eq!(dark.color(Accent), hex(0xE86A43), "the accent itself is unchanged");
+        let light = Theme::light();
+        assert_eq!(light.color(AccentStrong), hex(0xD9542B));
+        assert_eq!(light.color(AccentStrongHover), hex(0xC2471F));
+        assert_eq!(light.color(DangerSoft), hex(0xFCEBED));
+        assert_eq!(light.color(DangerBorder), hex(0xD0707C));
+        assert_eq!(light.color(DangerText), hex(0xB42335));
+        assert_eq!(light.color(DangerHover), hex(0xB42335));
+        // The tokens after them still line up with their values.
+        assert_eq!(dark.color(WarningBg), hex(0x2B2414));
+        assert_eq!(light.color(Info), hex(0x2F6FAE));
     }
 
     #[test]

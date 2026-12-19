@@ -129,13 +129,21 @@ pub fn btn(theme: &Theme, kind: Btn) -> impl Fn(&iced::Theme, button::Status) ->
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, fg, line) = match kind {
-            Btn::Primary => (Some(theme.color(T::Accent)), theme.color(T::OnAccent), Color::TRANSPARENT),
+            Btn::Primary => (
+                Some(theme.color(if hovered { T::AccentStrongHover } else { T::AccentStrong })),
+                theme.color(T::OnAccent),
+                Color::TRANSPARENT,
+            ),
             Btn::Secondary => (
                 Some(theme.color(if hovered { T::SurfaceRaised } else { T::Surface })),
                 theme.color(T::Text),
                 theme.color(if hovered { T::BorderStrong } else { T::Border }),
             ),
-            Btn::Danger => (Some(theme.color(T::Danger)), theme.color(T::OnAccent), Color::TRANSPARENT),
+            // Quiet until hovered: a soft fill and an outline, then solid.
+            Btn::Danger if hovered => {
+                (Some(theme.color(T::DangerHover)), theme.color(T::OnAccent), theme.color(T::DangerHover))
+            }
+            Btn::Danger => (Some(theme.color(T::DangerSoft)), theme.color(T::DangerText), theme.color(T::DangerBorder)),
             Btn::Ghost => (
                 hovered.then(|| theme.color(T::SurfaceRaised)),
                 theme.color(if hovered { T::Text } else { T::TextSecondary }),
