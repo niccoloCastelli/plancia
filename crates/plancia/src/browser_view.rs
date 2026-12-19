@@ -167,9 +167,11 @@ impl App {
         ));
         let close = Message::Browse(id, Action::Namespaces(picker::Event::Close));
         let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(close);
-        let placed = container(menu)
-            .align_bottom(Length::Fill)
-            .padding(Padding { left: SPACE_2, bottom: NAMESPACE_FOOTER + SPACE_1, ..Padding::ZERO });
+        let placed = container(menu).align_bottom(Length::Fill).padding(Padding {
+            left: SPACE_2,
+            bottom: NAMESPACE_FOOTER + SPACE_1,
+            ..Padding::ZERO
+        });
         stack![content, backdrop, placed].into()
     }
 
