@@ -190,3 +190,27 @@ fn contexts_hidden_by_an_earlier_file_are_named() {
     let defaults = Catalog::from_sources(&[fixture("first.yaml"), fixture("second.yaml")], &[]);
     assert!(defaults.warnings().is_empty());
 }
+
+#[test]
+fn open_sidebar_groups_are_remembered() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.sidebar_open, ["workloads"], "a first start opens Workloads");
+    assert!(settings.set_sidebar_open("network", true));
+    assert!(!settings.set_sidebar_open("network", true), "already open");
+    assert!(settings.set_sidebar_open("workloads", false));
+    assert!(!settings.set_sidebar_open("storage", false), "already closed");
+    assert!(settings.is_sidebar_open("network") && !settings.is_sidebar_open("workloads"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("sidebar-open = [\"network\"]"));
+    assert_eq!(Settings::load(&path).settings.sidebar_open, ["network"]);
+
+    // Every group closed is kept as such; a file without the field gets the default.
+    settings.set_sidebar_open("network", false);
+    settings.save(&path).unwrap();
+    assert!(Settings::load(&path).settings.sidebar_open.is_empty());
+    std::fs::write(&path, "theme = \"dark\"\n").unwrap();
+    assert_eq!(Settings::load(&path).settings.sidebar_open, ["workloads"]);
+}

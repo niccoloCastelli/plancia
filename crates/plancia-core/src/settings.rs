@@ -56,15 +56,32 @@ pub struct Favourite {
     pub context: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
     #[serde(rename = "title-bar")]
     pub title_bar: TitleBar,
+    /// The groups of the sidebar that are open, by key (`workloads`,
+    /// `config`, ...). The same for every cluster.
+    #[serde(rename = "sidebar-open")]
+    pub sidebar_open: Vec<String>,
     /// Kubeconfig files added in the app, read after the default ones.
     pub kubeconfigs: Vec<PathBuf>,
     pub favourites: Vec<Favourite>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            title_bar: TitleBar::default(),
+            // A first start shows where the everyday kinds are.
+            sidebar_open: vec!["workloads".to_string()],
+            kubeconfigs: Vec::new(),
+            favourites: Vec::new(),
+        }
+    }
 }
 
 /// What [`Settings::load`] found.
@@ -153,6 +170,21 @@ impl Settings {
         let before = self.kubeconfigs.len();
         self.kubeconfigs.retain(|p| p != path);
         self.kubeconfigs.len() != before
+    }
+
+    pub fn is_sidebar_open(&self, group: &str) -> bool {
+        self.sidebar_open.iter().any(|g| g == group)
+    }
+
+    /// Open or close a group of the sidebar. Returns `false` if it was
+    /// already that way.
+    pub fn set_sidebar_open(&mut self, group: &str, open: bool) -> bool {
+        match (self.sidebar_open.iter().position(|g| g == group), open) {
+            (None, true) => self.sidebar_open.push(group.to_string()),
+            (Some(at), false) => drop(self.sidebar_open.remove(at)),
+            _ => return false,
+        }
+        true
     }
 
     pub fn is_favourite(&self, kubeconfig: &Path, context: &str) -> bool {
