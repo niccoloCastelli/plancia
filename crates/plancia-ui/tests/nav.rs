@@ -336,3 +336,55 @@ fn the_footer_gets_the_compact_content_when_collapsed() -> Result<(), Error> {
     assert_eq!(slot.width, 44.0);
     Ok(())
 }
+
+/// A label that does not fit is cut with an ellipsis and stays clear of
+/// the count, at every width the menu can have.
+#[test]
+fn long_labels_are_cut_with_an_ellipsis_at_every_width() -> Result<(), Error> {
+    const LONG: &str = "HorizontalPodAutoscalers";
+    const LONG_GROUP: &str = "Custom Resources and Definitions";
+    let nodes = || {
+        let mut long = NavLeaf::new(LONG, Some(Icon::Pod), false, Wide::Go("long"));
+        long.count = Some(1234);
+        let mut pods = NavLeaf::new("Pods", Some(Icon::Pod), true, Wide::Go("Pods"));
+        pods.count = Some(7);
+        vec![NavNode::Group(NavGroup {
+            label: LONG_GROUP.to_string(),
+            icon: Some(Icon::Pod),
+            open: true,
+            on_toggle: Wide::Toggle("group"),
+            children: vec![NavChild::Item(long), NavChild::Item(pods)],
+        })]
+    };
+    // The label of the long kind as a sidebar this wide shows it, and
+    // whether the group's label was cut.
+    let cut_in = |width: f32| -> Result<(String, bool), Error> {
+        let mut ui = wide(nav::Sidebar::new(Theme::dark(), nodes()).width(width).view(), width);
+        ui.find("Pods")?;
+        let count = ui.find("1234")?.bounds();
+        let label = (1..=LONG.len())
+            .rev()
+            .map(|kept| if kept == LONG.len() { LONG.to_string() } else { format!("{}\u{2026}", &LONG[..kept]) })
+            .find(|candidate| ui.find(candidate.as_str()).is_ok())
+            .expect("the label is shown, whole or cut");
+        let bounds = ui.find(label.as_str())?.bounds();
+        assert!(bounds.x + bounds.width <= count.x, "{width}: {label:?} ends at {bounds:?}, the count is at {count:?}");
+        assert!(count.x + count.width <= width, "{width}: the count is inside the menu");
+        assert!(bounds.height < 30.0, "{width}: one line, {bounds:?}");
+        Ok((label, ui.find(LONG_GROUP).is_err()))
+    };
+    let (narrow, group_cut) = cut_in(176.0)?;
+    assert!(group_cut, "the group's label is cut at 176 px");
+    let usual = cut_in(208.0)?.0;
+    let (widest, group_cut) = cut_in(360.0)?;
+    assert!(!group_cut, "and whole at 360 px");
+    assert!(narrow.ends_with('\u{2026}') && usual.ends_with('\u{2026}'), "{narrow:?} {usual:?}");
+    assert!(narrow.chars().count() < usual.chars().count(), "more room shows more: {narrow:?} {usual:?}");
+    assert_eq!(widest, LONG, "at 360 px it fits whole");
+
+    // Without a width the menu does not cut: the caller did not say how
+    // much room there is.
+    let mut plain = wide(nav::Sidebar::new(Theme::dark(), nodes()).view(), 176.0);
+    plain.find(LONG)?;
+    Ok(())
+}

@@ -100,14 +100,47 @@ fn row_style(
 
 /// `keep_slot` leaves room for an icon the item does not have, so its
 /// label lines up with its neighbours that have one.
+/// A label in `room` pixels: whole, or cut and ended with an ellipsis,
+/// then with its whole text for a tooltip. Without a known room it is
+/// left whole.
+fn fitted(label: String, font: iced::Font, room: Option<f32>) -> (String, Option<String>) {
+    match room.map(|room| crate::measure::fit(&label, UI, font, room.max(0.0))) {
+        Some((shown, true)) => (shown, Some(label)),
+        _ => (label, None),
+    }
+}
+
+/// `row` with the whole label in a tooltip beside it, when it was cut.
+fn named<'a, M: 'a>(theme: &'a Theme, row: Element<'a, M>, whole: Option<String>) -> Element<'a, M> {
+    match whole {
+        Some(whole) => tip::tip_at(
+            theme,
+            row,
+            text(whole).size(UI_SMALL).wrapping(Wrapping::None),
+            tip::Position::Right,
+            tip::DELAY,
+        ),
+        None => row,
+    }
+}
+
 fn leaf<'a, M: Clone + 'a>(
     theme: &'a Theme,
     item: NavLeaf<M>,
     indent: f32,
     keep_slot: bool,
     ring: bool,
+    width: Option<f32>,
 ) -> Element<'a, M> {
     let weight = if item.selected { font::UI_MEDIUM } else { font::UI };
+    let count = item.count.map(|count| count.to_string());
+    // What is left for the label between the icon and the count.
+    let room = width.map(|width| {
+        let icon = if item.icon.is_some() || keep_slot { ICON_MD + NAV_GAP } else { 0.0 };
+        let count = count.as_deref().map_or(0.0, |count| crate::measure::width(count, UI_SMALL, font::UI) + NAV_GAP);
+        width - 2.0 * SPACE_2 - indent - SPACE_2 - icon - count
+    });
+    let (label, whole) = fitted(item.label, weight, room);
     let mut content = row![].spacing(NAV_GAP).align_y(Alignment::Center);
     if let Some(glyph) = item.icon {
         // The colour of the label at rest.
@@ -116,14 +149,12 @@ fn leaf<'a, M: Clone + 'a>(
     } else if keep_slot {
         content = content.push(Space::new().width(ICON_MD));
     }
-    content = content.push(
-        container(text(item.label).size(UI).font(weight).wrapping(Wrapping::None)).width(Length::Fill).clip(true),
-    );
-    if let Some(count) = item.count {
+    content = content
+        .push(container(text(label).size(UI).font(weight).wrapping(Wrapping::None)).width(Length::Fill).clip(true));
+    if let Some(count) = count {
         // Never `text-muted`: the row may be on its hover or selected fill.
         let token = if item.selected { T::Text } else { T::TextSecondary };
-        content =
-            content.push(text(count.to_string()).size(UI_SMALL).color(theme.color(token)).wrapping(Wrapping::None));
+        content = content.push(text(count).size(UI_SMALL).color(theme.color(token)).wrapping(Wrapping::None));
     }
     let row = button(container(content).center_y(Length::Fill).padding(Padding {
         left: indent,
@@ -135,7 +166,7 @@ fn leaf<'a, M: Clone + 'a>(
     .padding(0)
     .style(row_style(theme, item.selected, false))
     .on_press(item.on_press);
-    focus::ring_inside(theme, row, ring, RADIUS_MD)
+    named(theme, focus::ring_inside(theme, row, ring, RADIUS_MD), whole)
 }
 
 /// A row of the accordion as the keyboard sees it.
@@ -304,6 +335,7 @@ pub struct Sidebar<'a, M> {
     dragging: bool,
     on_handle: Option<Box<dyn Fn(HandleEvent) -> M + 'a>>,
     on_group_menu: Option<Box<dyn Fn(usize) -> M + 'a>>,
+    width: Option<f32>,
 }
 
 impl<'a, M: Clone + 'a> Sidebar<'a, M> {
@@ -317,7 +349,16 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
             dragging: false,
             on_handle: None,
             on_group_menu: None,
+            width: None,
         }
+    }
+
+    /// How wide the menu is drawn, in pixels. With it, a label that does
+    /// not fit on its row is cut with an ellipsis and shows its whole
+    /// text in a tooltip; without it, a long label is clipped.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
     }
 
     pub fn footer(mut self, footer: Option<NavFooter<'a, M>>) -> Self {
@@ -359,7 +400,7 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
         let list = if self.collapsed {
             collapsed_list(theme, self.nodes, self.on_group_menu)
         } else {
-            expanded_list(theme, self.nodes, self.cursor)
+            expanded_list(theme, self.nodes, self.cursor, self.width)
         };
         let body: Element<'a, M> = match self.footer {
             None => list,
@@ -408,7 +449,12 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
 const RESIZE_HIT: f32 = 8.0;
 const RESIZE_LINE: f32 = 2.0;
 
-fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cursor: Option<usize>) -> Element<'a, M> {
+fn expanded_list<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    nodes: Vec<NavNode<M>>,
+    cursor: Option<usize>,
+    width: Option<f32>,
+) -> Element<'a, M> {
     // Where some entries of a level have icons, the others keep the slot.
     let top_icons = nodes.iter().any(|node| match node {
         NavNode::Item(item) => item.icon.is_some(),
@@ -426,7 +472,7 @@ fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cu
         match node {
             NavNode::Item(item) => {
                 let on = ring(&mut index);
-                list = list.push(leaf(theme, item, NAV_INDENT_ITEM, top_icons, on));
+                list = list.push(leaf(theme, item, NAV_INDENT_ITEM, top_icons, on, width));
             }
             NavNode::Group(group) => {
                 let holds_selection =
@@ -446,8 +492,12 @@ fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cu
                 } else if top_icons {
                     content = content.push(Space::new().width(ICON_MD));
                 }
-                content =
-                    content.push(text(group.label.clone()).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None));
+                let room = width.map(|width| {
+                    let icon = if group.icon.is_some() || top_icons { ICON_MD + NAV_GAP } else { 0.0 };
+                    width - 2.0 * SPACE_2 - NAV_INDENT_GROUP - SPACE_2 - ICON_SM - NAV_GAP - icon
+                });
+                let (label, whole) = fitted(group.label.clone(), font::UI_MEDIUM, room);
+                content = content.push(text(label).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None));
                 let row = button(
                     container(content)
                         .id(group_id(&group.label))
@@ -461,7 +511,7 @@ fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cu
                 .style(row_style(theme, holds_selection && !group.open, true))
                 .on_press(group.on_toggle);
                 let on = ring(&mut index);
-                list = list.push(focus::ring_inside(theme, row, on, RADIUS_MD));
+                list = list.push(named(theme, focus::ring_inside(theme, row, on, RADIUS_MD), whole));
                 if group.open {
                     let child_icons =
                         group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.icon.is_some()));
@@ -469,7 +519,7 @@ fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cu
                         list = match child {
                             NavChild::Item(item) => {
                                 let on = ring(&mut index);
-                                list.push(leaf(theme, item, NAV_INDENT_CHILD, child_icons, on))
+                                list.push(leaf(theme, item, NAV_INDENT_CHILD, child_icons, on, width))
                             }
                             NavChild::Heading(label) => list.push(
                                 container(widget::label(theme, label))

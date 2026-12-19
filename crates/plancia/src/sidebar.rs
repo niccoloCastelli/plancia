@@ -36,6 +36,7 @@ impl App {
         nav::Sidebar::new(self.theme(), self.sidebar_nodes(tab))
             .footer(self.sidebar_footer(tab, collapsed))
             .collapsed(collapsed)
+            .width(self.sidebar_width())
             .cursor(cursor)
             .on_handle(self.shell.dragging, |event| Message::Shell(crate::shell::Msg::SidebarHandle(event)))
             .on_group_menu(|index| Message::Shell(crate::shell::Msg::GroupMenu(Section::ALL.get(index).copied())))

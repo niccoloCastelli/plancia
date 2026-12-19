@@ -37,6 +37,7 @@ pub mod focus;
 pub mod font;
 pub mod icon;
 pub mod input;
+pub mod measure;
 pub mod menu;
 pub mod nav;
 pub mod picker;
