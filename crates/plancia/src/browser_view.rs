@@ -345,6 +345,7 @@ impl App {
                     count => Some((format!("{count} new"), Message::Browse(id, Action::ShowNew))),
                 })
                 .on_hover(move |hovered| Message::Browse(id, Action::TableHover(hovered)))
+                .hovered(list.is_hovered())
                 .on_resize(move |column, event| Message::Browse(id, Action::Resize(column, event)))
                 .focused(focused)
                 .ring(list.current_position().filter(|_| ring))

@@ -461,6 +461,11 @@ impl List {
 
     /// The pointer came over the table or left it. When it leaves, the
     /// rows that waited join and the deleted ones go.
+    /// Whether the pointer is over the table.
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
     fn hover(&mut self, hovered: bool) {
         self.hovered = hovered;
         if !hovered && (self.waiting > 0 || !self.gone.is_empty()) {

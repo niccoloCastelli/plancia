@@ -9,7 +9,6 @@
 
 use std::collections::BTreeSet;
 
-use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     Id, Space, button, column, container, mouse_area, pin, responsive, row, scrollable, svg, text, text_editor,
@@ -425,10 +424,9 @@ pub fn code_view<'a, M: Clone + 'a>(
             editor.into()
         };
         let on_scroll = on_scroll.clone();
-        let rail = || Scrollbar::new().width(8).scroller_width(8).margin(2);
         let code = scrollable(container(editor).width(Length::Fixed(text_width.max(size.width - gutter_width))))
             .id(id.clone())
-            .direction(Direction::Both { vertical: rail(), horizontal: rail() })
+            .direction(crate::scroll::both())
             .width(Length::Fill)
             .height(Length::Fill)
             .on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y))

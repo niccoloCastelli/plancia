@@ -130,7 +130,10 @@ impl App {
         for entry in others {
             table = table.push(self.catalog_row(entry, false));
         }
-        page.push(scrollable(table).height(Length::Fill).style(style::scroll(t))).into()
+        page.push(
+            scrollable(table).direction(plancia_ui::scroll::vertical()).height(Length::Fill).style(style::scroll(t)),
+        )
+        .into()
     }
 
     fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry, favourite: bool) -> Element<'a, Message> {
@@ -195,6 +198,7 @@ impl App {
 
     fn page<'a>(&'a self, content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
         scrollable(content.spacing(SPACE_4).padding(SPACE_5).width(Length::Fill))
+            .direction(plancia_ui::scroll::vertical())
             .width(Length::Fill)
             .height(Length::Fill)
             .style(style::scroll(self.theme()))

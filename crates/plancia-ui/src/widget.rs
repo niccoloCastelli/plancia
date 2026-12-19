@@ -360,6 +360,7 @@ pub fn nav_list<'a, M: Clone + 'a>(theme: &'a Theme, items: impl IntoIterator<It
             .into()
     });
     scrollable(column(rows).spacing(2).padding(SPACE_2).width(Length::Fill))
+        .direction(crate::scroll::vertical())
         .height(Length::Fill)
         .style(style::scroll(theme))
         .into()

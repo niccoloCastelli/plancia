@@ -30,7 +30,7 @@ use crate::status::{self, Status};
 use crate::style::RowState;
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
-use crate::{focus, font, style, tip, widget};
+use crate::{focus, font, scroll, style, tip, widget};
 
 /// Rows built above and below the visible ones, so a fast scroll does not
 /// show a gap before the next `view`.
@@ -159,6 +159,13 @@ pub fn separator_x(widths: &[f32], index: usize) -> f32 {
     SPACE_3 + widths[..=index].iter().sum::<f32>() + index as f32 * SPACE_3
 }
 
+/// Whether a list `content` pixels long seen through `viewport` pixels is
+/// so long that the thumb of a plain scrollbar would be shorter than
+/// [`scroll::MIN_THUMB`]: the table then draws the thumb itself.
+pub fn needs_own_thumb(viewport: f32, content: f32) -> bool {
+    content > viewport && viewport > 0.0 && viewport * viewport / content < scroll::MIN_THUMB
+}
+
 /// The rows to build for a viewport `height` pixels tall scrolled down by
 /// `offset` pixels, out of `rows`: the visible ones plus the overscan.
 pub fn visible_rows(offset: f32, height: f32, rows: usize) -> Range<usize> {
@@ -216,6 +223,8 @@ pub struct Table<'a, M> {
     /// A line under the header, e.g. "4 new", and what pressing it sends.
     notice: Option<(String, M)>,
     on_hover: Option<Rc<dyn Fn(bool) -> M + 'a>>,
+    /// The pointer is over the table: the scrollbar shows.
+    hovered: bool,
     /// Draw bars in place of rows: the first list is still being read.
     loading: bool,
     /// Draw a line along the top: the list is being read again.
@@ -252,6 +261,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             dimmed: Box::new(|_| false),
             notice: None,
             on_hover: None,
+            hovered: false,
             loading: false,
             refreshing: false,
             id: None,
@@ -340,6 +350,14 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
         self
     }
 
+    /// Whether the pointer is over the table, as [`Table::on_hover`] last
+    /// said. A very long list draws its own scrollbar thumb, which like
+    /// every scrollbar shows only under the pointer.
+    pub fn hovered(mut self, hovered: bool) -> Self {
+        self.hovered = hovered;
+        self
+    }
+
     /// Make the columns resizable: the right edge of each header cell is
     /// a handle that reports what happens to it. The application keeps
     /// the widths and says with [`Table::resizing`] which column is being
@@ -407,6 +425,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             resizing,
             dimmed,
             notice,
+            hovered,
             on_hover,
             loading,
             refreshing,
@@ -568,7 +587,21 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 list = list.push(column![line, widget::divider_h(theme)]);
             }
             list = list.push(Space::new().height(below));
-            let mut body = scrollable(list).width(Length::Fill).height(Length::Fill).style(style::scroll(theme));
+            // In a very long list the thumb of iced's scrollbar shrinks to
+            // a sliver. Its bar then stays in use but unseen, and a thumb
+            // of at least the minimum length is drawn over it.
+            let content = rows as f32 * ROW_HEIGHT;
+            let own_thumb = needs_own_thumb(size.height - TABLE_HEADER_HEIGHT - BORDER_WIDTH, content);
+            let mut body =
+                scrollable(list).direction(scroll::vertical()).width(Length::Fill).height(Length::Fill).style(
+                    move |base: &iced::Theme, status| {
+                        let mut style = scroll::style(theme)(base, status);
+                        if own_thumb {
+                            style.vertical_rail.scroller.background = iced::Color::TRANSPARENT.into();
+                        }
+                        style
+                    },
+                );
             if let Some(id) = &id {
                 body = body.id(id.clone());
             }
@@ -576,12 +609,30 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 body =
                     body.on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y, viewport.bounds().height));
             }
+            let body: Element<'a, M> = if own_thumb && hovered {
+                let thumb = responsive(move |track| {
+                    let Some((start, length)) = scroll::thumb(track.height, content, offset, track.height) else {
+                        return Space::new().into();
+                    };
+                    let color = scroll::thumb_color(theme, scroll::Show::Resting);
+                    let thumb =
+                        container(Space::new()).width(scroll::WIDTH).height(length).style(move |_| container::Style {
+                            background: color.map(Into::into),
+                            border: iced::border::rounded(RADIUS_FULL),
+                            ..container::Style::default()
+                        });
+                    container(column![Space::new().height(start), thumb]).align_right(Length::Fill).into()
+                });
+                iced::widget::stack![body, thumb].into()
+            } else {
+                body.into()
+            };
             // The pointer is reported in the table's own coordinates.
             let body: Element<'a, M> = match on_pointer.clone() {
                 Some(on_pointer) => mouse_area(body)
                     .on_move(move |point| on_pointer(Point::new(point.x, point.y + TABLE_HEADER_HEIGHT + BORDER_WIDTH)))
                     .into(),
-                None => body.into(),
+                None => body,
             };
             // What the list has to say goes between the header and the rows.
             let mut table = column![header, edge].width(Length::Fill).height(Length::Fill);
@@ -705,6 +756,12 @@ mod tests {
         assert_eq!(dragged_width(120.0, 400.0, 300.0), MIN_COLUMN);
         assert_eq!(dragged_width(120.0, 400.0, 5000.0), MAX_COLUMN);
         // Fitting: wide enough for the longest text, never below the minimum.
+        // 5,000 rows in 600 px would have a 2 px thumb; 40 rows do not.
+        assert!(needs_own_thumb(600.0, 5000.0 * ROW_HEIGHT));
+        assert!(!needs_own_thumb(600.0, 40.0 * ROW_HEIGHT));
+        assert!(!needs_own_thumb(600.0, 300.0));
+        let (start, length) = scroll::thumb(600.0, 5000.0 * ROW_HEIGHT, 0.0, 600.0).unwrap();
+        assert_eq!((start, length), (0.0, scroll::MIN_THUMB));
         assert!(width_for(40, Align::Left) > 40.0 * UI * 0.5);
         assert_eq!(width_for(1, Align::Left), MIN_COLUMN);
         // A fitted column of numbers includes the gap to the line.

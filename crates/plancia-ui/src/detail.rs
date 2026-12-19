@@ -82,6 +82,7 @@ pub fn section<'a, M: 'a>(theme: &'a Theme, title: &str, body: impl Into<Element
 /// The scrolling body of a detail panel: sections under each other.
 pub fn sections<'a, M: 'a>(theme: &'a Theme, sections: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
     scrollable(column(sections).spacing(SPACE_5).padding(SPACE_4).width(Length::Fill))
+        .direction(crate::scroll::vertical())
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::scroll(theme))

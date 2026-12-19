@@ -323,7 +323,11 @@ impl Gallery {
         let content =
             column![widget::title(t, NAV[self.nav.min(NAV.len() - 1)]), page].spacing(SPACE_4).padding(SPACE_5);
 
-        let page = scrollable(content).width(Length::Fill).height(Length::Fill).style(style::scroll(t));
+        let page = scrollable(content)
+            .direction(plancia_ui::scroll::vertical())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(style::scroll(t));
         self.shell(sidebar, page.into())
     }
 

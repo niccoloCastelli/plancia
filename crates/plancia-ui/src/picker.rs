@@ -291,7 +291,7 @@ pub fn menu<'a, M: Clone + 'a>(
             );
         }
         let height = (found.len().min(MAX_ROWS) as f32).min(PICKER_ROWS) * (PICKER_ROW_HEIGHT + 2.0);
-        scrollable(list).height(height).style(style::scroll(theme)).into()
+        scrollable(list).direction(crate::scroll::vertical()).height(height).style(style::scroll(theme)).into()
     };
 
     let footer = row![
