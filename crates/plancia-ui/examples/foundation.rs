@@ -11,18 +11,68 @@
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{button, column, container, row, text};
 use iced::{Element, Length, Subscription};
+use plancia_ui::chrome::{self, ClusterBarActions, ClusterTile};
 use plancia_ui::focus::{self, Focus, Region};
 use plancia_ui::menu::{self, MenuItem, MenuKey, MenuOutcome};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Btn};
 use plancia_ui::tip::{self, Position};
-use plancia_ui::{Icon, Theme, ThemeKind, font, widget};
+use plancia_ui::{Icon, Status, Theme, ThemeKind, font, widget};
 
 pub const REGIONS: [Region; 3] = [Region("first"), Region("second"), Region("third")];
 pub const ITEMS: usize = 3;
 /// The region a pop-up menu is while it has focus.
 pub const MENU: Region = Region("menu");
-pub const WINDOW: iced::Size = iced::Size::new(1000.0, 1060.0);
+pub const WINDOW: iced::Size = iced::Size::new(1000.0, 1330.0);
+/// How tall the cluster bars of the page are drawn.
+pub const BAR_HEIGHT: f32 = 340.0;
+
+fn tile(name: &'static str, favourite: bool, status: Status, state: &'static str) -> ClusterTile<Message> {
+    ClusterTile {
+        id: name.to_string(),
+        name: name.to_string(),
+        short: None,
+        favourite,
+        status,
+        state: state.to_string(),
+        active: false,
+        shortcut: None,
+        on_press: Message::Pressed(name),
+        on_menu: None,
+    }
+}
+
+/// Two favourites and two others: one on screen, one renamed, and the
+/// connection states.
+pub fn few_tiles() -> Vec<ClusterTile<Message>> {
+    vec![
+        ClusterTile { active: true, ..tile("lab-dev", true, Status::Ok, "Connected") },
+        ClusterTile {
+            name: "Production".to_string(),
+            short: Some("P1".to_string()),
+            ..tile("gke_project_europe-west1_main", true, Status::Inactive, "Not connected")
+        },
+        tile("staging", false, Status::Progress, "Connecting"),
+        tile("edge-berlin", false, Status::Error, "Unreachable"),
+    ]
+}
+
+/// More clusters than the bar has room for.
+pub fn many_tiles() -> Vec<ClusterTile<Message>> {
+    const NAMES: [&str; 14] = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima",
+        "mike", "november",
+    ];
+    NAMES
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let (status, state) =
+                if index % 4 == 0 { (Status::Ok, "Connected") } else { (Status::Inactive, "Not connected") };
+            tile(name, index < 3, status, state)
+        })
+        .collect()
+}
 
 /// The menu shown in place on the page, with the second row highlighted.
 fn card_items() -> Vec<MenuItem<Message>> {
@@ -250,6 +300,37 @@ impl Foundation {
         column![buttons, banner].spacing(SPACE_3).into()
     }
 
+    /// One cluster bar: these tiles, the catalog button on top and the Add
+    /// and Settings buttons at the bottom.
+    pub fn cluster_bar(&self, tiles: Vec<ClusterTile<Message>>, cursor: Option<usize>) -> Element<'_, Message> {
+        let actions = ClusterBarActions {
+            on_home: Message::Pressed("Clusters"),
+            home_active: false,
+            on_add: Some(Message::Pressed("Add cluster")),
+            on_settings: Some(Message::Pressed("Settings")),
+            settings_shortcut: Some("Ctrl+,".to_string()),
+            on_scroll: None,
+        };
+        container(chrome::cluster_bar(self.theme(), actions, tiles, cursor)).height(BAR_HEIGHT).into()
+    }
+
+    /// The states of the cluster bar: favourites above the divider with
+    /// one cluster on screen and one renamed; more clusters than fit, where
+    /// the list scrolls between the buttons; and the keyboard on a tile.
+    pub fn cluster_bars(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let described = |tiles, cursor, label: &'static str| {
+            column![self.cluster_bar(tiles, cursor), widget::muted(t, label)].spacing(SPACE_2).width(150)
+        };
+        row![
+            described(few_tiles(), None, "Favourites, a divider, the others"),
+            described(many_tiles(), None, "More than fit: the list scrolls"),
+            described(few_tiles(), Some(2), "The keyboard on a tile"),
+        ]
+        .spacing(SPACE_5)
+        .into()
+    }
+
     /// The mark for this theme, the application icon, and the icons of the
     /// window buttons and the favourite star.
     pub fn logo(&self) -> Element<'_, Message> {
@@ -289,20 +370,24 @@ impl Foundation {
                 widget::card(t, widget::heading(t, "Key caps"), keys),
                 widget::card(t, widget::heading(t, "Buttons and an error banner"), self.buttons()),
                 widget::card(t, widget::heading(t, "Logo and window icons"), self.logo()),
-                widget::card(
-                    t,
-                    widget::heading(t, "Menu"),
-                    row![
-                        menu::menu(t, card_items(), Some(1)),
-                        widget::text_button(
-                            t,
-                            "Open as a pop-up",
-                            Btn::Secondary,
-                            Some(Message::Menu(Some(iced::Point::new(420.0, 300.0))))
-                        ),
-                    ]
-                    .spacing(SPACE_4),
-                ),
+                row![
+                    widget::card(
+                        t,
+                        widget::heading(t, "Menu"),
+                        column![
+                            menu::menu(t, card_items(), Some(1)),
+                            widget::text_button(
+                                t,
+                                "Open as a pop-up",
+                                Btn::Secondary,
+                                Some(Message::Menu(Some(iced::Point::new(420.0, 300.0))))
+                            ),
+                        ]
+                        .spacing(SPACE_4),
+                    ),
+                    widget::card(t, widget::heading(t, "Cluster bar"), self.cluster_bars()),
+                ]
+                .spacing(SPACE_4),
             ]
             .spacing(SPACE_4)
             .padding(SPACE_5),

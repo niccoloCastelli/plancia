@@ -219,3 +219,59 @@ fn a_menu_is_driven_by_the_pointer() {
     let placed = menu::place(Point::new(990.0, 1050.0), size, foundation::WINDOW);
     assert!(placed.x + size.width <= foundation::WINDOW.width && placed.y + size.height <= foundation::WINDOW.height);
 }
+
+/// With more clusters than fit, the tiles scroll between the catalog
+/// button at the top and Add and Settings at the bottom, which stay put.
+#[test]
+fn the_cluster_bar_scrolls_its_tiles_between_fixed_buttons() -> Result<(), Error> {
+    use plancia_ui::chrome;
+    use plancia_ui::space::{CLUSTER_BAR_WIDTH, CLUSTER_TILE};
+    let state = Foundation::default();
+    let height = foundation::BAR_HEIGHT;
+    let fixed = |ui: &mut Simulator<'_, Message>| -> Result<[iced::Rectangle; 3], Error> {
+        Ok([
+            ui.find(id(chrome::RAIL_HOME_ID))?.bounds(),
+            ui.find(id(chrome::RAIL_ADD_ID))?.bounds(),
+            ui.find(id(chrome::RAIL_SETTINGS_ID))?.bounds(),
+        ])
+    };
+
+    // A few tiles: everything fits.
+    let mut ui = simulator(state.cluster_bar(foundation::few_tiles(), None));
+    let few = fixed(&mut ui)?;
+    let last = ui.find(id(chrome::rail_item_id("edge-berlin")))?.bounds();
+    assert!(last.y + last.height < few[1].y, "the tiles end above Add");
+
+    // Many: the buttons are where they were, inside the bar, and the list
+    // is taller than the room between them.
+    let tiles = foundation::many_tiles();
+    let total = tiles.len();
+    let mut ui = simulator(state.cluster_bar(tiles, None));
+    let many = fixed(&mut ui)?;
+    assert_eq!(many, few, "the buttons do not move with the number of tiles");
+    let [home, add, settings] = many;
+    assert!(home.y < add.y && add.y < settings.y);
+    assert!(settings.y + settings.height <= height, "Settings is inside the bar: {settings:?}");
+    assert!(add.x >= 0.0 && add.x + add.width <= CLUSTER_BAR_WIDTH);
+    let first = ui.find(id(chrome::rail_item_id("alpha")))?.bounds();
+    assert!(first.y > home.y + home.height, "the first tile is under the catalog button");
+    let last = ui.find(id(chrome::rail_item_id("november")))?.bounds();
+    assert!(last.y > add.y, "the last tile is past the room: the list scrolls ({last:?})");
+
+    // The geometry the application uses to place menus and to scroll a
+    // tile into view agrees with what is drawn.
+    assert_eq!(chrome::cluster_menu_y(0, 3, total), first.y);
+    assert_eq!(chrome::cluster_list_top(), first.y);
+    assert_eq!(height - chrome::cluster_bar_footer(2), add.y - plancia_ui::space::SPACE_2);
+    let viewport = height - chrome::cluster_list_top() - chrome::cluster_bar_footer(2);
+    assert_eq!(chrome::cluster_scroll_to(0, 3, total, viewport, 0.0), None, "the first tile is in view");
+    let down = chrome::cluster_scroll_to(total - 1, 3, total, viewport, 0.0).expect("the last one is not");
+    assert!(down > 0.0);
+    // Scrolled there, the last tile ends inside the list, and going back
+    // to the first scrolls up to the top.
+    let bottom = chrome::cluster_menu_y(total - 1, 3, total) - down + CLUSTER_TILE;
+    assert!(bottom <= add.y, "{bottom} is above Add at {}", add.y);
+    assert_eq!(chrome::cluster_scroll_to(total - 1, 3, total, viewport, down), None);
+    assert_eq!(chrome::cluster_scroll_to(0, 3, total, viewport, down), Some(0.0));
+    Ok(())
+}
