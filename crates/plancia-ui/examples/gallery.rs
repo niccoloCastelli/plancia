@@ -40,11 +40,11 @@ type GroupItems = &'static [(&'static str, Option<Icon>)];
 pub const GROUPS: [(&str, Option<Icon>, GroupItems); 3] = [
     (
         "Workloads",
-        None,
+        Some(Icon::Layers),
         &[("Pods", Some(Icon::Pod)), ("Deployments", Some(Icon::Deployment)), ("Jobs", Some(Icon::Job))],
     ),
-    ("Access Control", Some(Icon::Lock), &[("Role bindings", Some(Icon::Link)), ("Roles", None)]),
-    ("Custom Resources", None, &[("Widget", None), ("Gadget", None)]),
+    ("Access Control", Some(Icon::Lock), &[("Role bindings", Some(Icon::Link)), ("Roles", Some(Icon::IdCard))]),
+    ("Custom Resources", Some(Icon::Puzzle), &[("Widget", Some(Icon::Component)), ("Gadget", Some(Icon::Component))]),
 ];
 
 /// The width of the gallery's page, for the drawer's limits.
@@ -493,7 +493,10 @@ impl Gallery {
         let t = self.theme();
         let leaf =
             |label: &'static str, icon| NavLeaf::new(label, icon, self.group_item == label, Message::GroupItem(label));
-        let mut nodes = vec![NavNode::Item(leaf("Overview", None)), NavNode::Item(leaf("Nodes", None))];
+        let mut nodes = vec![
+            NavNode::Item(leaf("Overview", Some(Icon::LayoutDashboard))),
+            NavNode::Item(leaf("Nodes", Some(Icon::Server))),
+        ];
         for (group, icon, items) in GROUPS {
             let mut children = Vec::new();
             if group == "Custom Resources" {
@@ -512,11 +515,21 @@ impl Gallery {
                 children,
             }));
         }
-        nodes.push(NavNode::Item(leaf("Helm", None)));
-        // A stand-in for what an application mounts in the footer.
+        nodes.push(NavNode::Item(leaf("Helm", Some(Icon::ShipWheel))));
+        // What an application mounts in the footer: the namespace field,
+        // as wide as the menu.
         let footer = NavFooter {
             label: "Namespaces".to_string(),
-            content: widget::text_button(t, "All namespaces", Btn::Secondary, Some(Message::Pressed("Footer"))),
+            content: picker::closed(
+                t,
+                &self.chosen,
+                "All namespaces",
+                "namespaces",
+                false,
+                Length::Fill,
+                "chevrons-up-down",
+                Message::Pressed("Footer"),
+            ),
         };
         let sidebar =
             container(nav::sidebar(t, nodes, Some(footer))).width(SIDEBAR_WIDTH).height(460).style(style::chrome(t));

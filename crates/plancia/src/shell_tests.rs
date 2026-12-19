@@ -716,3 +716,46 @@ fn the_kinds_of_a_cluster_that_did_not_answer_keep_their_icons() {
     }
     assert!(kinds >= 7, "the open group lists its kinds: {kinds}");
 }
+
+/// A shortcut of the app closes an open menu of the shell and then runs,
+/// as it does over a pop-up of the resource view. A dialog keeps the keys.
+#[test]
+fn a_shortcut_closes_an_open_menu_and_runs() {
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let alpha = open(&mut app, "alpha");
+    open(&mut app, "beta");
+
+    // The menus of the title bar.
+    drive(&mut app, |ui| ui.click("File").map(drop));
+    assert_eq!(app.menu, Some(0));
+    ctrl(&mut app, "b");
+    assert_eq!(app.menu, None);
+    assert!(app.settings.sidebar_collapsed, "Ctrl+B ran");
+    assert!(!app.shell.focus.in_popup(), "focus left the menu");
+
+    // The menu of a tile.
+    let _ = app.update(Message::RailMenu(Some("beta".into())));
+    ctrl(&mut app, "1");
+    assert_eq!(app.rail_menu, None);
+    assert_eq!(app.active, Active::Cluster(alpha), "Ctrl+1 opened the first tile");
+    let _ = app.update(Message::RailMenu(Some("alpha".into())));
+    key(&mut app, Key::Named(Named::Tab), Modifiers::CTRL);
+    assert_eq!(app.rail_menu, None);
+    assert_eq!(app.active_tab().unwrap().context, "beta", "Ctrl+Tab went to the next cluster");
+
+    // The menu of a group of the collapsed left menu.
+    let _ = app.update(Message::Shell(Msg::GroupMenu(Some(Section::Workloads))));
+    assert!(app.shell.group_menu.is_some());
+    ctrl(&mut app, "/");
+    assert_eq!(app.shell.group_menu, None);
+    assert!(app.shell.shortcuts, "Ctrl+/ opened the list of shortcuts");
+
+    // Plain keys and Tab stay in an open menu; a dialog swallows shortcuts.
+    ctrl(&mut app, "b");
+    assert!(app.settings.sidebar_collapsed, "the dialog kept Ctrl+B");
+    named(&mut app, Named::Escape);
+    drive(&mut app, |ui| ui.click("View").map(drop));
+    named(&mut app, Named::Tab);
+    key(&mut app, Key::Character("b".into()), Modifiers::empty());
+    assert_eq!(app.menu, Some(1), "Tab and letters do not close the menu");
+}

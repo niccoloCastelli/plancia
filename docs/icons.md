@@ -178,6 +178,15 @@ Every name in the mapping below is bundled.
 | Close cluster | unplug |
 | Open cluster | plug-zap |
 | Reload kubeconfig | refresh-cw |
+| Tile menu: Connect | plug-zap |
+| Tile menu: Disconnect | unplug |
+| Tile menu: Add to favourites | star |
+| Tile menu: Remove from favourites | star-filled |
+| Tile menu: Move up | arrow-up |
+| Tile menu: Move down | arrow-down |
+| Tile menu: Rename | pencil |
+| Tile menu: Settings | settings |
+| Tile menu: Remove, after the separator, in danger-text | trash-2 |
 | EndpointSlice | route |
 | PodDisruptionBudget | shield-check |
 | PriorityClass | list-ordered |

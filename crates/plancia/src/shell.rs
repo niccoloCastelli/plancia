@@ -261,7 +261,8 @@ impl App {
         let to = || context.to_string();
         vec![
             open,
-            MenuItem::action(favourite, Message::ToggleFavourite(to())).with_icon(named(action::FAVOURITE)),
+            MenuItem::action(favourite, Message::ToggleFavourite(to()))
+                .with_icon(named(if self.is_favourite(context) { "star-filled" } else { action::FAVOURITE })),
             // Dragging a tile is not there: these two arrange the bar.
             when(self.can_move_cluster(context, true), "Move up", ClusterMsg::Move(to(), true))
                 .with_icon(named("arrow-up")),
@@ -797,7 +798,15 @@ impl App {
     }
 
     fn key_pressed(&mut self, key: Key, modifiers: Modifiers, captured: bool) -> Task<Message> {
-        // 1. An open menu takes the keys.
+        // A shortcut of the app closes an open menu and then runs, as it
+        // does over a pop-up of the resource view. (A dialog keeps the keys.)
+        if modifiers.command() && keys::command_of(&key, modifiers).is_some() {
+            self.menu = None;
+            self.rail_menu = None;
+            self.shell.group_menu = None;
+            self.sync_focus();
+        }
+        // 1. An open menu takes the other keys.
         if let Some(items) = self.open_menu_items() {
             let menu_key = match key.as_ref() {
                 Key::Named(Named::ArrowUp) => Some(MenuKey::Up),
