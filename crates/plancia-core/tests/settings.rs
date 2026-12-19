@@ -1,0 +1,192 @@
+//! The settings file and the kubeconfig files added through it.
+
+use std::path::{Path, PathBuf};
+
+use plancia_core::settings::{self, Loaded};
+use plancia_core::{Catalog, Favourite, Settings, ThemeChoice, TitleBar};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+}
+
+#[test]
+fn settings_path_follows_xdg() {
+    let home = Path::new("/home/someone");
+    assert_eq!(
+        settings::path_from(Some(Path::new("/custom/config")), Some(home)),
+        Some(PathBuf::from("/custom/config/plancia/settings.toml"))
+    );
+    let fallback = Some(PathBuf::from("/home/someone/.config/plancia/settings.toml"));
+    assert_eq!(settings::path_from(None, Some(home)), fallback);
+    assert_eq!(settings::path_from(Some(Path::new("")), Some(home)), fallback);
+    assert_eq!(settings::path_from(Some(Path::new("relative/dir")), Some(home)), fallback, "XDG wants absolute paths");
+    assert_eq!(settings::path_from(None, None), None);
+}
+
+#[test]
+fn a_missing_file_gives_defaults_without_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let loaded = Settings::load(&dir.path().join("plancia/settings.toml"));
+    assert_eq!(loaded, Loaded::default());
+    assert_eq!(loaded.settings.theme, ThemeChoice::System);
+    assert_eq!(loaded.settings.title_bar, TitleBar::Auto);
+    assert!(loaded.settings.kubeconfigs.is_empty() && loaded.settings.favourites.is_empty());
+}
+
+#[test]
+fn settings_round_trip_through_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep/er/plancia/settings.toml");
+    let mut settings = Settings { theme: ThemeChoice::Dark, title_bar: TitleBar::System, ..Settings::default() };
+    assert!(settings.add_kubeconfig(PathBuf::from("/clusters/dev.yaml")));
+    assert!(settings.add_kubeconfig(PathBuf::from("/clusters/lab config.yaml")));
+    assert!(settings.toggle_favourite(Path::new("/clusters/dev.yaml"), "dev"));
+    settings.save(&path).expect("save creates the folders");
+
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    assert_eq!(loaded.settings, settings);
+
+    // Saving again replaces the file and leaves no temporary file behind.
+    settings.theme = ThemeChoice::Light;
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).settings.theme, ThemeChoice::Light);
+    let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["settings.toml"]);
+}
+
+#[test]
+fn the_file_is_plain_toml_without_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let mut settings = Settings::default();
+    settings.add_kubeconfig(fixture("first.yaml"));
+    settings.toggle_favourite(&fixture("first.yaml"), "alpha");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("theme = \"system\""), "{text}");
+    assert!(text.contains("title-bar = \"auto\""), "{text}");
+    assert!(text.contains("first.yaml"), "{text}");
+    assert!(text.contains("context = \"alpha\""), "{text}");
+    assert!(!text.contains("placeholder-token"), "the kubeconfig is referenced, not copied: {text}");
+}
+
+#[test]
+fn missing_and_unknown_fields_are_tolerated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        "theme = \"dark\"\nfrom-a-newer-version = 3\n\n[[favourites]]\nkubeconfig = \"/k/a.yaml\"\ncontext = \"a\"\nnote = \"x\"\n\n[future]\nkey = true\n",
+    )
+    .unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
+    assert_eq!(loaded.settings.title_bar, TitleBar::Auto);
+    assert!(loaded.settings.kubeconfigs.is_empty());
+    assert_eq!(loaded.settings.favourites, [Favourite { kubeconfig: "/k/a.yaml".into(), context: "a".into() }]);
+
+    std::fs::write(&path, "").unwrap();
+    assert_eq!(Settings::load(&path), Loaded::default(), "an empty file is the defaults");
+}
+
+#[test]
+fn an_invalid_file_gives_defaults_a_warning_and_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    for bad in ["theme = [not toml", "theme = \"purple\"\n", "kubeconfigs = 7\n"] {
+        std::fs::write(&path, bad).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.settings, Settings::default(), "{bad}");
+        let warning = loaded.warning.expect("a warning");
+        assert!(warning.contains("is not valid"), "{warning}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("settings.toml.invalid")).unwrap(), bad);
+    }
+}
+
+#[test]
+fn kubeconfig_list_has_no_duplicates() {
+    let mut settings = Settings::default();
+    assert!(settings.add_kubeconfig("/a.yaml".into()));
+    assert!(!settings.add_kubeconfig("/a.yaml".into()));
+    assert!(!settings.add_kubeconfig(PathBuf::new()));
+    assert!(settings.add_kubeconfig("/b.yaml".into()));
+    assert_eq!(settings.kubeconfigs, [PathBuf::from("/a.yaml"), PathBuf::from("/b.yaml")]);
+    assert!(settings.remove_kubeconfig(Path::new("/a.yaml")));
+    assert!(!settings.remove_kubeconfig(Path::new("/a.yaml")));
+    assert_eq!(settings.kubeconfigs, [PathBuf::from("/b.yaml")]);
+}
+
+#[test]
+fn favourites_are_keyed_by_file_and_context() {
+    let mut settings = Settings::default();
+    let (one, two) = (Path::new("/k/one.yaml"), Path::new("/k/two.yaml"));
+    assert!(settings.toggle_favourite(one, "dev"));
+    assert!(settings.is_favourite(one, "dev"));
+    assert!(!settings.is_favourite(two, "dev"), "the same context name in another file is another cluster");
+    assert!(!settings.is_favourite(one, "prod"));
+    assert!(settings.toggle_favourite(two, "dev"));
+    assert_eq!(settings.favourites.len(), 2);
+    assert!(!settings.toggle_favourite(one, "dev"));
+    assert!(!settings.is_favourite(one, "dev"));
+    assert!(settings.is_favourite(two, "dev"));
+
+    // Removing a kubeconfig keeps its favourites for when it comes back.
+    settings.add_kubeconfig(two.to_path_buf());
+    settings.remove_kubeconfig(two);
+    assert!(settings.is_favourite(two, "dev"));
+}
+
+#[test]
+fn added_kubeconfigs_join_the_catalog_after_the_defaults() {
+    let catalog = Catalog::from_sources(&[fixture("first.yaml")], &[fixture("closed-port.yaml")]);
+    assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
+    let names: Vec<&str> = catalog.entries().iter().map(|e| e.context.as_str()).collect();
+    assert_eq!(names, ["alpha", "shared", "closed"]);
+    assert_eq!(catalog.get("closed").unwrap().source, fixture("closed-port.yaml"));
+    assert_eq!(catalog.current_context(), Some("alpha"), "a default file keeps the current context");
+    assert_eq!(catalog.files(), [fixture("first.yaml"), fixture("closed-port.yaml")]);
+
+    // Listing a default file again as an extra changes nothing.
+    let same = Catalog::from_sources(&[fixture("first.yaml")], &[fixture("first.yaml")]);
+    assert!(same.warnings().is_empty());
+    assert_eq!(same.entries().len(), 2);
+}
+
+#[test]
+fn a_missing_or_broken_added_kubeconfig_is_a_warning() {
+    let catalog = Catalog::from_sources(&[fixture("first.yaml")], &[fixture("gone.yaml"), fixture("broken.yaml")]);
+    assert_eq!(catalog.entries().len(), 2, "the rest still loads");
+    let warnings = catalog.warnings();
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(warnings[0].path, fixture("gone.yaml"));
+    assert_eq!(warnings[0].message, "the file does not exist");
+    assert_eq!(warnings[1].path, fixture("broken.yaml"));
+
+    // A default path that does not exist stays silent, as before.
+    let quiet = Catalog::from_sources(&[fixture("gone.yaml"), fixture("first.yaml")], &[]);
+    assert!(quiet.warnings().is_empty());
+}
+
+#[test]
+fn contexts_hidden_by_an_earlier_file_are_named() {
+    // second.yaml defines `shared` too; first.yaml wins and says so.
+    let catalog = Catalog::from_sources(&[fixture("first.yaml")], &[fixture("second.yaml")]);
+    let names: Vec<&str> = catalog.entries().iter().map(|e| e.context.as_str()).collect();
+    assert_eq!(names, ["alpha", "shared", "beta", "orphan"]);
+    assert_eq!(catalog.get("shared").unwrap().source, fixture("first.yaml"));
+    assert_eq!(catalog.warnings().len(), 1);
+    assert_eq!(catalog.warnings()[0].path, fixture("second.yaml"));
+    assert_eq!(
+        catalog.warnings()[0].message,
+        "not shown, because an earlier kubeconfig already has a context of the same name: shared"
+    );
+
+    // Between default files the same overlap is ordinary and not reported.
+    let defaults = Catalog::from_sources(&[fixture("first.yaml"), fixture("second.yaml")], &[]);
+    assert!(defaults.warnings().is_empty());
+}

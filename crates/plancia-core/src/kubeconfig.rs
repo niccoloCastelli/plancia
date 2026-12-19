@@ -84,10 +84,30 @@ pub fn paths_from(kubeconfig_env: Option<&OsStr>, home: Option<&Path>) -> Vec<Pa
 ///
 /// This reads files, so call it off the UI thread.
 pub fn load(paths: &[PathBuf]) -> LoadedKubeconfig {
-    let mut loaded = LoadedKubeconfig { searched: paths.to_vec(), ..Default::default() };
+    load_with_extras(paths, &[])
+}
+
+/// [`load`] for the default `paths` followed by `extras`, the files a
+/// person added themself (imported kubeconfigs). The extras are merged
+/// after the defaults, so a default file still wins. Unlike a default
+/// path, an extra that is missing is worth a warning: someone asked for
+/// it. So is an extra whose contexts are hidden because an earlier file
+/// already defines contexts of the same name.
+pub fn load_with_extras(paths: &[PathBuf], extras: &[PathBuf]) -> LoadedKubeconfig {
+    let mut all: Vec<&PathBuf> = Vec::new();
+    for path in paths.iter().chain(extras) {
+        if !path.as_os_str().is_empty() && !all.contains(&path) {
+            all.push(path);
+        }
+    }
+    let mut loaded = LoadedKubeconfig { searched: all.iter().map(|p| (*p).clone()).collect(), ..Default::default() };
     let mut merged: Option<Kubeconfig> = None;
-    for path in paths {
+    for path in all {
+        let extra = extras.contains(path) && !paths.contains(path);
         if !path.exists() {
+            if extra {
+                loaded.warnings.push(LoadWarning { path: path.clone(), message: "the file does not exist".into() });
+            }
             continue;
         }
         let config = match Kubeconfig::read_from(path) {
@@ -109,8 +129,21 @@ pub fn load(paths: &[PathBuf]) -> LoadedKubeconfig {
                 }
             },
         };
+        let mut hidden = Vec::new();
         for name in contexts {
-            loaded.context_sources.entry(name).or_insert_with(|| path.clone());
+            match loaded.context_sources.get(&name) {
+                Some(_) => hidden.push(name),
+                None => {
+                    loaded.context_sources.insert(name, path.clone());
+                }
+            }
+        }
+        if extra && !hidden.is_empty() {
+            let message = format!(
+                "not shown, because an earlier kubeconfig already has a context of the same name: {}",
+                hidden.join(", ")
+            );
+            loaded.warnings.push(LoadWarning { path: path.clone(), message });
         }
         loaded.files.push(path.clone());
     }

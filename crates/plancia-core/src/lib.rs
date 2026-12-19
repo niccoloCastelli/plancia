@@ -24,6 +24,7 @@ pub mod kubeconfig;
 pub mod object;
 pub mod path;
 pub mod session;
+pub mod settings;
 pub mod store;
 pub mod view;
 pub mod yaml;
@@ -31,6 +32,7 @@ pub mod yaml;
 pub use catalog::{Catalog, ClusterEntry, ConnectionState, display_path};
 pub use kubeconfig::{LoadWarning, LoadedKubeconfig};
 pub use session::{ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ServerVersion, SessionError};
+pub use settings::{Favourite, Settings, ThemeChoice, TitleBar};
 
 pub use discovery::{ApiCatalog, ResourceKind};
 pub use kube::api::DynamicObject;

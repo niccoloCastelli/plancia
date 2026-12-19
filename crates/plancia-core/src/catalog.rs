@@ -82,6 +82,18 @@ impl Catalog {
         Self::from_loaded(kubeconfig::load(paths))
     }
 
+    /// Load the catalog from the default kubeconfig locations followed by
+    /// `extras`, the kubeconfig files added in the settings.
+    pub fn load_with_extras(extras: &[PathBuf]) -> Self {
+        Self::from_sources(&kubeconfig::default_paths(), extras)
+    }
+
+    /// Load the catalog from `paths` followed by the added files `extras`
+    /// ([`kubeconfig::load_with_extras`]).
+    pub fn from_sources(paths: &[PathBuf], extras: &[PathBuf]) -> Self {
+        Self::from_loaded(kubeconfig::load_with_extras(paths, extras))
+    }
+
     pub fn from_loaded(loaded: LoadedKubeconfig) -> Self {
         let LoadedKubeconfig { kubeconfig, searched, files, context_sources, warnings } = loaded;
         let current_context = kubeconfig.current_context.clone().filter(|c| !c.is_empty());

@@ -1,0 +1,196 @@
+//! The settings file: what a person chose in the app and wants kept.
+//!
+//! It lives at `$XDG_CONFIG_HOME/plancia/settings.toml`, or
+//! `~/.config/plancia/settings.toml` when that variable is not set. A
+//! missing file means default settings; fields the file does not have take
+//! their defaults and fields this version does not know are ignored, so
+//! older and newer versions can read each other's files. Saving writes a
+//! temporary file next to it and renames it over the old one.
+//!
+//! An imported kubeconfig is remembered by its path only. Credentials stay
+//! in the kubeconfig file and are never copied here.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Light, dark, or whatever the desktop uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Who draws the window's title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBar {
+    /// Plancia's own bar everywhere except macOS.
+    #[default]
+    Auto,
+    /// Plancia's own bar with the menus and window buttons in it.
+    Custom,
+    /// The desktop's title bar, with Plancia's menu bar under it.
+    System,
+}
+
+impl TitleBar {
+    /// Whether the app draws the bar itself (no desktop decorations).
+    pub fn is_custom(self) -> bool {
+        match self {
+            TitleBar::Auto => !cfg!(target_os = "macos"),
+            TitleBar::Custom => true,
+            TitleBar::System => false,
+        }
+    }
+}
+
+/// A cluster marked as favourite: a context and the kubeconfig file that
+/// defines it. The pair stays the same across restarts and reloads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Favourite {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    #[serde(rename = "title-bar")]
+    pub title_bar: TitleBar,
+    /// Kubeconfig files added in the app, read after the default ones.
+    pub kubeconfigs: Vec<PathBuf>,
+    pub favourites: Vec<Favourite>,
+}
+
+/// What [`Settings::load`] found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// Set when the file exists but could not be used; the settings are
+    /// then the defaults. A message for the user.
+    pub warning: Option<String>,
+}
+
+/// The settings file for this process.
+pub fn default_path() -> Option<PathBuf> {
+    path_from(std::env::var_os("XDG_CONFIG_HOME").as_deref().map(Path::new), std::env::home_dir().as_deref())
+}
+
+/// [`default_path`] with the environment passed in. A relative or empty
+/// `XDG_CONFIG_HOME` is ignored, as the XDG specification says.
+pub fn path_from(xdg_config_home: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let base = match xdg_config_home.filter(|p| p.is_absolute()) {
+        Some(dir) => dir.to_path_buf(),
+        None => home?.join(".config"),
+    };
+    Some(base.join("plancia").join("settings.toml"))
+}
+
+impl Settings {
+    /// Read the settings at `path`. Never fails: a missing file gives the
+    /// defaults, and so does an unreadable or invalid one, with a warning.
+    /// An invalid file is first copied to `settings.toml.invalid`, so the
+    /// next save does not destroy what was in it.
+    pub fn load(path: &Path) -> Loaded {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
+            Err(err) => {
+                return Loaded {
+                    settings: Settings::default(),
+                    warning: Some(format!("the settings file {} could not be read: {err}", path.display())),
+                };
+            }
+        };
+        match toml::from_str::<Settings>(&text) {
+            Ok(settings) => Loaded { settings, warning: None },
+            Err(err) => {
+                let backup = invalid_copy_path(path);
+                let kept = match std::fs::copy(path, &backup) {
+                    Ok(_) => format!("a copy was kept at {}", backup.display()),
+                    Err(_) => "it will be replaced the next time settings change".to_string(),
+                };
+                let reason = err.message().to_string();
+                Loaded {
+                    settings: Settings::default(),
+                    warning: Some(format!(
+                        "the settings file {} is not valid ({reason}), so default settings are used; {kept}",
+                        path.display()
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Write the settings to `path`, creating its folder. The file is
+    /// replaced in one step, so a crash never leaves half a file.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        write_atomic(path, dir, text.as_bytes())
+    }
+
+    /// Remember a kubeconfig file. Returns `false` if it was already there.
+    /// The path should be absolute; it is stored as given.
+    pub fn add_kubeconfig(&mut self, path: PathBuf) -> bool {
+        if path.as_os_str().is_empty() || self.kubeconfigs.contains(&path) {
+            return false;
+        }
+        self.kubeconfigs.push(path);
+        true
+    }
+
+    /// Forget a kubeconfig file. Favourites that point into it are kept:
+    /// they show again if the file comes back. Returns `false` if the file
+    /// was not in the list.
+    pub fn remove_kubeconfig(&mut self, path: &Path) -> bool {
+        let before = self.kubeconfigs.len();
+        self.kubeconfigs.retain(|p| p != path);
+        self.kubeconfigs.len() != before
+    }
+
+    pub fn is_favourite(&self, kubeconfig: &Path, context: &str) -> bool {
+        self.favourites.iter().any(|f| f.kubeconfig == kubeconfig && f.context == context)
+    }
+
+    /// Mark or unmark a cluster as favourite. Returns whether it is one now.
+    pub fn toggle_favourite(&mut self, kubeconfig: &Path, context: &str) -> bool {
+        if self.is_favourite(kubeconfig, context) {
+            self.favourites.retain(|f| !(f.kubeconfig == kubeconfig && f.context == context));
+            false
+        } else {
+            self.favourites.push(Favourite { kubeconfig: kubeconfig.to_path_buf(), context: context.to_string() });
+            true
+        }
+    }
+}
+
+fn invalid_copy_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".invalid");
+    path.with_file_name(name)
+}
+
+/// Temporary file in the same folder, flushed to disk, then renamed.
+fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp{}", std::process::id()));
+    let temporary = dir.join(name);
+    let result = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
