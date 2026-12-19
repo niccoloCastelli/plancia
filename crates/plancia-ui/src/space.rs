@@ -49,3 +49,12 @@ pub const BADGE_DOT: f32 = 12.0;
 pub const RAIL_MARKER: f32 = 3.0;
 /// Opacity of an avatar that stands for a cluster that is not open.
 pub const DIM_ALPHA: f32 = 0.45;
+/// Accordion navigation: the left padding of a group row, of a top-level
+/// item (its icon under the group icons) and of an item inside a group
+/// (its icon under the group name); the gap between chevron, icon and
+/// label; and the gap between rows.
+pub const NAV_INDENT_GROUP: f32 = 6.0;
+pub const NAV_INDENT_ITEM: f32 = 26.0;
+pub const NAV_INDENT_CHILD: f32 = 34.0;
+pub const NAV_GAP: f32 = 6.0;
+pub const NAV_ROW_GAP: f32 = 2.0;
