@@ -761,6 +761,8 @@ fn every_listed_kind_is_reachable_from_the_sidebar() {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(FakeApiServer::start(small_cluster()));
     let (mut app, id) = connected(&runtime, &server);
+    // Wide enough for every label: a narrower left menu cuts the long ones.
+    app.settings.sidebar_width = 360;
     let catalog = app.tab(id).unwrap().browser.catalog().unwrap().clone();
     let mut reached = 0;
     for section in Section::ALL.into_iter().filter(|s| s.is_group()) {
@@ -1013,6 +1015,8 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(FakeApiServer::start(small_cluster()));
     let (mut app, id) = connected(&runtime, &server);
+    // Wide enough for the longest kind: a narrower left menu cuts it.
+    app.settings.sidebar_width = 360;
 
     // Custom Resources lists the custom kinds by API group, then the
     // built-in kinds no other section has.
