@@ -37,7 +37,8 @@ pub fn side_panel<'a, M: Clone + 'a>(
         .wrapping(Wrapping::None)
         .into();
     let name = if cut { tip::tip(theme, name, title) } else { name };
-    let heading = column![name, meta.into()].spacing(SPACE_1).width(Length::Fill);
+    // A long namespace or status is cut at the edge, not drawn over it.
+    let heading = container(column![name, meta.into()].spacing(SPACE_1)).width(Length::Fill).clip(true);
     let header = row![heading, widget::icon_button(theme, Icon::Close, "Close", Some(on_close))]
         .spacing(SPACE_3)
         .align_y(Alignment::Start)
@@ -87,33 +88,50 @@ pub fn sections<'a, M: 'a>(theme: &'a Theme, sections: impl IntoIterator<Item = 
         .into()
 }
 
-/// Key and value pairs as chips that wrap, for labels and annotations.
-/// A chip longer than `max_chars` characters is cut, so it fits the panel.
-/// With `on_copy`, pressing a chip sends the whole `key=value`, uncut.
+/// The horizontal padding inside a chip and the border on each side.
+const CHIP_PADDING: f32 = 6.0;
+
+/// The room the sections of a side panel `panel` pixels wide have for
+/// their content: the panel less the padding of [`sections`] on each side.
+pub fn body_width(panel: f32) -> f32 {
+    (panel - 2.0 * SPACE_4).max(0.0)
+}
+
+/// The text of a chip of [`pairs`] in `width` pixels of room: whole, or
+/// cut and ended with an ellipsis. The flag says it was cut.
+pub fn chip_label(whole: &str, width: f32) -> (String, bool) {
+    let advance = TABLE_HEADER * crate::table::MONO_ADVANCE;
+    let room = (width - 2.0 * (CHIP_PADDING + BORDER_WIDTH)).max(advance);
+    let (shown, cut) = crate::table::fit(whole.into(), room, advance);
+    (shown.into_owned(), cut)
+}
+
+/// Key and value pairs as chips that wrap, for labels and annotations, in
+/// `width` pixels of room ([`body_width`] in a side panel). A chip is never
+/// wider than that: a longer one is cut with an ellipsis and shows the
+/// whole text in a tooltip. With `on_copy`, pressing a chip sends the whole
+/// `key=value`, uncut.
 pub fn pairs<'a, M: Clone + 'a>(
     theme: &'a Theme,
     pairs: impl IntoIterator<Item = (String, String)>,
-    max_chars: usize,
+    width: f32,
     on_copy: Option<&dyn Fn(String) -> M>,
 ) -> Element<'a, M> {
     let chips: Vec<Element<'a, M>> = pairs
         .into_iter()
         .map(|(key, value)| {
             let whole = if value.is_empty() { key } else { format!("{key}={value}") };
-            let label = if whole.chars().count() > max_chars {
-                format!("{}...", whole.chars().take(max_chars.saturating_sub(3)).collect::<String>())
-            } else {
-                whole.clone()
-            };
+            let (label, cut) = chip_label(&whole, width);
             let label = text(label).size(TABLE_HEADER).font(font::MONO).wrapping(Wrapping::None);
-            match on_copy {
+            let chip: Element<'a, M> = match on_copy {
                 Some(on_copy) => button(label)
-                    .padding(Padding::from([2.0, 6.0]))
+                    .padding(Padding::from([2.0, CHIP_PADDING]))
                     .style(style::tag_button(theme))
-                    .on_press(on_copy(whole))
+                    .on_press(on_copy(whole.clone()))
                     .into(),
-                None => container(label).padding(Padding::from([2.0, 6.0])).style(style::tag(theme)).into(),
-            }
+                None => container(label).padding(Padding::from([2.0, CHIP_PADDING])).style(style::tag(theme)).into(),
+            };
+            if cut { tip::tip(theme, chip, whole) } else { chip }
         })
         .collect();
     if chips.is_empty() {

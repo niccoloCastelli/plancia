@@ -41,7 +41,7 @@ const MIN_FILL: f32 = 48.0;
 /// size, a little on the wide side so that cut text never overflows.
 const UI_ADVANCE: f32 = 0.53;
 /// The advance of a character of the monospace font.
-const MONO_ADVANCE: f32 = 0.6;
+pub(crate) const MONO_ADVANCE: f32 = 0.6;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ColumnWidth {

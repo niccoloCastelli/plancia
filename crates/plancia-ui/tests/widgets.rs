@@ -364,18 +364,29 @@ fn detail_widgets_show_their_data() -> Result<(), Error> {
     let body = detail::sections(
         theme,
         [
-            detail::section(theme, "Labels", detail::pairs(theme, pairs, 20, None)),
-            detail::section(theme, "Annotations", detail::pairs(theme, [], 20, None)),
+            detail::section(theme, "Labels", detail::pairs(theme, pairs, detail::body_width(360.0), None)),
+            detail::section(theme, "Annotations", detail::pairs(theme, [], detail::body_width(360.0), None)),
             detail::section(theme, "Conditions", detail::conditions(theme, conditions)),
         ],
     );
     let meta = detail::meta_line(theme, None, "Pod", Some("shop".into()), Some((Status::Ok, "Running".into())));
-    let panel: Element<'_, &str> = detail::side_panel(theme, "web-1", meta, 460.0, "close", body);
+    // The panel at its narrowest: every chip stays inside the body, with
+    // the same padding at the right as at the left.
+    let panel: Element<'_, &str> =
+        iced::widget::container(detail::side_panel(theme, "web-1", meta, 360.0, "close", body)).width(360.0).into();
     let mut ui = simulator(panel);
     for text in ["Pod", "in shop", "Running", "web-1", "Labels", "app=web", "flag", "None", "Ready", "True", "3d ago"] {
         ui.find(text).unwrap_or_else(|_| panic!("the panel should show {text}"));
     }
-    ui.find(format!("note={}...", "x".repeat(12)).as_str())?;
+    let (cut, was_cut) = detail::chip_label(&format!("note={}", "x".repeat(200)), detail::body_width(360.0));
+    assert!(was_cut && cut.ends_with('\u{2026}'));
+    let chip = ui.find(cut.as_str())?.bounds();
+    let label = ui.find("app=web")?.bounds();
+    let left = label.x - 6.0;
+    assert!((left - plancia_ui::space::SPACE_4).abs() < 0.5, "chips start at the padding: {left}");
+    let right = chip.x + chip.width + 6.0;
+    assert!(right <= 360.0 - plancia_ui::space::SPACE_4 + 0.5, "the long chip ends at {right} of 360");
+
     ui.find("KubeletReady: kubelet is posting ready status")?;
     Ok(())
 }

@@ -1517,7 +1517,8 @@ fn rows_are_selected_with_the_pointer_and_the_keyboard() {
     // Enter opens the panel; then it follows the arrows.
     press(&mut app, Named::Enter, Modifiers::default());
     assert_eq!(panel(&app), Some(name(&app, 0)));
-    let _ = app.update(Message::SelectRow(id, 0));
+    // (Back in the table without pressing the row, which would close it.)
+    app.shell.focus.pointer(crate::keys::TABLE);
     press(&mut app, Named::ArrowDown, Modifiers::default());
     assert_eq!(panel(&app), Some(name(&app, 1)));
 
@@ -1948,4 +1949,40 @@ fn the_resource_view_leaves_the_shells_shortcuts_alone() {
 
     // The reserved ones are the view's.
     assert!(keys::is_reserved(Command::NamespaceChecklist) && keys::is_reserved(Command::FoldYaml));
+}
+
+#[test]
+fn pressing_the_open_row_again_closes_its_panel() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let open = |app: &App| app.tab(id).unwrap().browser.detail.as_ref().map(|detail| detail.key.name.clone());
+    let selected = |app: &App| list(app, id).selected_rows().len();
+    let hold = |app: &mut App, modifiers| {
+        let _ = app.update(Message::Browse(id, Action::Modifiers(modifiers)));
+    };
+
+    let _ = app.update(Message::SelectRow(id, 2));
+    let name = open(&app).expect("the first press opens the panel");
+    // The second press closes it and the row stays selected.
+    let _ = app.update(Message::SelectRow(id, 2));
+    assert_eq!(open(&app), None);
+    assert_eq!(selected(&app), 1);
+    // The third opens it again; a press on another row moves the panel.
+    let _ = app.update(Message::SelectRow(id, 2));
+    assert_eq!(open(&app), Some(name.clone()));
+    let _ = app.update(Message::SelectRow(id, 3));
+    assert!(open(&app).is_some_and(|other| other != name));
+
+    // Ctrl and Shift keep their meaning: they change the selection.
+    hold(&mut app, iced::keyboard::Modifiers::CTRL);
+    let _ = app.update(Message::SelectRow(id, 3));
+    assert_eq!(selected(&app), 0);
+    let _ = app.update(Message::SelectRow(id, 3));
+    assert_eq!(selected(&app), 1);
+    hold(&mut app, iced::keyboard::Modifiers::SHIFT);
+    let _ = app.update(Message::SelectRow(id, 5));
+    assert_eq!(selected(&app), 3);
 }

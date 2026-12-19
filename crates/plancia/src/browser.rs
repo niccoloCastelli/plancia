@@ -1172,7 +1172,8 @@ impl Browser {
     }
 
     /// The row at a display position was pressed. Alone it selects that
-    /// row and opens the side panel; with Ctrl it adds or removes the row;
+    /// row and opens the side panel, or closes it if it shows that row
+    /// already; with Ctrl it adds or removes the row;
     /// with Shift it selects the range from the last row pressed.
     pub fn select(&mut self, position: usize, now: i64) -> Effect {
         let Some(list) = &mut self.list else { return Effect::None };
@@ -1186,9 +1187,15 @@ impl Browser {
             }
             list.anchor = Some(key.clone());
         } else {
+            // A press on the row whose panel is open closes the panel;
+            // the row stays selected, and another press opens it again.
+            let open_here = self.panel_open && self.detail.as_ref().is_some_and(|detail| detail.key == key);
             list.selection = BTreeSet::from([key.clone()]);
             list.anchor = Some(key.clone());
-            self.panel_open = true;
+            self.panel_open = !open_here;
+            if open_here && let Some(detail) = self.detail.take() {
+                self.detail_tab = detail.tab;
+            }
         }
         list.current = Some(key);
         self.focus_want = Some(FocusWant::TableByPointer);

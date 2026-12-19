@@ -679,7 +679,7 @@ impl Gallery {
                         detail::pairs(
                             t,
                             labels.map(|(k, v)| (k.to_string(), v.to_string())),
-                            54,
+                            detail::body_width(self.drawer.width_in(PAGE_WIDTH)),
                             Some(&|_| Message::Pressed("Copy")),
                         ),
                     ),

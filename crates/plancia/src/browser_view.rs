@@ -32,9 +32,6 @@ pub const ALL_NAMESPACES: &str = "All namespaces";
 /// its padding, the eyebrow, the gap and the field.
 const NAMESPACE_FOOTER: f32 = 62.0;
 
-/// The longest label or annotation chip that fits the detail panel.
-const PAIR_CHARS: usize = 54;
-
 /// A level of the core's status vocabulary as the widget library's.
 pub fn status_of(level: Level) -> Status {
     match level {
@@ -554,7 +551,7 @@ impl App {
             DetailState::Ready => {}
         }
         let content: Element<'a, Message> = match panel.tab {
-            DetailTab::Summary => self.detail_summary(id, panel),
+            DetailTab::Summary => self.detail_summary(id, panel, width),
             DetailTab::Yaml => container(code::code_view(
                 t,
                 &panel.yaml,
@@ -580,7 +577,7 @@ impl App {
         detail::side_panel(t, panel.key.name.clone(), meta, width, Message::CloseDetail(id), column![head, content])
     }
 
-    fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail) -> Element<'a, Message> {
+    fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         let summary = &panel.summary;
         let ago = |at: i64| format!("{} ago", age(self.now - at));
@@ -618,10 +615,12 @@ impl App {
         });
         // Pressing a label or an annotation copies it whole.
         let copy = move |text: String| Message::Browse(id, Action::Copy(text));
+        // A chip is never wider than the body of the panel.
+        let room = detail::body_width(width);
         let mut sections = vec![
             detail::section(t, "Properties", detail::fields(t, properties)),
-            detail::section(t, "Labels", detail::pairs(t, summary.labels.clone(), PAIR_CHARS, Some(&copy))),
-            detail::section(t, "Annotations", detail::pairs(t, summary.annotations.clone(), PAIR_CHARS, Some(&copy))),
+            detail::section(t, "Labels", detail::pairs(t, summary.labels.clone(), room, Some(&copy))),
+            detail::section(t, "Annotations", detail::pairs(t, summary.annotations.clone(), room, Some(&copy))),
         ];
         if panel.state == DetailState::Ready {
             sections.push(detail::section(t, "Conditions", detail::conditions(t, conditions)));
