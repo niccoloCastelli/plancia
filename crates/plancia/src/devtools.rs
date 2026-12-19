@@ -322,6 +322,16 @@ mod enabled {
             return;
         }
         let total: f64 = intervals.iter().sum();
+        // Where the slow frames fall tells a slow start from a hitch mid-run.
+        let late: Vec<String> = intervals
+            .iter()
+            .enumerate()
+            .filter(|(_, ms)| **ms > 25.0)
+            .map(|(frame, ms)| format!("#{frame} {ms:.1} ms"))
+            .collect();
+        if !late.is_empty() {
+            eprintln!("bench: slow frames: {}", late.join(", "));
+        }
         intervals.sort_by(f64::total_cmp);
         let at = |q: f64| intervals[((intervals.len() - 1) as f64 * q).round() as usize];
         let slow = intervals.iter().filter(|ms| **ms > 25.0).count();

@@ -21,7 +21,8 @@ use plancia_ui::widget;
 use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, empty, font, input, picker, toast};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id, yaml_id};
-use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, List};
+use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, FocusWant, List};
+use crate::keys;
 use crate::section::Section;
 
 /// What the namespace picker says when nothing is chosen.
@@ -178,6 +179,15 @@ impl App {
         )
     }
 
+    /// The namespace picker of a collapsed left menu: a small button with
+    /// how many namespaces are chosen.
+    pub(crate) fn compact_namespace_picker<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
+        let open = Message::Browse(tab.id, Action::Namespaces(picker::Event::Open));
+        let button =
+            picker::compact(self.theme(), &tab.browser.namespaces, ALL_NAMESPACES, tab.browser.picker.open, open);
+        container(button).center_x(Length::Fill).into()
+    }
+
     /// Put the open menu of the namespace picker over `content`, the view
     /// of a cluster: at the bottom left, above the picker's field at the
     /// foot of the sidebar, lying over the page. A press anywhere else
@@ -324,7 +334,9 @@ impl App {
         }
         let body: Element<'a, Message> = if list.len() > 0 {
             let now = self.now;
-            let keyboard = tab.browser.table_focused && tab.browser.keyboard_used;
+            let ring = self.shows_ring(keys::TABLE);
+            // A row's own menu does not take the selection's colour away.
+            let focused = self.shell.focus.is_current(keys::TABLE) || tab.browser.context.is_some();
             Table::new(t, &list.columns, list.len(), move |position| cells(list, position, now))
                 .offset(list.offset)
                 .sort(list.shown_sort())
@@ -337,8 +349,8 @@ impl App {
                 })
                 .on_hover(move |hovered| Message::Browse(id, Action::TableHover(hovered)))
                 .on_resize(move |column, event| Message::Browse(id, Action::Resize(column, event)))
-                .focused(tab.browser.table_focused)
-                .ring(list.current_position().filter(|_| keyboard))
+                .focused(focused)
+                .ring(list.current_position().filter(|_| ring))
                 .refreshing(list.is_refreshing())
                 .id(table_id())
                 .on_sort(move |column| Message::SortBy(id, column))
@@ -615,5 +627,82 @@ impl App {
             sections.push(detail::section(t, "Conditions", detail::conditions(t, conditions)));
         }
         detail::sections(t, sections)
+    }
+}
+
+/// The keyboard of the resource view, on the focus it shares with the shell.
+impl App {
+    /// A key for a pop-up of the view or one of its own shortcuts, before
+    /// the shell's shortcuts and the focused region see it; `None` when it
+    /// is not for the view.
+    pub(crate) fn key_in_browser(
+        &mut self,
+        key: &iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+        captured: bool,
+    ) -> Option<iced::Task<Message>> {
+        let tab = self.active_tab().filter(|tab| tab.section.browses())?;
+        if !tab.browser.takes_key(key, modifiers, captured) {
+            return None;
+        }
+        Some(self.update(Message::Browse(tab.id, Action::Key(key.clone(), modifiers))))
+    }
+
+    /// A key while the table or the side panel has focus.
+    pub(crate) fn key_in_browser_region(
+        &mut self,
+        region: plancia_ui::focus::Region,
+        key: &iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+    ) -> iced::Task<Message> {
+        use iced::keyboard::Key;
+        use iced::keyboard::key::Named;
+        let Some(id) = self.active_tab().map(|tab| tab.id) else { return iced::Task::none() };
+        if region == keys::SIDE_PANEL {
+            // Left and Right move the panel's edge, as on its handle.
+            let step = match key.as_ref() {
+                Key::Named(Named::ArrowLeft) => DRAWER_KEY_STEP,
+                Key::Named(Named::ArrowRight) => -DRAWER_KEY_STEP,
+                _ => return iced::Task::none(),
+            };
+            self.shell.focus.used_keyboard();
+            return self.update(Message::Browse(id, Action::Drawer(drawer::Event::Step(step))));
+        }
+        let moves = matches!(
+            key.as_ref(),
+            Key::Named(Named::ArrowDown | Named::ArrowUp | Named::Home | Named::End | Named::Enter)
+        );
+        if moves {
+            self.shell.focus.used_keyboard();
+        }
+        self.update(Message::Browse(id, Action::TableKey(key.clone(), modifiers)))
+    }
+
+    /// Move the shared focus where the resource view asked, and bring it
+    /// in line with what is on screen. Runs after every message.
+    pub(crate) fn settle_focus(&mut self) {
+        let want = self.tabs.iter_mut().filter_map(|tab| tab.browser.focus_want.take()).next_back();
+        let focus = &self.shell.focus;
+        let ring = focus.current().is_some_and(|region| focus.shows_ring(region));
+        let in_popup = focus.in_popup();
+        let focus = &mut self.shell.focus;
+        match want {
+            // Before the regions are brought up to date: closing the side
+            // panel drops its region, and the ring would go with it.
+            Some(FocusWant::Table) if !in_popup && ring => focus.keyboard(keys::TABLE),
+            Some(FocusWant::Table | FocusWant::TableByPointer) if !in_popup => focus.pointer(keys::TABLE),
+            Some(FocusWant::Header) if !in_popup => focus.pointer(keys::VIEW_HEADER),
+            _ => {}
+        }
+        self.sync_focus();
+        let focus = &mut self.shell.focus;
+        if focus.in_popup() || !focus.order().contains(&keys::SIDE_PANEL) {
+            return;
+        }
+        match want {
+            Some(FocusWant::Panel) => focus.keyboard(keys::SIDE_PANEL),
+            Some(FocusWant::PanelByPointer) => focus.pointer(keys::SIDE_PANEL),
+            _ => {}
+        }
     }
 }

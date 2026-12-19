@@ -107,3 +107,6 @@ pub const COMPACT_PICKER: f32 = 32.0;
 pub const FIELD_KEY_WIDTH: f32 = 120.0;
 /// Side of the copy button beside a value.
 pub const COPY_BUTTON: f32 = 20.0;
+
+/// How far Left and Right move the edge of the side panel.
+pub const DRAWER_KEY_STEP: f32 = 16.0;

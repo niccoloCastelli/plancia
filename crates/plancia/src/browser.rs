@@ -585,6 +585,21 @@ fn fold(detail: &mut Detail, fold: bool) -> Effect {
     Effect::None
 }
 
+/// Where the keyboard should go next, as the view sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusWant {
+    /// Back to the table, with the ring if it was showing.
+    Table,
+    /// A row was pressed.
+    TableByPointer,
+    /// The side panel, opened with the keyboard.
+    Panel,
+    /// Something in the side panel was pressed.
+    PanelByPointer,
+    /// The filter or another control of the view header.
+    Header,
+}
+
 /// A command of the context menu of the list. They come in a fixed order:
 /// opening, copying, changing, and deleting last; only copying exists yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -629,8 +644,10 @@ pub enum Effect {
 pub enum Action {
     /// The namespace picker of the cluster.
     Namespaces(picker::Event),
-    /// A key no widget used was pressed, with the modifiers held.
+    /// A key for a pop-up of the view or one of its own shortcuts.
     Key(keyboard::Key, keyboard::Modifiers),
+    /// A key pressed while the table has focus.
+    TableKey(keyboard::Key, keyboard::Modifiers),
     /// The modifiers held changed; a press on a row reads them.
     Modifiers(keyboard::Modifiers),
     /// The table scrolled to this offset, showing this much height.
@@ -698,11 +715,9 @@ pub struct Browser {
     pub picker: picker::State,
     /// The names the picker offers, taken when it opens.
     pub namespace_names: Vec<String>,
-    /// The table has the keyboard: the last thing used was a row, not the
-    /// filter field, the drawer or the picker.
-    pub table_focused: bool,
-    /// The keyboard moved the current row last, so it shows a focus ring.
-    pub keyboard_used: bool,
+    /// Where the keyboard should go after what just happened; the app
+    /// takes it and moves the focus it shares with the shell.
+    pub focus_want: Option<FocusWant>,
     /// The modifiers held, for Ctrl and Shift presses on rows.
     pub modifiers: keyboard::Modifiers,
     /// The side panel is wanted: a row was pressed or Enter was.
@@ -742,8 +757,7 @@ impl Default for Browser {
             namespaces: BTreeSet::new(),
             picker: picker::State::default(),
             namespace_names: Vec::new(),
-            table_focused: true,
-            keyboard_used: false,
+            focus_want: None,
             modifiers: keyboard::Modifiers::default(),
             panel_open: false,
             detail_tab: DetailTab::Summary,
@@ -875,6 +889,8 @@ impl Browser {
         let keeps_focus = matches!(
             action,
             Action::Key(..)
+                | Action::TableKey(..)
+                | Action::Namespaces(_)
                 | Action::Modifiers(_)
                 | Action::TableScrolled(..)
                 | Action::Pointer(_)
@@ -894,7 +910,8 @@ impl Browser {
                 | Action::HoverToast(..)
         );
         if !keeps_focus {
-            self.table_focused = false;
+            // The rest is pressed in the side panel when there is one.
+            self.focus_want = Some(if self.detail.is_some() { FocusWant::PanelByPointer } else { FocusWant::Header });
         }
         match action {
             Action::Namespaces(event) => {
@@ -910,6 +927,7 @@ impl Browser {
                 }
             }
             Action::Key(key, modifiers) => self.key(key, modifiers, names, now),
+            Action::TableKey(key, modifiers) => self.table_key(key, modifiers, now),
             Action::Modifiers(modifiers) => {
                 self.modifiers = modifiers;
                 Effect::None
@@ -936,7 +954,7 @@ impl Browser {
                         list.anchor = Some(key.clone());
                     }
                     list.current = Some(key);
-                    self.table_focused = true;
+                    self.focus_want = Some(FocusWant::TableByPointer);
                     self.context = Some(ContextMenu { at: self.pointer, highlighted: None });
                 }
                 self.sync_detail(now)
@@ -1066,7 +1084,7 @@ impl Browser {
     }
 
     pub fn set_filter(&mut self, filter: String) {
-        self.table_focused = false;
+        self.focus_want = Some(FocusWant::Header);
         if let Some(list) = &mut self.list {
             list.filter = filter.trim().to_lowercase();
             list.reorder();
@@ -1166,8 +1184,7 @@ impl Browser {
             self.panel_open = true;
         }
         list.current = Some(key);
-        self.table_focused = true;
-        self.keyboard_used = false;
+        self.focus_want = Some(FocusWant::TableByPointer);
         self.context = None;
         self.sync_detail(now)
     }
@@ -1354,9 +1371,39 @@ impl Browser {
             }
             return self.sync_detail(now);
         }
-        if !self.table_focused {
-            return Effect::None;
+        Effect::None
+    }
+
+    /// Whether a pop-up of the view is open: the namespace list, the
+    /// column chooser or the menu of a row. It has the keys while it is.
+    pub fn popup_open(&self) -> bool {
+        self.picker.open || self.chooser.is_some() || self.context.is_some()
+    }
+
+    /// Whether [`Action::Key`] is for this key: a pop-up is open, or it is
+    /// a shortcut of the view. `captured` when a text field took the key.
+    pub fn takes_key(&self, key: &keyboard::Key, modifiers: keyboard::Modifiers, captured: bool) -> bool {
+        use keyboard::Key;
+        use keyboard::key::Named;
+        let chord = modifiers.command() && modifiers.shift();
+        match key.as_ref() {
+            Key::Character("n" | "N") if chord => true,
+            Key::Character("[" | "{" | "]" | "}") if chord => {
+                self.detail.as_ref().is_some_and(|detail| detail.tab == DetailTab::Yaml)
+            }
+            // A shortcut of the app still works over a pop-up.
+            _ if self.popup_open() => !modifiers.command(),
+            Key::Named(Named::Escape) => {
+                !captured && (self.detail.is_some() || self.list.as_ref().is_some_and(|l| !l.selection.is_empty()))
+            }
+            _ => false,
         }
+    }
+
+    /// A key pressed while the table has focus.
+    fn table_key(&mut self, key: keyboard::Key, modifiers: keyboard::Modifiers, now: i64) -> Effect {
+        use keyboard::Key;
+        use keyboard::key::Named;
         let Some(list) = &mut self.list else { return Effect::None };
         let last = list.len().saturating_sub(1);
         let here = list.current_position();
@@ -1378,7 +1425,6 @@ impl Browser {
                 list.anchor = Some(key.clone());
             }
             list.current = Some(key);
-            self.keyboard_used = true;
             let scroll = list.offset_showing(position);
             let effect = self.sync_detail(now);
             return match (effect, scroll) {
@@ -1390,7 +1436,7 @@ impl Browser {
             Key::Named(Named::Enter) if !list.selection.is_empty() => {
                 // Enter opens the panel and the keyboard goes with it.
                 self.panel_open = true;
-                self.table_focused = false;
+                self.focus_want = Some(FocusWant::Panel);
                 self.sync_detail(now)
             }
             Key::Character("a") if modifiers.command() => {
@@ -1421,7 +1467,7 @@ impl Browser {
             self.detail_tab = detail.tab;
         }
         self.panel_open = false;
-        self.table_focused = true;
+        self.focus_want = Some(FocusWant::Table);
     }
 
     /// The whole object the detail panel asked for arrived.

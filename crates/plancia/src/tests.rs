@@ -1302,7 +1302,8 @@ fn the_namespace_picker_searches_and_checks() {
 
     // The keyboard: Down twice from "all" is the second name, Enter
     // checks it and closes.
-    let key = |named| Message::Browse(id, Action::Key(iced::keyboard::Key::Named(named), Default::default()));
+    let key =
+        |named| Message::Shell(crate::shell::Msg::Key(iced::keyboard::Key::Named(named), Default::default(), false));
     let _ = app.update(key(iced::keyboard::key::Named::ArrowDown));
     let _ = app.update(key(iced::keyboard::key::Named::ArrowDown));
     let _ = app.update(pick(picker::Event::Confirm));
@@ -1405,10 +1406,10 @@ fn text_can_be_selected_or_copied_and_yaml_folds() {
     shows(&app, &["Pod", "in batch", &name]);
 
     // Escape closes the drawer; the row keeps the selection and the keyboard.
-    let escape = Action::Key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), Default::default());
-    let _ = app.update(Message::Browse(id, escape));
+    let escape = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(escape, Default::default(), false)));
     assert!(app.tab(id).unwrap().browser.detail.is_none());
-    assert!(app.tab(id).unwrap().browser.table_focused);
+    assert!(app.shell.focus.is_current(crate::keys::TABLE));
     let _ = app.update(Message::SelectRow(id, 0));
 
     // The YAML: selectable, read-only, copied whole, and its blocks fold.
@@ -1463,7 +1464,7 @@ fn rows_are_selected_with_the_pointer_and_the_keyboard() {
         let _ = app.update(Message::Browse(id, Action::Modifiers(modifiers)));
     };
     let press = |app: &mut App, key: Named, modifiers: Modifiers| {
-        let _ = app.update(Message::Browse(id, Action::Key(Key::Named(key), modifiers)));
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Named(key), modifiers, false)));
     };
     let panel = |app: &App| app.tab(id).unwrap().browser.detail.as_ref().map(|d| d.key.name.clone());
 
@@ -1502,7 +1503,7 @@ fn rows_are_selected_with_the_pointer_and_the_keyboard() {
     press(&mut app, Named::ArrowUp, Modifiers::default());
     assert_eq!(selected(&app), [6]);
     assert_eq!(panel(&app), None);
-    assert!(app.tab(id).unwrap().browser.keyboard_used);
+    assert!(app.shows_ring(crate::keys::TABLE));
     press(&mut app, Named::ArrowUp, Modifiers::default());
     press(&mut app, Named::ArrowDown, Modifiers::SHIFT);
     press(&mut app, Named::ArrowDown, Modifiers::SHIFT);
@@ -1529,7 +1530,7 @@ fn rows_are_selected_with_the_pointer_and_the_keyboard() {
     // Ctrl+A selects every row that passes the filter.
     let _ = app.update(Message::SetFilter(id, "payments".into()));
     let _ = app.update(Message::SelectRow(id, 0));
-    let _ = app.update(Message::Browse(id, Action::Key(Key::Character("a".into()), Modifiers::CTRL)));
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Character("a".into()), Modifiers::CTRL, false)));
     assert_eq!(list(&app, id).selected_rows().len(), list(&app, id).len());
     assert_eq!(list(&app, id).len(), 8);
 }
@@ -1577,7 +1578,7 @@ fn the_context_menu_copies_names_and_kubectl_commands() {
 
     // The keyboard works the menu: Down, Down, Enter runs the second row.
     let press = |app: &mut App, named| {
-        let _ = app.update(Message::Browse(id, Action::Key(Key::Named(named), Modifiers::default())));
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Named(named), Modifiers::default(), false)));
     };
     press(&mut app, Named::ArrowDown);
     press(&mut app, Named::ArrowDown);
@@ -1651,7 +1652,7 @@ fn columns_can_be_resized_hidden_and_are_remembered_per_kind() {
     // The keyboard works it: Down past the fixed name to Namespace, Space
     // hides it, Escape closes.
     let press = |app: &mut App, named| {
-        let _ = app.update(Message::Browse(id, Action::Key(Key::Named(named), Modifiers::default())));
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Named(named), Modifiers::default(), false)));
     };
     press(&mut app, Named::ArrowDown);
     press(&mut app, Named::Space);
@@ -1763,7 +1764,7 @@ fn shortcuts_open_the_namespace_list_and_fold_yaml() {
     pump_live(&runtime, &mut app, id);
     let chord = Modifiers::CTRL | Modifiers::SHIFT;
     let press = |app: &mut App, character: &str| {
-        let _ = app.update(Message::Browse(id, Action::Key(Key::Character(character.into()), chord)));
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Character(character.into()), chord, false)));
     };
 
     // Every namespace is watched, so each row says how many pods it holds.
@@ -1799,4 +1800,60 @@ fn shortcuts_open_the_namespace_list_and_fold_yaml() {
     assert!(lines(&app) < whole, "the block around the caret folded");
     press(&mut app, "]");
     assert_eq!(lines(&app), whole);
+}
+
+#[test]
+fn the_table_and_the_side_panel_share_the_shells_focus() {
+    use iced::keyboard::Key;
+    use iced::keyboard::key::Named;
+
+    use crate::keys::{LEFT_MENU, SIDE_PANEL, TABLE};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let press = |app: &mut App, named| {
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Named(named), Default::default(), false)));
+    };
+    let selected = |app: &App| list(app, id).selected_rows().len();
+
+    // The view was opened from the left menu, which keeps the keyboard:
+    // the arrows do not reach the table.
+    assert!(app.shell.focus.is_current(LEFT_MENU));
+    press(&mut app, Named::ArrowDown);
+    assert_eq!(selected(&app), 0);
+
+    // A pressed row focuses the table, without a ring until a key moves.
+    let _ = app.update(Message::SelectRow(id, 2));
+    let _ = app.update(Message::CloseDetail(id));
+    assert!(app.shell.focus.is_current(TABLE) && !app.shows_ring(TABLE));
+    press(&mut app, Named::ArrowDown);
+    assert!(app.shows_ring(TABLE));
+
+    // The row's menu hides the ring and takes the keys; Enter in it runs
+    // its row and does not open the panel as well.
+    let _ = app.update(Message::Browse(id, Action::Context(3)));
+    assert!(!app.shows_ring(TABLE));
+    press(&mut app, Named::ArrowDown);
+    press(&mut app, Named::Enter);
+    assert!(app.tab(id).unwrap().browser.context.is_none());
+    assert!(app.tab(id).unwrap().browser.detail.is_none(), "Enter went to the menu only");
+    assert!(app.shell.focus.is_current(TABLE));
+
+    // Enter opens the side panel and the keyboard goes with it: Left and
+    // Right move its edge by a step.
+    press(&mut app, Named::Enter);
+    assert!(app.tab(id).unwrap().browser.detail.is_some());
+    assert!(app.shell.focus.is_current(SIDE_PANEL));
+    let width = app.drawer.width();
+    press(&mut app, Named::ArrowLeft);
+    assert_eq!(app.drawer.width(), width + plancia_ui::space::DRAWER_KEY_STEP);
+    press(&mut app, Named::ArrowRight);
+    assert_eq!(app.drawer.width(), width);
+
+    // Escape closes the panel and the table has the keyboard and the ring again.
+    press(&mut app, Named::Escape);
+    assert!(app.tab(id).unwrap().browser.detail.is_none());
+    assert!(app.shows_ring(TABLE));
 }

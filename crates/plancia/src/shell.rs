@@ -236,6 +236,7 @@ impl App {
             || self.shell.group_menu.is_some()
             || self.dialog.is_some()
             || self.shell.shortcuts
+            || self.active_tab().is_some_and(|tab| tab.browser.popup_open())
     }
 
     /// The rows of the pop-up menu of a cluster tile.
@@ -570,7 +571,7 @@ impl App {
     /// Bring the focus state in line with what is on screen: the regions
     /// that exist, focus inside an open menu or dialog, and a fresh
     /// highlight for a menu that just opened.
-    fn sync_focus(&mut self) {
+    pub(crate) fn sync_focus(&mut self) {
         let regions = self.regions();
         if self.shell.focus.order() != regions.as_slice() {
             self.shell.focus.set_order(regions);
@@ -780,6 +781,10 @@ impl App {
         if let Some(task) = self.key_in_dialog(&key, captured) {
             return task;
         }
+        // The pop-ups and the shortcuts of the resource view.
+        if let Some(task) = self.key_in_browser(&key, modifiers, captured) {
+            return task;
+        }
         // 3. Shortcuts.
         if let Some(command) = keys::command_of(&key, modifiers) {
             return self.run_command(command);
@@ -959,9 +964,8 @@ impl App {
     /// menu or dialog is open, it is not a shortcut of the registry, and
     /// no text field took it; plain letters and the slash arrive untouched.
     fn key_in_region(&mut self, region: plancia_ui::focus::Region, key: &Key, modifiers: Modifiers) -> Task<Message> {
-        let _ = (key, modifiers);
         match region {
-            _ if region == VIEW_HEADER || region == TABLE || region == SIDE_PANEL => Task::none(),
+            _ if region == TABLE || region == SIDE_PANEL => self.key_in_browser_region(region, key, modifiers),
             _ => Task::none(),
         }
     }

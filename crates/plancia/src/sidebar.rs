@@ -45,13 +45,14 @@ impl App {
     /// What sits under the accordion, fixed while it scrolls: the
     /// namespace picker of the cluster. Its menu opens upward, over the
     /// page (`App::with_namespace_menu`). `collapsed` is the compact mode:
-    /// the left menu is 44 px wide and the slot wants a small button; until
-    /// the picker has one, the footer is left out while collapsed.
+    /// the left menu is 44 px wide and the slot holds the picker's small
+    /// button, which opens the same menu.
     fn sidebar_footer<'a>(&'a self, tab: &'a ClusterTab, collapsed: bool) -> Option<NavFooter<'a, Message>> {
-        if collapsed {
-            return None;
-        }
-        let content = self.namespace_picker(tab, Length::Fill, "chevrons-up-down");
+        let content = if collapsed {
+            self.compact_namespace_picker(tab)
+        } else {
+            self.namespace_picker(tab, Length::Fill, "chevrons-up-down")
+        };
         Some(NavFooter { label: "Namespaces".to_string(), content })
     }
 

@@ -29,6 +29,8 @@ pub enum Event {
     Drop,
     /// The edge was double-clicked: back to the default width.
     Reset,
+    /// The keyboard moved the edge: wider by this much, narrower if negative.
+    Step(f32),
 }
 
 /// The width of a drawer and the drag in progress, if any.
@@ -91,6 +93,9 @@ impl State {
             Event::Reset => {
                 self.width = SIDE_PANEL_WIDTH;
                 self.drag = None;
+            }
+            Event::Step(by) => {
+                self.width = (self.width_in(page) + by).clamp(SIDE_PANEL_MIN_WIDTH, max_width(page));
             }
         }
     }

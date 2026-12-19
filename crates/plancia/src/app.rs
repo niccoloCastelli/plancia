@@ -358,14 +358,10 @@ impl App {
         if self.active_tab().is_some_and(|tab| tab.browser.list.is_some()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
-        // The keys of the resource browser: the namespace picker while it
-        // is open, the list and its drawer otherwise.
-        let listens = |tab: &&ClusterTab| tab.browser.picker.open || tab.browser.list.is_some();
-        if let Some(tab) = self.active_tab().filter(listens) {
+        // The modifiers held, for Ctrl and Shift presses on rows. The keys
+        // themselves arrive through the shell, which knows what has focus.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.browser.list.is_some()) {
             subs.push(iced::keyboard::listen().with(tab.id).filter_map(|(id, event)| match event {
-                iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
-                    Some(Message::Browse(id, Action::Key(key, modifiers)))
-                }
                 iced::keyboard::Event::ModifiersChanged(modifiers) => {
                     Some(Message::Browse(id, Action::Modifiers(modifiers)))
                 }
@@ -378,6 +374,13 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        // The resource view may have asked for the keyboard to move.
+        self.settle_focus();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         self.observe(&message);
         // Anything that is not about a menu closes the menus: a row was
         // chosen, or something else happened and the menu is stale.
@@ -502,11 +505,6 @@ impl App {
                 if let Action::Drawer(event) = action {
                     // The view fits the width to the page it lies over.
                     self.drawer.update(event, f32::INFINITY);
-                    return Task::none();
-                }
-                // Keys belong to a menu or a dialog while one is open.
-                let floating = self.menu.is_some() || self.rail_menu.is_some() || self.dialog.is_some();
-                if floating && matches!(action, Action::Key(..)) {
                     return Task::none();
                 }
                 let now = self.now;
