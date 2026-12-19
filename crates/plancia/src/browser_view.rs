@@ -32,6 +32,17 @@ pub const ALL_NAMESPACES: &str = "All namespaces";
 /// its padding, the eyebrow, the gap and the field.
 const NAMESPACE_FOOTER: f32 = 62.0;
 
+/// The width of the side panel on a page `page` pixels wide, and whether
+/// it pushes the list. It pushes while the list keeps its minimum width
+/// beside it, the panel giving up width down to its own minimum for that
+/// (the width the user set comes back when there is room). On a page too
+/// narrow for both, the list takes the whole page and the panel lies over
+/// its right part.
+pub fn panel_layout(drawer: &drawer::State, page: f32) -> (f32, bool) {
+    let width = drawer.width_in(page);
+    (width, page - width >= SIDE_PANEL_PAGE_MIN)
+}
+
 /// The widget id of the list's text filter, which `/` and Ctrl+F focus.
 pub const FILTER_ID: &str = "list-filter";
 
@@ -129,7 +140,7 @@ impl App {
             Some(list) => {
                 let id = tab.id;
                 responsive(move |page| {
-                    let width = self.drawer.width_in(page.width);
+                    let (width, pushes) = panel_layout(&self.drawer, page.width);
                     let panel = match &tab.browser.detail {
                         Some(panel) => self.detail_panel(tab, list, panel, width),
                         None => self.selection_panel(tab, list, width),
@@ -141,7 +152,9 @@ impl App {
                         move |event| Message::Browse(id, Action::Drawer(event)),
                         panel,
                     );
-                    stack![self.browser_main(tab, Some(width)), drawer].into()
+                    // Where the list could not keep its minimum beside
+                    // the panel, the panel lies over it, shielded.
+                    stack![self.browser_main(tab, pushes.then_some(width)), drawer].into()
                 })
                 .into()
             }

@@ -68,7 +68,7 @@ fn gui(open_context: Option<String>) -> iced::Result {
         .subscription(App::subscription)
         .default_font(plancia_ui::font::UI)
         .window(iced::window::Settings {
-            size: iced::Size::new(1200.0, 800.0),
+            size: devtools::window_size().unwrap_or(iced::Size::new(1200.0, 800.0)),
             min_size: Some(iced::Size::new(720.0, 480.0)),
             decorations: !custom_title_bar,
             icon: window_icon(),

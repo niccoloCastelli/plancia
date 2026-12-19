@@ -115,6 +115,19 @@ pub fn subscription() -> iced::Subscription<Message> {
 }
 
 /// Times one call of `view` while a scroll benchmark runs.
+/// The size to open the window at, from `PLANCIA_WINDOW=widthxheight`,
+/// for scripted checks of narrow and wide windows.
+pub fn window_size() -> Option<iced::Size> {
+    #[cfg(feature = "screenshot")]
+    {
+        let value = std::env::var("PLANCIA_WINDOW").ok()?;
+        let (width, height) = value.split_once('x')?;
+        Some(iced::Size::new(width.parse().ok()?, height.parse().ok()?))
+    }
+    #[cfg(not(feature = "screenshot"))]
+    None
+}
+
 pub fn view_timer() -> impl Drop {
     #[cfg(feature = "screenshot")]
     return enabled::ViewTimer(std::time::Instant::now());

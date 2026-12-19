@@ -2128,3 +2128,67 @@ fn the_clusters_page_shows_given_names_and_the_arranged_order() {
     ]);
     assert!(top(&app, "Billing") < top(&app, "alpha"));
 }
+
+#[test]
+fn the_side_panel_pushes_the_list_only_while_the_list_keeps_its_width() {
+    use plancia_ui::space::{SIDE_PANEL_MIN_WIDTH, SIDE_PANEL_PAGE_MIN};
+
+    use crate::browser_view::panel_layout;
+    // The rule by itself: the panel narrows for the list down to its own
+    // minimum, then lies over it; the width the user set is kept.
+    let mut drawer = drawer::State::default();
+    for event in [drawer::Event::Grab, drawer::Event::Drag(900.0), drawer::Event::Drag(700.0), drawer::Event::Drop] {
+        drawer.update(event, f32::INFINITY);
+    }
+    let set = drawer.width();
+    assert_eq!(panel_layout(&drawer, 2000.0), (set, true));
+    assert_eq!(panel_layout(&drawer, 900.0), (900.0 - SIDE_PANEL_PAGE_MIN, true), "narrower, the list keeps 480");
+    assert_eq!(panel_layout(&drawer, 840.0), (SIDE_PANEL_MIN_WIDTH, true));
+    assert_eq!(panel_layout(&drawer, 839.0), (SIDE_PANEL_MIN_WIDTH, false), "too narrow for both: over the list");
+    assert_eq!(drawer.width(), set);
+
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let _ = app.update(Message::SelectRow(id, 0));
+    let settings = || iced::Settings {
+        fonts: font::files().map(Cow::Borrowed).collect(),
+        default_font: font::UI,
+        ..iced::Settings::default()
+    };
+    let mut overlaid = 0;
+    for menu in [360, 208] {
+        app.settings.sidebar_width = menu;
+        for window in [720.0_f32, 900.0, 1100.0, 1400.0] {
+            let mut ui = Simulator::with_size(settings(), Size::new(window, 800.0), app.view());
+            let case = format!("window {window}, left menu {menu}");
+            // The view header, the table and the panel all render.
+            for text in ["Pods", "NAME", "Properties"] {
+                ui.find(text).unwrap_or_else(|_| panic!("{case}: {text} should show"));
+            }
+            let filter = ui.find("Filter this list").unwrap_or_else(|_| panic!("{case}: the filter")).bounds();
+            let title = ui.find("Pods").unwrap().bounds();
+            let panel = ui.find("Properties").unwrap().bounds();
+            // From the view's left padding to the end of its filter and
+            // buttons: what the list has.
+            let list = filter.x + filter.width - title.x;
+            assert!(list >= 200.0, "{case}: the view header keeps its controls ({list} px)");
+            if filter.x + filter.width <= panel.x {
+                // Pushed: the page left of the panel is at least the minimum.
+                let page = panel.x - title.x + 2.0 * plancia_ui::space::SPACE_5;
+                assert!(page >= SIDE_PANEL_PAGE_MIN - 1.0, "{case}: pushed to {page} px");
+            } else {
+                // Over the list: a press on the panel is not a press on
+                // the row under it.
+                overlaid += 1;
+                ui.click("Properties").expect("text of the panel");
+                let messages: Vec<Message> = ui.into_messages().collect();
+                assert!(!messages.iter().any(|m| matches!(m, Message::SelectRow(..))), "{case}: {messages:?}");
+            }
+        }
+    }
+    assert!(overlaid >= 2, "the narrow windows put the panel over the list ({overlaid})");
+    assert_eq!(list(&app, id).selected_rows().len(), 1, "the selection is untouched");
+}
