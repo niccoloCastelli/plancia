@@ -4,7 +4,7 @@
 
 use iced::Element;
 use plancia_core::WatchStatus;
-use plancia_ui::nav::{self, NavChild, NavGroup, NavLeaf, NavNode};
+use plancia_ui::nav::{self, NavChild, NavFooter, NavGroup, NavLeaf, NavNode};
 
 use crate::app::{App, ClusterTab, Message};
 use crate::browser::Api;
@@ -25,7 +25,13 @@ impl App {
                 ))
             }
         });
-        nav::accordion(self.theme(), nodes)
+        nav::sidebar(self.theme(), nodes, self.sidebar_footer(tab))
+    }
+
+    /// What sits under the accordion, fixed while it scrolls. Nothing yet:
+    /// the namespace selector for the whole cluster is mounted here.
+    fn sidebar_footer<'a>(&'a self, _tab: &'a ClusterTab) -> Option<NavFooter<'a, Message>> {
+        None
     }
 
     fn sidebar_group(&self, tab: &ClusterTab, section: Section) -> NavGroup<Message> {
@@ -62,7 +68,7 @@ impl App {
                             .list
                             .as_ref()
                             .filter(|list| selected && list.status == WatchStatus::Live)
-                            .map(|list| list.total().to_string());
+                            .map(|list| list.total());
                         children.push(NavChild::Item(leaf));
                     }
                 }

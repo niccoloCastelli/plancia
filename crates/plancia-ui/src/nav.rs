@@ -25,7 +25,8 @@ pub struct NavLeaf<M> {
     pub label: String,
     pub icon: Option<Icon>,
     /// A number shown at the right, e.g. how many objects the entry lists.
-    pub count: Option<String>,
+    /// The application supplies it; the widget only shows it.
+    pub count: Option<usize>,
     pub selected: bool,
     pub on_press: M,
 }
@@ -98,7 +99,8 @@ fn leaf<'a, M: Clone + 'a>(theme: &'a Theme, item: NavLeaf<M>, indent: f32) -> E
         container(text(item.label).size(UI).font(weight).wrapping(Wrapping::None)).width(Length::Fill).clip(true),
     );
     if let Some(count) = item.count {
-        content = content.push(text(count).size(UI_SMALL).color(theme.color(T::TextMuted)).wrapping(Wrapping::None));
+        content = content
+            .push(text(count.to_string()).size(UI_SMALL).color(theme.color(T::TextMuted)).wrapping(Wrapping::None));
     }
     button(container(content).center_y(Length::Fill).padding(Padding { left: indent, right: SPACE_2, ..Padding::ZERO }))
         .width(Length::Fill)
@@ -168,4 +170,39 @@ pub fn accordion<'a, M: Clone + 'a>(theme: &'a Theme, nodes: impl IntoIterator<I
     // Room under the last row, so it can scroll clear of the window edge.
     list = list.push(Space::new().height(SPACE_2));
     scrollable(list).height(Length::Fill).style(style::scroll(theme)).into()
+}
+
+/// Something fixed under the accordion, e.g. a filter that applies to
+/// every list: a label and whatever element the application supplies.
+pub struct NavFooter<'a, M> {
+    /// Shown above the content as an eyebrow.
+    pub label: String,
+    /// Laid out at the full width of the sidebar.
+    pub content: Element<'a, M>,
+}
+
+/// The widget id of the footer of a [`sidebar`], for tests.
+pub const FOOTER_ID: &str = "nav-footer";
+
+/// A whole sidebar: the [`accordion`], which scrolls on its own, and under
+/// it an optional `footer` that stays in place, separated by a line.
+/// Without a footer this is the accordion alone.
+pub fn sidebar<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    nodes: impl IntoIterator<Item = NavNode<M>>,
+    footer: Option<NavFooter<'a, M>>,
+) -> Element<'a, M> {
+    let list = accordion(theme, nodes);
+    let Some(footer) = footer else { return list };
+    let slot = container(footer.content).width(Length::Fill);
+    column![
+        list,
+        widget::divider_h(theme),
+        container(column![widget::eyebrow(theme, &footer.label), slot].spacing(SPACE_1).width(Length::Fill))
+            .id(FOOTER_ID)
+            .padding(SPACE_2)
+            .width(Length::Fill),
+    ]
+    .height(Length::Fill)
+    .into()
 }

@@ -11,7 +11,7 @@ use iced::widget::{column, container, row, scrollable, stack, text_editor};
 use iced::{Element, Length};
 use plancia_ui::chrome::{self, MenuItem, RailItem, WindowControls};
 use plancia_ui::detail::{self, ConditionRow};
-use plancia_ui::nav::{self, NavChild, NavGroup, NavLeaf, NavNode};
+use plancia_ui::nav::{self, NavChild, NavFooter, NavGroup, NavLeaf, NavNode};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
@@ -404,7 +404,7 @@ impl Gallery {
             }
             children.extend(items.iter().map(|(label, icon)| {
                 let mut entry = leaf(label, *icon);
-                entry.count = (*label == "Pods").then(|| "131".to_string());
+                entry.count = (*label == "Pods").then_some(131);
                 NavChild::Item(entry)
             }));
             nodes.push(NavNode::Group(NavGroup {
@@ -416,11 +416,18 @@ impl Gallery {
             }));
         }
         nodes.push(NavNode::Item(leaf("Helm", None)));
-        let sidebar = container(nav::accordion(t, nodes)).width(SIDEBAR_WIDTH).height(460).style(style::chrome(t));
+        // A stand-in for what an application mounts in the footer.
+        let footer = NavFooter {
+            label: "Namespaces".to_string(),
+            content: widget::text_button(t, "All namespaces", Btn::Secondary, Some(Message::Pressed("Footer"))),
+        };
+        let sidebar =
+            container(nav::sidebar(t, nodes, Some(footer))).width(SIDEBAR_WIDTH).height(460).style(style::chrome(t));
         column![
             widget::muted(
                 t,
-                "Groups open and close on their own. A closed group that holds the selected item is filled itself.",
+                "Groups open and close on their own. A closed group that holds the selected item is filled itself. \
+                 The footer stays in place while the list scrolls.",
             ),
             sidebar,
         ]
