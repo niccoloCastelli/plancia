@@ -5,18 +5,19 @@
 
 use std::borrow::Cow;
 
-use iced::widget::{Space, column, container, mouse_area, responsive, row, stack, text};
+use iced::widget::text::Wrapping;
+use iced::widget::{Space, button, column, container, mouse_area, responsive, row, stack, text, tooltip};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::object::age;
 use plancia_core::view::Source;
 use plancia_core::{ApiCatalog, CellValue, Level, WatchStatus};
 use plancia_ui::detail::{self, ConditionRow};
 use plancia_ui::space::*;
-use plancia_ui::style::{Banner, Btn};
+use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Table};
 use plancia_ui::typography::*;
 use plancia_ui::widget;
-use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, input, picker};
+use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, font, input, picker};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id, yaml_id};
 use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, List};
@@ -41,14 +42,6 @@ pub fn status_of(level: Level) -> Status {
         Level::Error => Status::Error,
         Level::Inactive => Status::Inactive,
         Level::Unknown => Status::Unknown,
-    }
-}
-
-fn watch_status(status: &WatchStatus) -> (Status, &'static str) {
-    match status {
-        WatchStatus::Loading => (Status::Progress, "Loading"),
-        WatchStatus::Live => (Status::Ok, "Live"),
-        WatchStatus::Failed(_) => (Status::Error, "Failed"),
     }
 }
 
@@ -95,8 +88,13 @@ impl App {
             }
             Api::Loaded(catalog) => self.kinds_and_list(tab, catalog),
         };
-        let main = container(self.page_header(tab, tab.section.label()).push(body).spacing(SPACE_4))
-            .padding(Padding { top: SPACE_5, bottom: 0.0, left: SPACE_5, right: SPACE_5 })
+        // A list brings its own header; anything else gets the section's.
+        let content = match &tab.browser.list {
+            Some(_) if matches!(tab.browser.api, Api::Loaded(_)) => self.connection_problem(tab).push(body),
+            _ => self.page_header(tab, tab.section.label()).push(body),
+        };
+        let main = container(content.spacing(SPACE_4))
+            .padding(Padding { top: SPACE_4, bottom: 0.0, left: SPACE_5, right: SPACE_5 })
             .width(Length::Fill)
             .height(Length::Fill);
         match (&tab.browser.detail, &tab.browser.list) {
@@ -188,6 +186,91 @@ impl App {
         stack![content, backdrop, placed].into()
     }
 
+    /// The error of a failed connection with a way to retry, or nothing.
+    fn connection_problem<'a>(&'a self, tab: &'a ClusterTab) -> iced::widget::Column<'a, Message> {
+        let t = self.theme();
+        let mut content = column![];
+        if let plancia_core::ConnectionState::Failed { error } = &tab.state {
+            let retry = widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Reconnect(tab.id)));
+            content = content.push(widget::banner(t, Banner::Error, error.clone(), Some(retry)));
+        }
+        content
+    }
+
+    /// The header above a list: the view's name, the namespaces it is
+    /// limited to, how many rows there are; on the right the text filter
+    /// and the buttons of the view. A line closes it.
+    fn view_header<'a>(&'a self, tab: &'a ClusterTab, list: &'a List) -> Element<'a, Message> {
+        let t = self.theme();
+        let id = tab.id;
+        // The name the sidebar gives the kind, else the kind itself.
+        let name = tab
+            .browser
+            .catalog()
+            .into_iter()
+            .flat_map(|catalog| tab.section.kinds(catalog))
+            .flat_map(|group| group.kinds)
+            .find(|(_, kind)| *kind == list.kind)
+            .map_or_else(|| list.kind.kind.clone(), |(label, _)| label);
+        let mut left = row![widget::title(t, name)].spacing(SPACE_3).align_y(Alignment::Center);
+
+        // The namespaces the view is limited to, as a way to change them.
+        let chosen = &tab.browser.namespaces;
+        if list.kind.namespaced && !chosen.is_empty() {
+            let label = match chosen.len() {
+                1 => chosen.iter().next().cloned().unwrap_or_default(),
+                count => format!("{count} namespaces"),
+            };
+            let mut content = row![].spacing(6).align_y(Alignment::Center);
+            if let Some(glyph) = Icon::by_name("square-dashed") {
+                content = content.push(widget::icon(t, glyph, ICON_SM, T::TextSecondary));
+            }
+            content = content.push(text(label).size(UI).color(t.color(T::TextSecondary)).wrapping(Wrapping::None));
+            let open = Message::Browse(id, Action::Namespaces(picker::Event::Open));
+            let filter = button(content)
+                .padding(Padding::from([SPACE_1, SPACE_2]))
+                .style(style::btn(t, Btn::Ghost))
+                .on_press(open);
+            let names = chosen.iter().cloned().collect::<Vec<_>>().join("\n");
+            left = left.push(
+                tooltip(
+                    filter,
+                    container(text(names).size(UI_SMALL))
+                        .padding(Padding::from([SPACE_1, SPACE_2]))
+                        .style(style::popover(t, RADIUS_SM)),
+                    tooltip::Position::Bottom,
+                )
+                .delay(std::time::Duration::from_millis(500)),
+            );
+        }
+
+        let count = if list.len() == list.total() {
+            list.total().to_string()
+        } else {
+            format!("{} of {}", list.len(), list.total())
+        };
+        left = left.push(text(count).size(MONO).font(font::MONO).color(t.color(T::TextMuted)));
+
+        let search =
+            input::search(t, "Filter this list", &tab.browser.filter, move |value| Message::SetFilter(id, value));
+        let mut right = row![].spacing(SPACE_2).align_y(Alignment::Center);
+        if let Some(note) = tab.browser.copied_note(self.now) {
+            right = right.push(text(note).size(UI_SMALL).color(t.color(T::TextSecondary)));
+        }
+        right = right.push(container(search).width(260)).push(widget::icon_button(
+            t,
+            Icon::Refresh,
+            "Read the list again",
+            (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
+        ));
+        column![
+            row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center),
+            Space::new().height(SPACE_3),
+            widget::divider_h(t),
+        ]
+        .into()
+    }
+
     fn list_area<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
         let t = self.theme();
         let id = tab.id;
@@ -198,29 +281,8 @@ impl App {
             };
         };
 
-        let mut toolbar = row![].spacing(SPACE_3).align_y(Alignment::Center);
-        let count = if list.len() == list.total() {
-            format!("{} {}", list.total(), list.kind.plural)
-        } else {
-            format!("{} of {} {}", list.len(), list.total(), list.kind.plural)
-        };
-        let (status, label) = watch_status(&list.status);
-        toolbar = toolbar
-            .push(
-                container(input::search(t, "Filter this list", &tab.browser.filter, move |value| {
-                    Message::SetFilter(id, value)
-                }))
-                .width(280),
-            )
-            .push(Space::new().width(Length::Fill));
-        if let Some(note) = tab.browser.copied_note(self.now) {
-            toolbar = toolbar.push(text(note).size(UI).color(t.color(T::TextSecondary)));
-        }
-        toolbar = toolbar
-            .push(text(count).size(UI).color(t.color(T::TextSecondary)))
-            .push(widget::status_badge(t, status, label));
-
-        let mut area = column![toolbar].spacing(SPACE_3).width(Length::Fill).height(Length::Fill);
+        let header = self.view_header(tab, list);
+        let mut area = column![header].spacing(SPACE_3).width(Length::Fill).height(Length::Fill);
         if let WatchStatus::Failed(error) = &list.status {
             area = area.push(widget::banner(t, Banner::Error, format!("{error}. Trying again."), None));
         }
@@ -238,7 +300,26 @@ impl App {
                 .on_copy(move |position, column| Message::Browse(id, Action::CopyCell(position, column)))
                 .view()
         } else if list.total() > 0 {
-            widget::placeholder(t, "Nothing matches", "No row of this list contains the filter text.")
+            // A filter hides everything: name it and offer to clear it.
+            let clear = widget::text_button(
+                t,
+                "Clear the filter",
+                Btn::Secondary,
+                Some(Message::Browse(id, Action::ClearFilter)),
+            );
+            let detail = format!("None of the {} {} contains it.", list.total(), list.kind.plural);
+            container(
+                column![
+                    widget::heading(t, format!("Nothing matches \u{201c}{}\u{201d}", tab.browser.filter.trim())),
+                    text(detail).size(UI).color(t.color(T::TextSecondary)),
+                    clear,
+                ]
+                .spacing(SPACE_2)
+                .align_x(Alignment::Center),
+            )
+            .center(Length::Fill)
+            .padding(SPACE_6)
+            .into()
         } else {
             match &list.status {
                 WatchStatus::Loading => widget::muted(t, format!("Loading {}...", list.kind.plural)),

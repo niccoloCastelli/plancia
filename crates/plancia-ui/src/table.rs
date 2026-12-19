@@ -41,7 +41,7 @@ const OVERSCAN: usize = 6;
 const MIN_FILL: f32 = 48.0;
 /// The mean advance of a character of the UI font, as a share of its
 /// size, a little on the wide side so that cut text never overflows.
-const UI_ADVANCE: f32 = 0.56;
+const UI_ADVANCE: f32 = 0.53;
 /// The advance of a character of the monospace font.
 const MONO_ADVANCE: f32 = 0.6;
 

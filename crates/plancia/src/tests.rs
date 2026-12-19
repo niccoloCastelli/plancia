@@ -724,20 +724,20 @@ fn the_sidebar_groups_kinds_in_an_accordion() {
     pump_live(&runtime, &mut app, id);
     assert_eq!(list(&app, id).kind.kind, "Secret");
     let total = list(&app, id).total().to_string();
-    shows(&app, &[&format!("{total} secrets"), &total]);
+    shows(&app, &["Secrets", &total]);
 
     // Going to a kind of a closed group opens the group.
     let pods = app.tab(id).unwrap().browser.catalog().unwrap().lookup("pods").unwrap().clone();
     let _ = app.update(Message::OpenKind(id, Section::Workloads, pods));
     assert_eq!(app.settings.sidebar_open, ["config", "workloads"]);
     pump_live(&runtime, &mut app, id);
-    shows(&app, &["Pods", "40 pods", "40"]);
+    shows(&app, &["Pods", "40"]);
 
     // Closing the group that holds the selection keeps the page.
     drive(&mut app, |ui| ui.click("Workloads").map(drop));
     hides(&app, &["Deployments"]);
     assert_eq!(list(&app, id).kind.kind, "Pod");
-    shows(&app, &["40 pods"]);
+    shows(&app, &["40"]);
 
     // The pills above the table are gone: a kind shows once, in the sidebar.
     drive(&mut app, |ui| ui.click("Workloads").map(drop));
@@ -899,11 +899,18 @@ fn a_built_in_kind_is_browsed_live() {
     // The section offers the kinds the cluster serves, and opens the first.
     drive(&mut app, |ui| ui.click("Pods").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
-    shows(&app, &["Pods", "Deployments", "Loading"]);
+    shows(&app, &["Pods", "Deployments", "Loading pods..."]);
     hides(&app, &["StatefulSets", "CronJobs"]);
     pump_live(&runtime, &mut app, id);
-    shows(&app, &["40 pods", "Live", "NAME", "NAMESPACE", "READY", "STATUS", "RESTARTS", "NODE", "AGE"]);
+    shows(&app, &["40", "NAME", "NAMESPACE", "READY", "STATUS", "RESTARTS", "NODE", "AGE"]);
     shows(&app, &["Running", "2/2", "node-03"]);
+    // Refresh reads the list again and keeps the rows meanwhile.
+    let _ = app.update(Message::Browse(id, Action::Refresh));
+    assert!(list(&app, id).is_refreshing());
+    assert_eq!(list(&app, id).total(), 40);
+    pump(&runtime, &mut app, id, "the refresh", |app| !list(app, id).is_refreshing());
+    assert_eq!((list(&app, id).total(), list(&app, id).status.clone()), (40, WatchStatus::Live));
+
     // Unsorted, rows go by namespace and name.
     let first = names(&app, id, 40);
     let mut sorted = first.clone();
@@ -922,18 +929,20 @@ fn a_built_in_kind_is_browsed_live() {
         let list = list(app, id);
         list.total() == 40 && names(app, id, 1) == ["aaa-new"]
     });
-    shows(&app, &["aaa-new", "Pending", "40 pods"]);
+    shows(&app, &["aaa-new", "Pending", "40"]);
 
     // The text filter narrows the list as typed.
     let _ = app.update(Message::SetFilter(id, "ImagePull".into()));
-    shows(&app, &["1 of 40 pods", &pod_name(0)]);
+    shows(&app, &["1 of 40", &pod_name(0)]);
     // The status column is too narrow for the word at this size: it is
     // cut in the cell, and whole in the row.
     let status = &list(&app, id).row(0).unwrap().cells[3];
     assert!(matches!(status, plancia_core::CellValue::Status { label, .. } if label == "ImagePullBackOff"));
     hides(&app, &["aaa-new"]);
     let _ = app.update(Message::SetFilter(id, "no such thing".into()));
-    shows(&app, &["0 of 40 pods", "Nothing matches"]);
+    shows(&app, &["0 of 40", "Nothing matches \u{201c}no such thing\u{201d}", "Clear the filter"]);
+    drive(&mut app, |ui| ui.click("Clear the filter").map(drop));
+    assert_eq!(list(&app, id).len(), 40);
     let _ = app.update(Message::SetFilter(id, String::new()));
 
     // Pressing a header sorts; restarts sort as numbers.
@@ -949,7 +958,7 @@ fn a_built_in_kind_is_browsed_live() {
     choose(&mut app, id, &["shop"]);
     assert_eq!(scopes(&app, id), [Some("shop")]);
     pump_live(&runtime, &mut app, id);
-    shows(&app, &["8 pods", "shop"]);
+    shows(&app, &["8", "shop"]);
     assert!((0..8).all(|i| list(&app, id).row(i).unwrap().key.namespace.as_deref() == Some("shop")));
     assert!(server.requests().iter().any(|r| r.starts_with("GET /api/v1/namespaces/shop/pods?")));
     choose(&mut app, id, &[]);
@@ -977,7 +986,7 @@ fn a_built_in_kind_is_browsed_live() {
     server.delete("pods", Some("shop"), &pod_name(0));
     pump(&runtime, &mut app, id, "the deletion", |app| app.tab(id).unwrap().browser.detail.as_ref().unwrap().deleted);
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Summary));
-    shows(&app, &["This object was deleted.", "39 pods"]);
+    shows(&app, &["This object was deleted.", "39"]);
     let _ = app.update(Message::CloseDetail(id));
     assert!(app.tab(id).unwrap().browser.detail.is_none());
     assert_eq!(list(&app, id).selected, None);
@@ -1017,7 +1026,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     shows(&app, &["Reading the columns of Widget..."]);
     perform(&runtime, &mut app, id, Effect::LoadColumns(widget.clone()));
     pump_live(&runtime, &mut app, id);
-    shows(&app, &["1 widgets", "NAME", "NAMESPACE", "SIZE", "READY", "AGE", "first", "True", "3"]);
+    shows(&app, &["Widget", "NAME", "NAMESPACE", "SIZE", "READY", "AGE", "first", "True", "3"]);
     assert!(!list(&app, id).view.metadata_only);
 
     // The second visit needs no request for the columns.
@@ -1032,7 +1041,8 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     let _ = app.update(Message::OpenKind(id, Section::CustomResources, definitions.clone()));
     pump_live(&runtime, &mut app, id);
     assert!(list(&app, id).view.metadata_only);
-    shows(&app, &["1 customresourcedefinitions", "widgets.example.test"]);
+    shows(&app, &["CustomResourceDefinition", "widgets.example.test"]);
+    assert_eq!(list(&app, id).total(), 1);
     assert!(!list(&app, id).kind.namespaced, "so the page has no namespace filter");
     let _ = app.update(Message::SelectRow(id, 0));
     assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().state, DetailState::Loading);
@@ -1048,7 +1058,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     let secrets = catalog.lookup("secrets").unwrap().clone();
     let _ = app.update(Message::OpenKind(id, Section::Config, secrets));
     pump_live(&runtime, &mut app, id);
-    shows(&app, &["1 secrets", "Opaque"]);
+    shows(&app, &["Secrets", "Opaque"]);
     let _ = app.update(Message::SelectRow(id, 0));
     let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source();
     assert!(yaml.contains("password:") && !yaml.contains("c2VjcmV0"), "{yaml}");
@@ -1102,7 +1112,7 @@ fn a_forbidden_kind_says_so_and_discovery_failures_can_be_retried() {
     let (mut app, id) = connected(&runtime, &server);
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     pump(&runtime, &mut app, id, "the failure", |app| matches!(list(app, id).status, WatchStatus::Failed(_)));
-    shows(&app, &["Failed", "0 pods"]);
+    shows(&app, &["Pods", "0"]);
     let WatchStatus::Failed(error) = &list(&app, id).status else { unreachable!() };
     assert!(error.starts_with("not allowed to watch pods (403 Forbidden)"), "{error}");
     shows(&app, &[&format!("{error}. Trying again.")]);
@@ -1129,7 +1139,7 @@ fn five_thousand_pods_stay_cheap_to_draw() {
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     pump_live(&runtime, &mut app, id);
     assert_eq!(list(&app, id).total(), 5000);
-    shows(&app, &["5000 pods", "Live"]);
+    shows(&app, &["5000"]);
 
     let name = |position: usize| list(&app, id).row(position).unwrap().key.name.clone();
     let (first, middle, last) = (name(0), name(2500), name(4999));
@@ -1149,7 +1159,7 @@ fn five_thousand_pods_stay_cheap_to_draw() {
     for step in 0..60 {
         let _ = app.update(Message::Scrolled(id, 32.0 * 80.0 * step as f32));
         let mut ui = simulator(&app);
-        assert!(ui.find("5000 pods").is_ok());
+        assert!(ui.find("5000").is_ok());
     }
     let per_frame = started.elapsed() / 60;
     println!("5,000 pods: simulator, view, layout and a text search take {per_frame:?} per position (unoptimised)");
@@ -1196,7 +1206,7 @@ fn one_namespace_choice_drives_every_namespaced_list() {
     assert_eq!(scopes(&app, id), [Some("payments"), Some("shop")]);
     pump_live(&runtime, &mut app, id);
     assert_eq!(list(&app, id).total(), 16);
-    shows(&app, &["16 pods", "shop, payments".split(", ").next().unwrap()]);
+    shows(&app, &["16", "2 namespaces"]);
     let browser = &app.tab(id).unwrap().browser;
     assert_eq!(browser.count(&kind("pods")), Some(16));
     assert_eq!(browser.count(&kind("deployments")), None, "a kind nobody watches has no count");
@@ -1287,7 +1297,7 @@ fn the_namespace_picker_searches_and_checks() {
     assert_eq!(scopes(&app, id), [Some("search"), Some("shop")]);
     assert!(!app.tab(id).unwrap().browser.picker.open);
     pump_live(&runtime, &mut app, id);
-    shows(&app, &["search, shop", "16 pods"]);
+    shows(&app, &["search, shop", "16"]);
 
     // Escape closes without changing anything; "Clear" goes back to all.
     let _ = app.update(pick(picker::Event::Open));

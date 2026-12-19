@@ -125,6 +125,9 @@ pub struct Update {
     pub deleted: Vec<ObjKey>,
     /// Set when the status changed.
     pub status: Option<WatchStatus>,
+    /// A list from the server was completed in this batch: the first one,
+    /// or the one a [`ResourceStore::refresh`] asked for.
+    pub listed: bool,
 }
 
 /// A watch as the store sees it, for diagnostics and tests.
@@ -203,6 +206,7 @@ struct Pending {
     /// `Some` for applied, `None` for deleted; the latest change of a key wins.
     changes: HashMap<ObjKey, Option<Arc<DynamicObject>>>,
     status: Option<WatchStatus>,
+    listed: bool,
 }
 
 impl Drop for Inner {
@@ -265,6 +269,22 @@ impl ResourceStore {
             }
         }
         WatchHandle { inner: Arc::downgrade(&self.inner), query }
+    }
+
+    /// List `query` from the server again, keeping what the store holds
+    /// meanwhile: the watch starts over, and once the new list is complete
+    /// whatever it no longer has is reported as deleted. Does nothing when
+    /// the query is not being watched.
+    pub fn refresh(&self, query: &Query) {
+        let mut state = self.inner.lock();
+        let Some(watch) = state.watches.get_mut(query) else { return };
+        watch.task.abort();
+        watch.listing = None;
+        watch.task = self
+            .inner
+            .runtime
+            .spawn(run_watch(Arc::downgrade(&self.inner), self.inner.client.clone(), query.clone()))
+            .abort_handle();
     }
 
     /// Everything the store holds for `query` right now, and the status of
@@ -332,7 +352,13 @@ fn take_pending(inner: &Inner) -> Vec<Update> {
     std::mem::take(&mut state.pending)
         .into_iter()
         .map(|(query, pending)| {
-            let mut update = Update { query, applied: Vec::new(), deleted: Vec::new(), status: pending.status };
+            let mut update = Update {
+                query,
+                applied: Vec::new(),
+                deleted: Vec::new(),
+                status: pending.status,
+                listed: pending.listed,
+            };
             for (key, change) in pending.changes {
                 match change {
                     Some(object) => update.applied.push(object),
@@ -468,6 +494,7 @@ fn apply(inner: &Inner, query: &Query, event: watcher::Result<Event<DynamicObjec
                 }
             }
             set_status(watch, WatchStatus::Live);
+            pending.listed = true;
         }
         Ok(Event::Apply(object)) => {
             let (key, object) = prepare(object);

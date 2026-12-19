@@ -170,6 +170,9 @@ pub struct List {
     filter: String,
     /// The status of each watch of `scope`, in its order.
     statuses: Vec<WatchStatus>,
+    /// How many of the watches are reading their list again after a
+    /// refresh. The rows stay while they do.
+    refreshing: usize,
     /// Keep the watches running; dropping the list releases them.
     _handles: Vec<WatchHandle>,
 }
@@ -225,6 +228,7 @@ impl List {
             order: Vec::new(),
             filter: filter.trim().to_lowercase(),
             statuses: Vec::new(),
+            refreshing: 0,
             _handles: handles,
             scope,
         };
@@ -279,6 +283,9 @@ impl List {
             self.statuses[at] = status.clone();
             self.status = combined(&self.statuses);
         }
+        if update.listed {
+            self.refreshing = self.refreshing.saturating_sub(1);
+        }
         true
     }
 
@@ -300,6 +307,11 @@ impl List {
             None => order.sort_by(|&a, &b| rows[a as usize].key.cmp(&rows[b as usize].key)),
         }
         self.order = order;
+    }
+
+    /// The list is being read again after a refresh.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing > 0
     }
 
     /// The number of rows shown, after the filter.
@@ -365,6 +377,10 @@ pub enum Action {
     YamlWheel(f32),
     /// A cursor or selection action in the value of a property.
     Property(usize, text_editor::Action),
+    /// Read the list on screen from the cluster again.
+    Refresh,
+    /// Empty the text filter.
+    ClearFilter,
     /// Copy the whole YAML.
     CopyYaml,
     /// Copy this text (a label, an annotation).
@@ -590,6 +606,19 @@ impl Browser {
                 if let Some(property) = self.detail.as_mut().and_then(|d| d.properties.get_mut(index)) {
                     plancia_ui::detail::apply_read_only(&mut property.value, action);
                 }
+                Effect::None
+            }
+            Action::Refresh => {
+                if let (Some(store), Some(list)) = (&self.store, &mut self.list) {
+                    for query in &list.scope.queries {
+                        store.refresh(query);
+                    }
+                    list.refreshing = list.scope.queries.len();
+                }
+                Effect::None
+            }
+            Action::ClearFilter => {
+                self.set_filter(String::new());
                 Effect::None
             }
             Action::CopyYaml => match &self.detail {

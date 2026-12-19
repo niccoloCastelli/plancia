@@ -157,6 +157,23 @@ async fn a_list_loads_then_follows_changes() {
         .await;
     assert_eq!(mirror.len(&pods), 40);
     assert_eq!(store.snapshot(&pods).unwrap().0.len(), 40);
+
+    // A refresh lists again and keeps the rows meanwhile.
+    let lists = |server: &FakeApiServer| {
+        server.requests().iter().filter(|r| r.contains("/pods") && !r.contains("watch=")).count()
+    };
+    let before = lists(&server);
+    store.refresh(&pods);
+    assert_eq!(store.snapshot(&pods).unwrap().0.len(), 40, "nothing is dropped while the list is read again");
+    let started = Instant::now();
+    while lists(&server) == before {
+        assert!(started.elapsed() < Duration::from_secs(5), "no second list");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    server.apply("pods", json!({"metadata": {"name": "after-refresh", "namespace": "shop"}}));
+    let late = ObjKey::new(Some("shop"), "after-refresh");
+    mirror.until("the watch after the refresh", |m| m.lists[&pods].contains_key(&late)).await;
+    assert_eq!(mirror.len(&pods), 41);
     drop(handle);
 }
 
