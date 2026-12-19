@@ -198,7 +198,7 @@ fn title_bar_menus_open_switch_and_dismiss() {
     assert_eq!(gallery.menu, None, "choosing a row closes the menu");
 
     // A disabled row sends nothing; a press outside the menu closes it.
-    let _ = gallery.update(Message::Menu(Some(0)));
+    gallery.update(Message::Menu(Some(0)));
     drive(&mut gallery, |ui| {
         ui.click("Not available").expect("disabled row");
     });
@@ -252,7 +252,7 @@ fn title_bar_reports_window_actions() -> Result<(), Error> {
 #[test]
 fn dialog_opens_from_the_menu_and_closes() {
     let mut gallery = Gallery::default();
-    let _ = gallery.update(Message::Menu(Some(0)));
+    gallery.update(Message::Menu(Some(0)));
     drive(&mut gallery, |ui| {
         ui.click("Open dialog...").expect("menu row");
     });
@@ -265,7 +265,7 @@ fn dialog_opens_from_the_menu_and_closes() {
     assert_eq!(gallery.nav, 0);
     assert!(!gallery.dialog, "a press on the backdrop closes the dialog");
 
-    let _ = gallery.update(Message::Dialog(true));
+    gallery.update(Message::Dialog(true));
     drive(&mut gallery, |ui| {
         ui.click(id(chrome::DIALOG_CLOSE_ID)).expect("close button");
     });
