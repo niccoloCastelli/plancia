@@ -28,13 +28,23 @@ Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
   Namespaces, Access Control, Custom Resources) list their kinds, and the
   chosen one shows as a table that follows the cluster through a watch.
 - One namespace choice per cluster, at the foot of the sidebar, limits every
-  namespaced list to any number of namespaces; its menu can be searched.
-  Lists also have a text filter and sortable columns. Custom resources show
-  the printer columns their definition declares.
-- Selecting a row opens a read-only detail drawer that can be dragged wider:
-  properties, labels, annotations, conditions and the YAML, which scrolls
-  sideways and folds by block. Values and YAML can be selected and copied;
-  the right mouse button copies a table cell. Secret values are not shown.
+  namespaced list to any number of namespaces; its checklist can be searched
+  and opens with Ctrl+Shift+N. Lists also have a text filter. Custom
+  resources show the printer columns their definition declares.
+- Tables sort, select one or several rows (Ctrl, Shift, Ctrl+A, the arrow
+  keys), and have a context menu that copies names and a read-only kubectl
+  command. Columns can be resized by their header's edge, fitted with a
+  double click, and shown or hidden; this is remembered per kind. While the
+  pointer is on a table its rows do not move: new rows wait behind an
+  "N new" line and deleted ones stay dimmed until the pointer leaves.
+- Enter, or a press on a row, opens a read-only side panel that can be
+  dragged wider: properties, labels, annotations, conditions and the YAML,
+  which scrolls sideways and folds by block (Ctrl+Shift+[ and ] at the
+  caret). Values and YAML can be selected and copied. Secret values are not
+  shown.
+- Tab and F6 move the keyboard between the cluster bar, the left menu, the
+  table and the side panel; Escape closes the panel, then clears the
+  selection.
 - Only what is on screen is watched. A watch stops 30 seconds after its
   list was left, and changes reach the window in batches, at most one
   every 100 ms.

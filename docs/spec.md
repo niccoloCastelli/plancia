@@ -225,14 +225,43 @@ M0 and M1 are done (19 December 2026). M2 is next.
 - **Columns.** A kind's list is a description in `plancia-core` (`ListView`): its columns and how each cell is read from the object. About 25 built-in kinds have specific columns; custom resources use the printer columns of their CustomResourceDefinition, read once per kind when it is first opened; every other kind shows name, namespace and age. M2 extends these descriptions with child relations and detail sections.
 - **Metadata-only watches.** A list whose columns only read metadata is watched as metadata only. The detail panel then reads the whole object when a row is selected, and again when that object changes.
 - **First list.** Watches list with resource version 0, so the API server answers from its watch cache in one response. This is what makes a list of thousands quick; the watch that follows brings it up to date.
-- **Namespace filter.** One choice per cluster, made in the picker at the foot of the sidebar: all namespaces, or any number of them. Every list of a namespaced kind reads it; cluster-scoped kinds ignore it. Up to five chosen namespaces are watched one by one, so the server filters and a user who may only read those namespaces is served; more than five use one watch of all namespaces, filtered in the app, which costs fewer connections. The choice is kept while the app runs, not yet in the settings file.
+- **Namespace filter.** One choice per cluster, made in the picker at the foot of the left menu: all namespaces, or any number of them, from a checklist that can be searched. Every list of a namespaced kind reads it; cluster-scoped kinds ignore it. Ctrl+Shift+N opens the checklist from anywhere, and a collapsed left menu shows a small button with how many are chosen. While every namespace is watched, each row of the checklist shows how many objects of the list on screen it holds; with some namespaces chosen the others are not watched, so no numbers are shown. Up to five chosen namespaces are watched one by one, so the server filters and a user who may only read those namespaces is served; more than five use one watch of all namespaces, filtered in the app, which costs fewer connections. The choice is kept while the app runs, not yet in the settings file.
 - **Reaching every kind.** Custom Resources lists the custom kinds by API group and, last, the built-in kinds no other section lists (Events, Endpoints and the like), so any kind the cluster serves can be opened.
 - **Grace period.** A watch stops 30 seconds after the last list using it was left.
 - **Discovery.** Aggregated discovery only (two requests), with a fallback to one request per group version that is untested, since every Kubernetes version k8s-openapi 0.29 covers has aggregated discovery.
 - **Secrets.** The YAML view replaces Secret values with `(hidden)`. Revealing them is an M3 action.
-- **Table.** Virtualised rows, sorting, and selection of one or several rows (Ctrl, Shift, Ctrl+A, the arrow keys) with a context menu that so far only copies. Cell text is cut with an ellipsis by an estimate of its width, since iced 0.14 cannot cut text itself, and numbers use the monospace face, since it has no tabular figures. The text of a cell cannot be selected; the context menu copies names and a read-only kubectl command. Column resizing, the column chooser and the rules that keep rows from moving under the pointer during live updates are still to come.
-- **Detail panel.** Summary, labels, annotations, conditions and YAML. Related resources and the object's events come with M2 and M3. It is a drawer over the right of the list: its left edge drags between 360 px and 70 % of the page (leaving the list at least 480 px), a double click resets it, and the width is kept while the app runs. Property values and the YAML are text that can be selected and copied; labels and annotations are copied whole by pressing them.
-- **YAML view.** Line numbers, sideways scrolling for long lines, and folding by indentation with a marker beside each block; a folded block shows its first line and how many lines it hides, and copying the YAML always copies all of it. Counts beside a kind in the sidebar exist only for kinds that are being watched, in the chosen namespaces: counting the others would mean watching them.
+- **Table.** Virtualised rows and sorting. Its behaviour after design review 1:
+  - *Selection.* One or several rows: a press, Ctrl and Shift presses, Ctrl+A, Shift with the arrows. The header says how many are selected, with a button to clear. Escape closes the side panel, then clears the selection.
+  - *Keyboard.* The table is a region of the focus the shell keeps, reached with Tab or F6 or by pressing a row. Up, Down, Home and End move the selection without opening the side panel (an open panel follows); Enter opens it and takes the keyboard there. The focus ring shows on the current row only after a key was used. There is no type-ahead.
+  - *Columns.* Dragging the edge of a header resizes its column (48 to 900 px), a double click fits it to its content, and the button in the view header chooses which columns show; the name cannot be hidden. Widths and visibility are remembered per kind.
+  - *Live updates.* While the pointer is on the table, rows keep their place and the scroll position does not jump: a changed row updates where it is, a new row that would land in view waits behind an "N new" line under the header (pressing it lets them in), and a deleted row stays, dimmed and marked Deleted. The next sort, or the pointer leaving, puts everything in order.
+  - *Context menu.* Right click, the Menu key or Shift+F10: copy the name, the namespaced name, and a read-only kubectl command with the context and namespace spelled out. A row outside the selection is selected first. Destructive entries, when M3 adds them, hover on the soft danger colour.
+  - *Cells.* Text is cut with an ellipsis by an estimate of its width with the whole text in a tooltip, and numbers use the monospace face (see the iced differences below). The text of a cell cannot be selected; the context menu copies.
+- **View header.** The view's name, the count as a plain number (filtered and selected counts when they apply), the text filter, the column chooser and refresh. A thin line under the table header shows a refresh in progress.
+- **Loading, error and empty states.** A list that is loading shows skeleton rows, and says so in words after a few seconds. A list that cannot be loaded shows the reason on a banner with Retry, never an empty state. An empty list says which of three cases it is: nothing of this kind exists, nothing in the chosen namespaces, or nothing matches the filter, each with the action that helps (clear the filter, choose all namespaces).
+- **Toasts.** Short confirmations (for example after a copy) appear at the bottom right, stack, stay while hovered and go by themselves; failures stay longer.
+- **Side panel.** Summary, labels, annotations, conditions and YAML. Related resources and the object's events come with M2 and M3. It is a drawer over the right of the list that keeps the pointer to itself: its left edge drags between 360 px and 70 % of the page (leaving the list at least 480 px), a double click resets it, Left and Right move the edge by 16 px while the panel has the keyboard, and the width is kept while the app runs. Property values and the YAML are text that can be selected and copied; a copy button appears beside a value on hover; labels and annotations are copied whole by pressing them. With several rows selected the panel summarises the selection instead of one object.
+- **YAML view.** Line numbers, keys in their own colour, sideways scrolling for long lines, and folding by indentation with a marker beside each block; a folded block shows its first line and how many lines it hides, Ctrl+Shift+[ folds and Ctrl+Shift+] unfolds the block the caret is in, and copying the YAML always copies all of it.
+- **Counts in the left menu.** Counts beside a kind exist only for kinds that are being watched, in the chosen namespaces: counting the others would mean watching them.
+- **Confirmation dialog.** Built as a widget for M3 and shown in the gallery only: the question, where (namespace and cluster), one sentence on what happens, the objects by name (eight, then a count). Focus starts on Cancel; Left and Right move between the buttons and Enter runs the focused one.
+
+### Where the resource views differ because of iced 0.14
+
+The general differences are in [design-review-1.md](design-review-1.md#where-the-code-differs). For the resource views:
+
+- No text ellipsis: cells are cut by an estimated width, with a tooltip.
+- No font features: numbers are set in the monospace face in place of tabular figures.
+- Only text fields have focus. The table, the side panel and their rows take keys through the shell's focus regions, and the drawer's edge cannot be focused by itself, so Left and Right act while the side panel has the keyboard and no text field took the key.
+- Text can be selected only in an editor widget: the YAML and property values are read-only editors, table cells are not selectable.
+- A key reaches the pop-ups of a view (namespace checklist, column chooser, row menu) before the shell's shortcuts and the focused region, so one key never acts twice.
+
+### Deferred after design review 1
+
+- The refresh line is static. A travelling line needs a redraw every frame while a refresh runs.
+- Dragging a column header to reorder columns.
+- Column layouts and the namespace choice are not written to the settings file; they last while the app runs.
+- In the YAML view: a fill on the hovered line and a fold chip that can be pressed.
+- One frame of about 48 ms in most 10 second scroll runs is unexplained. It appears with and without changes arriving, at a random point, while building the view stays near 0.04 ms a frame; the benchmark prints which frames were slow.
 
 ### Measurements
 
@@ -249,6 +278,8 @@ Taken at M1 on the development machine (release build, 1200 by 800 window at sca
 | Scrolling 5,000 live pods, 800 px per frame | 59.7 fps; p99 17.8 ms, one frame of 57 ms in 600 | smooth |
 | Memory, 131 pods on screen | 112 MB resident | under 150 MB |
 | Memory, 5,000 pods on screen | 268 MB resident | |
+
+After design review 1 the scroll figures are unchanged: 59.8 to 59.9 fps, p99 17.6 to 18.9 ms, and one slow frame of 46 to 53 ms in six of nine runs (two or three in the others, on a machine busy with other builds). Four runs with no pods changing each showed the same single frame, so it does not come from live updates.
 
 Memory with very long lists is the open point: whole objects are kept as JSON trees, which costs about 30 kB per pod. Options for later are a metadata-only pod list with the status columns read from a slimmer projection, or dropping fields the views never read.
 
