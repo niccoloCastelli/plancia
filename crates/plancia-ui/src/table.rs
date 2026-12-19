@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Id, Space, button, column, container, hover, mouse_area, responsive, row, scrollable, text};
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding, Point};
 
 use crate::icon::Icon;
 use crate::space::*;
@@ -30,7 +30,7 @@ use crate::status::{self, Status};
 use crate::style::RowState;
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
-use crate::{font, style, tip, widget};
+use crate::{focus, font, style, tip, widget};
 
 /// Rows built above and below the visible ones, so a fast scroll does not
 /// show a gap before the next `view`.
@@ -160,11 +160,14 @@ pub struct Table<'a, M> {
     sort: Option<Sort>,
     selected: Box<dyn Fn(usize) -> bool + 'a>,
     focused: bool,
+    /// The row with the focus ring: the one the keyboard is on.
+    ring: Option<usize>,
     id: Option<Id>,
     on_sort: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_select: Option<Box<dyn Fn(usize) -> M + 'a>>,
-    on_scroll: Option<Rc<dyn Fn(f32) -> M + 'a>>,
-    on_copy: Option<Box<dyn Fn(usize, usize) -> M + 'a>>,
+    on_scroll: Option<Rc<dyn Fn(f32, f32) -> M + 'a>>,
+    on_context: Option<Box<dyn Fn(usize) -> M + 'a>>,
+    on_pointer: Option<Rc<dyn Fn(Point) -> M + 'a>>,
 }
 
 impl<'a, M: Clone + 'a> Table<'a, M> {
@@ -185,11 +188,13 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             sort: None,
             selected: Box::new(|_| false),
             focused: true,
+            ring: None,
             id: None,
             on_sort: None,
             on_select: None,
             on_scroll: None,
-            on_copy: None,
+            on_context: None,
+            on_pointer: None,
         }
     }
 
@@ -242,18 +247,32 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
         self
     }
 
-    /// Called with the new vertical offset when the body scrolls. Without
-    /// it the table cannot know which rows are in view.
-    pub fn on_scroll(mut self, f: impl Fn(f32) -> M + 'a) -> Self {
+    /// The row the keyboard is on, which gets the focus ring. Pass it only
+    /// while the keyboard is in use: a press does not show a ring.
+    pub fn ring(mut self, row: Option<usize>) -> Self {
+        self.ring = row;
+        self
+    }
+
+    /// Called with the new vertical offset and the height of the rows in
+    /// view when the body scrolls. Without it the table cannot know which
+    /// rows are in view.
+    pub fn on_scroll(mut self, f: impl Fn(f32, f32) -> M + 'a) -> Self {
         self.on_scroll = Some(Rc::new(f));
         self
     }
 
-    /// Called with the row and the column of a cell that was pressed with
-    /// the right button, for copying its text: the text of a cell cannot
-    /// be selected.
-    pub fn on_copy(mut self, f: impl Fn(usize, usize) -> M + 'a) -> Self {
-        self.on_copy = Some(Box::new(f));
+    /// Called with the row that was pressed with the right button, for a
+    /// context menu.
+    pub fn on_context(mut self, f: impl Fn(usize) -> M + 'a) -> Self {
+        self.on_context = Some(Box::new(f));
+        self
+    }
+
+    /// Called with the pointer's position in the table as it moves over
+    /// the rows, so a context menu can open where the pointer is.
+    pub fn on_pointer(mut self, f: impl Fn(Point) -> M + 'a) -> Self {
+        self.on_pointer = Some(Rc::new(f));
         self
     }
 
@@ -267,11 +286,13 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             sort,
             selected,
             focused,
+            ring,
             id,
             on_sort,
             on_select,
             on_scroll,
-            on_copy,
+            on_context,
+            on_pointer,
         } = self;
         let padding = Padding::from([0.0, SPACE_3]);
 
@@ -329,16 +350,12 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             for index in range {
                 let state = RowState { selected: selected(index), focused };
                 let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
-                for (at, ((column, width), cell)) in columns.iter().zip(&widths).zip(cells(index)).enumerate() {
+                for ((column, width), cell) in columns.iter().zip(&widths).zip(cells(index)) {
                     let cell = container(cell_view(theme, cell, *width)).width(*width).clip(true);
-                    let cell = match column.align {
+                    line = line.push(match column.align {
                         Align::Left => cell,
                         Align::Right => cell.align_right(*width),
-                    };
-                    line = match &on_copy {
-                        Some(on_copy) => line.push(mouse_area(cell).on_right_press(on_copy(index, at))),
-                        None => line.push(cell),
-                    };
+                    });
                 }
                 // The fill and the hairline under it make up ROW_HEIGHT.
                 let fill = button(container(line).center_y(Length::Fill))
@@ -351,7 +368,13 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     .width(2)
                     .height(ROW_HEIGHT - BORDER_WIDTH)
                     .style(style::table_row_line(theme, state));
-                list = list.push(column![iced::widget::stack![fill, accent], widget::divider_h(theme)]);
+                let fill = focus::ring_inside(theme, fill, ring == Some(index), RADIUS_SM);
+                let line: Element<'a, M> = iced::widget::stack![fill, accent].into();
+                let line = match &on_context {
+                    Some(on_context) => mouse_area(line).on_right_press(on_context(index)).into(),
+                    None => line,
+                };
+                list = list.push(column![line, widget::divider_h(theme)]);
             }
             list = list.push(Space::new().height(below));
             let mut body = scrollable(list).width(Length::Fill).height(Length::Fill).style(style::scroll(theme));
@@ -359,8 +382,16 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 body = body.id(id.clone());
             }
             if let Some(on_scroll) = on_scroll.clone() {
-                body = body.on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y));
+                body =
+                    body.on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y, viewport.bounds().height));
             }
+            // The pointer is reported in the table's own coordinates.
+            let body: Element<'a, M> = match on_pointer.clone() {
+                Some(on_pointer) => mouse_area(body)
+                    .on_move(move |point| on_pointer(Point::new(point.x, point.y + TABLE_HEADER_HEIGHT + BORDER_WIDTH)))
+                    .into(),
+                None => body.into(),
+            };
             column![header, widget::divider_h(theme), body].width(Length::Fill).height(Length::Fill).into()
         })
         .into()

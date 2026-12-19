@@ -830,7 +830,12 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
     let session = app.tab(id).unwrap().session.clone().unwrap();
     let connection = app.connection(id);
     match effect {
-        Effect::None | Effect::ListOpened | Effect::Copy(_) | Effect::ScrollYaml(_) | Effect::FocusPicker => {}
+        Effect::None
+        | Effect::ListOpened
+        | Effect::Copy(_)
+        | Effect::ScrollYaml(_)
+        | Effect::ScrollTable(_)
+        | Effect::FocusPicker => {}
         Effect::LoadColumns(kind) => {
             let columns = runtime.block_on(session.printer_columns(&kind));
             let _ = app.update(Message::ColumnsLoaded(id, connection, kind, columns));
@@ -989,7 +994,7 @@ fn a_built_in_kind_is_browsed_live() {
     shows(&app, &["This object was deleted.", "39"]);
     let _ = app.update(Message::CloseDetail(id));
     assert!(app.tab(id).unwrap().browser.detail.is_none());
-    assert_eq!(list(&app, id).selected, None);
+    assert!(!list(&app, id).selection.is_empty(), "closing the panel keeps the selection");
 }
 
 /// The other half: a custom resource takes the same path, with the
@@ -1146,10 +1151,10 @@ fn five_thousand_pods_stay_cheap_to_draw() {
     shows(&app, &[&first, &name(10)]);
     hides(&app, &[&name(60), &middle, &last]);
 
-    let _ = app.update(Message::Scrolled(id, 32.0 * 2500.0));
+    let _ = app.update(Message::Browse(id, Action::TableScrolled(32.0 * 2500.0, 600.0)));
     shows(&app, &[&middle]);
     hides(&app, &[&first, &last]);
-    let _ = app.update(Message::Scrolled(id, 32.0 * 5000.0));
+    let _ = app.update(Message::Browse(id, Action::TableScrolled(32.0 * 5000.0, 600.0)));
     shows(&app, &[&last]);
 
     // Build and lay out the page at 60 scroll positions. The time includes
@@ -1157,7 +1162,7 @@ fn five_thousand_pods_stay_cheap_to_draw() {
     // bound that only catches a view that walks all 5,000 rows.
     let started = Instant::now();
     for step in 0..60 {
-        let _ = app.update(Message::Scrolled(id, 32.0 * 80.0 * step as f32));
+        let _ = app.update(Message::Browse(id, Action::TableScrolled(32.0 * 80.0 * step as f32, 600.0)));
         let mut ui = simulator(&app);
         assert!(ui.find("5000").is_ok());
     }
@@ -1290,7 +1295,7 @@ fn the_namespace_picker_searches_and_checks() {
 
     // The keyboard: Down twice from "all" is the second name, Enter
     // checks it and closes.
-    let key = |named| Message::Browse(id, Action::Key(iced::keyboard::Key::Named(named)));
+    let key = |named| Message::Browse(id, Action::Key(iced::keyboard::Key::Named(named), Default::default()));
     let _ = app.update(key(iced::keyboard::key::Named::ArrowDown));
     let _ = app.update(key(iced::keyboard::key::Named::ArrowDown));
     let _ = app.update(pick(picker::Event::Confirm));
@@ -1317,7 +1322,7 @@ fn the_detail_drawer_keeps_the_pointer_and_can_be_resized() {
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     pump_live(&runtime, &mut app, id);
     let _ = app.update(Message::SelectRow(id, 0));
-    let selected = list(&app, id).selected.clone();
+    let selected = list(&app, id).selection.clone();
 
     // A press on the drawer's text is not a press on the row under it.
     for target in ["Properties", "Labels", "Controlled by"] {
@@ -1326,11 +1331,11 @@ fn the_detail_drawer_keeps_the_pointer_and_can_be_resized() {
         let messages: Vec<Message> = ui.into_messages().collect();
         assert!(!messages.iter().any(|m| matches!(m, Message::SelectRow(..))), "{target}: {messages:?}");
     }
-    assert_eq!(list(&app, id).selected, selected);
+    assert_eq!(list(&app, id).selection, selected);
     // Rows beside the drawer still answer.
     let beside = list(&app, id).row(3).unwrap().key.name.clone();
     drive(&mut app, |ui| ui.click(beside.as_str()).map(drop));
-    assert_eq!(list(&app, id).selected.as_ref().map(|k| k.name.as_str()), Some(beside.as_str()));
+    assert_eq!(list(&app, id).current.as_ref().map(|k| k.name.as_str()), Some(beside.as_str()));
 
     // Dragging the edge left widens the drawer, within its limits, and the
     // width outlives closing it.
@@ -1377,21 +1382,15 @@ fn text_can_be_selected_or_copied_and_yaml_folds() {
     assert_eq!(detail.properties[0].value.selection().as_deref(), Some(name.as_str()));
     assert_eq!(detail.properties[0].value.text().trim_end(), name);
 
-    // Labels and cells are copied whole: a press on a chip, the right
-    // button on a cell.
+    // Labels and annotations are copied whole by pressing them. Each copy
+    // says so in a toast; they go away after five seconds.
     assert_eq!(act(&mut app, Action::Copy("app=web".into())), Effect::Copy("app=web".into()));
-    assert_eq!(act(&mut app, Action::CopyCell(0, 0)), Effect::Copy(name.clone()));
-    assert_eq!(act(&mut app, Action::CopyCell(0, 1)), Effect::Copy("batch".into()));
-    assert_eq!(act(&mut app, Action::CopyCell(999, 0)), Effect::None);
-    // Each copy says so in a toast; the newest three show, and they go
-    // away after five seconds.
-    shows(&app, &["Copied app=web", "Copied batch"]);
-    assert_eq!(app.tab(id).unwrap().browser.toasts.shown().len(), 3);
+    shows(&app, &["Copied app=web"]);
     assert_eq!(act(&mut app, Action::CopyProperty(0)), Effect::Copy(name.clone()));
     shows(&app, &["Copied name"]);
     app.tabs[0].browser.tick(now + 5);
     assert!(app.tab(id).unwrap().browser.toasts.is_empty());
-    hides(&app, &["Copied batch"]);
+    hides(&app, &["Copied app=web"]);
 
     // The header says what the object is and how it stands.
     let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
@@ -1399,7 +1398,7 @@ fn text_can_be_selected_or_copied_and_yaml_folds() {
     shows(&app, &["Pod", "in batch", &name]);
 
     // Escape closes the drawer; the row keeps the selection and the keyboard.
-    let escape = Action::Key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape));
+    let escape = Action::Key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), Default::default());
     let _ = app.update(Message::Browse(id, escape));
     assert!(app.tab(id).unwrap().browser.detail.is_none());
     assert!(app.tab(id).unwrap().browser.table_focused);
@@ -1440,4 +1439,159 @@ fn text_can_be_selected_or_copied_and_yaml_folds() {
     let wheel = iced::widget::text_editor::Action::Scroll { lines: 3 };
     assert_eq!(act(&mut app, Action::Yaml(wheel)), Effect::ScrollYaml(54.0));
     assert_eq!(act(&mut app, Action::YamlWheel(20.0)), Effect::ScrollYaml(20.0));
+}
+
+#[test]
+fn rows_are_selected_with_the_pointer_and_the_keyboard() {
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key, Modifiers};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let name = |app: &App, position: usize| list(app, id).row(position).unwrap().key.name.clone();
+    let selected = |app: &App| -> Vec<usize> { (0..40).filter(|&p| list(app, id).is_selected(p)).collect() };
+    let hold = |app: &mut App, modifiers| {
+        let _ = app.update(Message::Browse(id, Action::Modifiers(modifiers)));
+    };
+    let press = |app: &mut App, key: Named, modifiers: Modifiers| {
+        let _ = app.update(Message::Browse(id, Action::Key(Key::Named(key), modifiers)));
+    };
+    let panel = |app: &App| app.tab(id).unwrap().browser.detail.as_ref().map(|d| d.key.name.clone());
+
+    // A press selects one row and opens it in the side panel.
+    let _ = app.update(Message::SelectRow(id, 2));
+    assert_eq!(selected(&app), [2]);
+    assert_eq!(panel(&app), Some(name(&app, 2)));
+
+    // Ctrl adds and removes; with several selected the panel is a summary
+    // and a bar above the table says how many.
+    hold(&mut app, Modifiers::CTRL);
+    let _ = app.update(Message::SelectRow(id, 5));
+    assert_eq!(selected(&app), [2, 5]);
+    assert_eq!(panel(&app), None);
+    shows(&app, &["2 pods selected", "Clear selection", "2 pods", "By status", "Running"]);
+    let _ = app.update(Message::SelectRow(id, 2));
+    assert_eq!(selected(&app), [5]);
+    assert_eq!(panel(&app), Some(name(&app, 5)), "one left: the panel shows it again");
+
+    // Shift selects the range from the last row pressed without it.
+    hold(&mut app, Modifiers::SHIFT);
+    let _ = app.update(Message::SelectRow(id, 8));
+    assert_eq!(selected(&app), [2, 3, 4, 5, 6, 7, 8], "row 2 was the last one pressed");
+    shows(&app, &["7 pods selected"]);
+    hold(&mut app, Modifiers::default());
+    drive(&mut app, |ui| ui.click("Clear selection").map(drop));
+    assert!(selected(&app).is_empty());
+    hides(&app, &["7 pods selected"]);
+
+    // The arrows move the selection without opening the panel.
+    let _ = app.update(Message::CloseDetail(id));
+    press(&mut app, Named::ArrowDown, Modifiers::default());
+    assert_eq!(selected(&app), [9], "from the row the keyboard was on");
+    press(&mut app, Named::ArrowUp, Modifiers::default());
+    press(&mut app, Named::ArrowUp, Modifiers::default());
+    press(&mut app, Named::ArrowUp, Modifiers::default());
+    assert_eq!(selected(&app), [6]);
+    assert_eq!(panel(&app), None);
+    assert!(app.tab(id).unwrap().browser.keyboard_used);
+    press(&mut app, Named::ArrowUp, Modifiers::default());
+    press(&mut app, Named::ArrowDown, Modifiers::SHIFT);
+    press(&mut app, Named::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(selected(&app), [5, 6, 7]);
+    press(&mut app, Named::End, Modifiers::default());
+    assert_eq!(selected(&app), [39]);
+    assert!(list(&app, id).offset_for_test().is_some(), "the last row is brought into view");
+    press(&mut app, Named::Home, Modifiers::default());
+    assert_eq!(selected(&app), [0]);
+
+    // Enter opens the panel; then it follows the arrows.
+    press(&mut app, Named::Enter, Modifiers::default());
+    assert_eq!(panel(&app), Some(name(&app, 0)));
+    let _ = app.update(Message::SelectRow(id, 0));
+    press(&mut app, Named::ArrowDown, Modifiers::default());
+    assert_eq!(panel(&app), Some(name(&app, 1)));
+
+    // Escape closes the panel, then clears the selection.
+    press(&mut app, Named::Escape, Modifiers::default());
+    assert_eq!((panel(&app), selected(&app)), (None, vec![1]));
+    press(&mut app, Named::Escape, Modifiers::default());
+    assert!(selected(&app).is_empty());
+
+    // Ctrl+A selects every row that passes the filter.
+    let _ = app.update(Message::SetFilter(id, "payments".into()));
+    let _ = app.update(Message::SelectRow(id, 0));
+    let _ = app.update(Message::Browse(id, Action::Key(Key::Character("a".into()), Modifiers::CTRL)));
+    assert_eq!(list(&app, id).selected_rows().len(), list(&app, id).len());
+    assert_eq!(list(&app, id).len(), 8);
+}
+
+#[test]
+fn the_context_menu_copies_names_and_kubectl_commands() {
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key, Modifiers};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let key = |position: usize| list(&app, id).row(position).unwrap().key.clone();
+    let (first, second) = (key(0), key(1));
+
+    // The right button on a row outside the selection selects it and
+    // opens the menu where the pointer is.
+    let _ = app.update(Message::Browse(id, Action::Pointer(iced::Point::new(300.0, 90.0))));
+    let _ = app.update(Message::Browse(id, Action::Context(1)));
+    let browser = &app.tab(id).unwrap().browser;
+    assert_eq!(browser.context.as_ref().map(|menu| menu.at), Some(iced::Point::new(300.0, 90.0)));
+    assert_eq!(list(&app, id).selection.iter().collect::<Vec<_>>(), [&second]);
+    assert!(browser.detail.is_none(), "it does not open the side panel");
+    shows(&app, &["Copy name", "Copy as kubectl command"]);
+
+    // Pressing a row of the menu runs it and closes the menu.
+    drive(&mut app, |ui| ui.click("Copy name").map(drop));
+    assert!(app.tab(id).unwrap().browser.context.is_none());
+    shows(&app, &[&format!("Copied {}", second.name)]);
+
+    // Inside a selection of several it is about all of them.
+    let _ = app.update(Message::Browse(id, Action::Modifiers(Modifiers::CTRL)));
+    let _ = app.update(Message::SelectRow(id, 0));
+    let _ = app.update(Message::Browse(id, Action::Modifiers(Modifiers::default())));
+    let _ = app.update(Message::Browse(id, Action::Context(0)));
+    assert_eq!(list(&app, id).selection.len(), 2);
+    shows(&app, &["Copy names"]);
+    let command = app.tab(id).unwrap().browser.kubectl_command().unwrap();
+    assert_eq!(
+        command,
+        format!("kubectl --context fake get pods {} {} -n batch", first.name, second.name),
+        "read-only, with the context and the namespace spelled out"
+    );
+
+    // The keyboard works the menu: Down, Down, Enter runs the second row.
+    let press = |app: &mut App, named| {
+        let _ = app.update(Message::Browse(id, Action::Key(Key::Named(named), Modifiers::default())));
+    };
+    press(&mut app, Named::ArrowDown);
+    press(&mut app, Named::ArrowDown);
+    assert_eq!(app.tab(id).unwrap().browser.context.as_ref().unwrap().highlighted, Some(1));
+    assert_eq!(list(&app, id).selection.len(), 2, "the arrows are the menu's while it is open");
+    press(&mut app, Named::Enter);
+    assert!(app.tab(id).unwrap().browser.context.is_none());
+    shows(&app, &["Copied the kubectl command"]);
+
+    // Escape closes it without doing anything; the Menu key opens it at
+    // the current row.
+    press(&mut app, Named::ContextMenu);
+    assert_eq!(app.tab(id).unwrap().browser.context.as_ref().unwrap().highlighted, Some(0));
+    press(&mut app, Named::Escape);
+    assert!(app.tab(id).unwrap().browser.context.is_none());
+    assert_eq!(list(&app, id).selection.len(), 2);
+
+    // A cluster-scoped kind has no namespace in its command.
+    let nodes = app.tab(id).unwrap().browser.catalog().unwrap().lookup("nodes").unwrap().clone();
+    let _ = app.update(Message::OpenKind(id, Section::Nodes, nodes));
+    pump_live(&runtime, &mut app, id);
+    let _ = app.update(Message::Browse(id, Action::Context(0)));
+    assert_eq!(app.tab(id).unwrap().browser.kubectl_command().unwrap(), "kubectl --context fake get nodes node-00");
 }

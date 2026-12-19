@@ -572,8 +572,8 @@ impl Gallery {
         .selected(self.selected)
         .on_sort(Message::Sort)
         .on_select(Message::SelectRow)
-        .on_scroll(Message::Scrolled)
-        .on_copy(|_, _| Message::Pressed("Copy"))
+        .on_scroll(|offset, _| Message::Scrolled(offset))
+        .on_context(|_| Message::Pressed("Context"))
         .view();
         // The picker's menu lies over the table, under its field.
         let body: Element<'_, Message> = if self.picker.open {

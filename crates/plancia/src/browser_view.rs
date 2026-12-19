@@ -12,6 +12,7 @@ use plancia_core::object::age;
 use plancia_core::view::Source;
 use plancia_core::{ApiCatalog, CellValue, Level, WatchStatus};
 use plancia_ui::detail::{self, ConditionRow};
+use plancia_ui::menu::{self, MenuItem};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Table};
@@ -100,20 +101,28 @@ impl App {
         let mut layers = vec![Element::from(main)];
         // The drawer lies over the right of the list, which stays usable
         // beside it and is shielded from the pointer under it.
-        if let (Some(panel), Some(list)) = (&tab.browser.detail, &tab.browser.list) {
+        if let Some(list) = tab.browser.list.as_ref().filter(|_| tab.browser.panel_open) {
             let id = tab.id;
-            layers.push(
-                responsive(move |page| {
-                    drawer::layer(
-                        t,
-                        &self.drawer,
-                        page.width,
-                        move |event| Message::Browse(id, Action::Drawer(event)),
-                        self.detail_panel(tab, list, panel, self.drawer.width_in(page.width)),
-                    )
-                })
-                .into(),
-            );
+            let several = list.selected_rows().len() > 1;
+            if tab.browser.detail.is_some() || several {
+                layers.push(
+                    responsive(move |page| {
+                        let width = self.drawer.width_in(page.width);
+                        let panel = match &tab.browser.detail {
+                            Some(panel) => self.detail_panel(tab, list, panel, width),
+                            None => self.selection_panel(tab, list, width),
+                        };
+                        drawer::layer(
+                            t,
+                            &self.drawer,
+                            page.width,
+                            move |event| Message::Browse(id, Action::Drawer(event)),
+                            panel,
+                        )
+                    })
+                    .into(),
+                );
+            }
         }
         if !tab.browser.toasts.is_empty() {
             let id = tab.id;
@@ -297,16 +306,19 @@ impl App {
         }
         let body: Element<'a, Message> = if list.len() > 0 {
             let now = self.now;
+            let keyboard = tab.browser.table_focused && tab.browser.keyboard_used;
             Table::new(t, &list.columns, list.len(), move |position| cells(list, position, now))
                 .offset(list.offset)
                 .sort(list.sort)
-                .selected(list.selected_position())
+                .selection(move |position| list.is_selected(position))
                 .focused(tab.browser.table_focused)
+                .ring(list.current_position().filter(|_| keyboard))
                 .id(table_id())
                 .on_sort(move |column| Message::SortBy(id, column))
                 .on_select(move |position| Message::SelectRow(id, position))
-                .on_scroll(move |offset| Message::Scrolled(id, offset))
-                .on_copy(move |position, column| Message::Browse(id, Action::CopyCell(position, column)))
+                .on_scroll(move |offset, height| Message::Browse(id, Action::TableScrolled(offset, height)))
+                .on_context(move |position| Message::Browse(id, Action::Context(position)))
+                .on_pointer(move |point| Message::Browse(id, Action::Pointer(point)))
                 .view()
         } else if list.total() > 0 {
             // A filter hides everything: name it and offer to clear it.
@@ -349,7 +361,90 @@ impl App {
                 }
             }
         };
+        // With several rows selected a bar above the table says how many.
+        let selected = list.selected_rows().len();
+        if selected > 1 {
+            let clear = widget::text_button(
+                t,
+                "Clear selection",
+                Btn::Ghost,
+                Some(Message::Browse(id, Action::ClearSelection)),
+            );
+            // The button sits by the count, clear of the side panel.
+            let bar =
+                row![text(format!("{selected} {} selected", list.kind.plural)).size(UI).font(font::UI_MEDIUM), clear]
+                    .spacing(SPACE_3)
+                    .align_y(Alignment::Center)
+                    .padding(Padding::from([SPACE_1, SPACE_3]));
+            area = area.push(container(bar).width(Length::Fill).style(style::tag(t)));
+        }
+        // The context menu opens where the pointer was, kept inside the list.
+        let body: Element<'a, Message> = match &tab.browser.context {
+            Some(context) => {
+                let items: Vec<MenuItem<Message>> = tab
+                    .browser
+                    .context_items()
+                    .into_iter()
+                    .map(|item| match item {
+                        MenuItem::Action(action) => MenuItem::Action(menu::MenuAction {
+                            label: action.label,
+                            icon: action.icon,
+                            shortcut: action.shortcut,
+                            checked: action.checked,
+                            destructive: action.destructive,
+                            on_press: action.on_press.map(|command| Message::Browse(id, Action::Run(command))),
+                        }),
+                        MenuItem::Separator => MenuItem::Separator,
+                    })
+                    .collect();
+                let (at, highlighted) = (context.at, context.highlighted);
+                let close = Message::Browse(id, Action::CloseContext);
+                let layer = responsive(move |area| {
+                    let size = iced::Size::new(MENU_WIDTH, menu::height(&items));
+                    let place = menu::place(at, size, area);
+                    menu::at(place, menu::menu(t, items.clone(), highlighted), close.clone())
+                });
+                stack![body, layer].into()
+            }
+            None => body,
+        };
         area.push(body).into()
+    }
+
+    /// The side panel for a selection of several rows: how many, and how
+    /// they stand.
+    fn selection_panel<'a>(&'a self, tab: &'a ClusterTab, list: &'a List, width: f32) -> Element<'a, Message> {
+        let t = self.theme();
+        let rows = list.selected_rows();
+        let mut by_status: Vec<(plancia_core::Level, String, usize)> = Vec::new();
+        for row in &rows {
+            if let Some((level, word)) = row.status() {
+                match by_status.iter_mut().find(|(_, w, _)| *w == word) {
+                    Some(entry) => entry.2 += 1,
+                    None => by_status.push((level, word, 1)),
+                }
+            }
+        }
+        by_status.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        let breakdown: Element<'a, Message> = if by_status.is_empty() {
+            widget::muted(t, "This kind has no status column.")
+        } else {
+            column(by_status.into_iter().map(|(level, word, count)| {
+                row![
+                    plancia_ui::status::status(t, status_of(level), word),
+                    Space::new().width(Length::Fill),
+                    text(count.to_string()).size(MONO).font(font::MONO).color(t.color(T::TextSecondary))
+                ]
+                .align_y(Alignment::Center)
+                .into()
+            }))
+            .spacing(6)
+            .into()
+        };
+        let meta = detail::meta_line(t, crate::icons::kind_icon(&list.kind.kind), "selected", None, None);
+        let title = format!("{} {}", rows.len(), list.kind.plural);
+        let body = detail::sections(t, [detail::section(t, "By status", breakdown)]);
+        detail::side_panel(t, title, meta, width, Message::CloseDetail(tab.id), body)
     }
 
     fn detail_panel<'a>(

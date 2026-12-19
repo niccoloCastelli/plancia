@@ -175,9 +175,15 @@ pub struct List {
     /// The worst of the watches: failed, else loading, else live.
     pub status: WatchStatus,
     pub sort: Option<Sort>,
-    /// The table's vertical scroll offset.
+    /// The table's vertical scroll offset, and the height of what shows.
     pub offset: f32,
-    pub selected: Option<ObjKey>,
+    pub viewport: f32,
+    /// The selected rows. A key whose object is gone selects nothing.
+    pub selection: BTreeSet<ObjKey>,
+    /// The row the keyboard is on: the last one pressed or moved to.
+    pub current: Option<ObjKey>,
+    /// Where a range selection starts: the last row pressed without Shift.
+    anchor: Option<ObjKey>,
     rows: Vec<Row>,
     index: HashMap<ObjKey, usize>,
     /// The rows that pass the filter, in display order.
@@ -237,7 +243,10 @@ impl List {
             status: WatchStatus::Loading,
             sort: None,
             offset: 0.0,
-            selected: None,
+            viewport: 600.0,
+            selection: BTreeSet::new(),
+            current: None,
+            anchor: None,
             rows: Vec::new(),
             index: HashMap::new(),
             order: Vec::new(),
@@ -344,11 +353,86 @@ impl List {
         self.order.get(position).map(|&i| &self.rows[i as usize])
     }
 
-    /// The display position of the selected row, if the filter shows it.
-    pub fn selected_position(&self) -> Option<usize> {
-        let at = *self.index.get(self.selected.as_ref()?)? as u32;
+    /// The display position of a row, if the filter shows it.
+    pub fn position_of(&self, key: &ObjKey) -> Option<usize> {
+        let at = *self.index.get(key)? as u32;
         self.order.iter().position(|&i| i == at)
     }
+
+    /// Whether the row at a display position is selected.
+    pub fn is_selected(&self, position: usize) -> bool {
+        self.row(position).is_some_and(|row| self.selection.contains(&row.key))
+    }
+
+    /// The selected rows that exist, in display order.
+    pub fn selected_rows(&self) -> Vec<&Row> {
+        self.order.iter().map(|&i| &self.rows[i as usize]).filter(|row| self.selection.contains(&row.key)).collect()
+    }
+
+    /// The one selected row, if exactly one is.
+    pub fn only_selected(&self) -> Option<&Row> {
+        let mut keys = self.selection.iter().filter_map(|key| self.index.get(key));
+        match (keys.next(), keys.next()) {
+            (Some(&at), None) => Some(&self.rows[at]),
+            _ => None,
+        }
+    }
+
+    /// The display position the keyboard is on.
+    pub fn current_position(&self) -> Option<usize> {
+        self.position_of(self.current.as_ref()?)
+    }
+
+    /// Select the rows from the anchor to `position`, in display order.
+    fn select_range(&mut self, position: usize, add: bool) {
+        let from = self.anchor.as_ref().and_then(|key| self.position_of(key)).unwrap_or(position);
+        let (first, last) = (from.min(position), from.max(position));
+        if !add {
+            self.selection.clear();
+        }
+        for at in first..=last {
+            if let Some(row) = self.row(at) {
+                self.selection.insert(row.key.clone());
+            }
+        }
+    }
+
+    /// Whether the current row is outside what shows, for tests.
+    #[cfg(test)]
+    pub fn offset_for_test(&self) -> Option<f32> {
+        self.current_position().and_then(|position| self.offset_showing(position))
+    }
+
+    /// The scroll offset that brings the row at `position` into view, if
+    /// it is not already.
+    fn offset_showing(&self, position: usize) -> Option<f32> {
+        let row = plancia_ui::space::ROW_HEIGHT;
+        let (top, bottom) = (position as f32 * row, (position + 1) as f32 * row);
+        if top < self.offset {
+            Some(top)
+        } else if bottom > self.offset + self.viewport {
+            Some(bottom - self.viewport)
+        } else {
+            None
+        }
+    }
+}
+
+/// A command of the context menu of the list. They come in a fixed order:
+/// opening, copying, changing, and deleting last; only copying exists yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    CopyName,
+    CopyKubectl,
+}
+
+/// The context menu of the list while it is open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextMenu {
+    /// Where it opened, in the list's own coordinates.
+    pub at: iced::Point,
+    /// The row the keyboard is on in the menu.
+    pub highlighted: Option<usize>,
 }
 
 /// What the app has to do after a change to the browser.
@@ -365,6 +449,8 @@ pub enum Effect {
     Copy(String),
     /// Scroll the YAML view down by this many pixels.
     ScrollYaml(f32),
+    /// Scroll the table to this offset.
+    ScrollTable(f32),
     /// The namespace picker opened: give its search field the keyboard.
     FocusPicker,
 }
@@ -376,8 +462,20 @@ pub enum Effect {
 pub enum Action {
     /// The namespace picker of the cluster.
     Namespaces(picker::Event),
-    /// A key was pressed while the namespace picker was open.
-    Key(keyboard::Key),
+    /// A key no widget used was pressed, with the modifiers held.
+    Key(keyboard::Key, keyboard::Modifiers),
+    /// The modifiers held changed; a press on a row reads them.
+    Modifiers(keyboard::Modifiers),
+    /// The table scrolled to this offset, showing this much height.
+    TableScrolled(f32, f32),
+    /// The pointer moved over the table, to this point of the list.
+    Pointer(iced::Point),
+    /// The row at this display position was pressed with the right button.
+    Context(usize),
+    CloseContext,
+    /// A command of the context menu was chosen.
+    Run(Command),
+    ClearSelection,
     /// The edge of the detail drawer.
     Drawer(drawer::Event),
     /// A cursor or selection action in the YAML view.
@@ -406,8 +504,6 @@ pub enum Action {
     HoverToast(u64, bool),
     /// Copy this text (a label, an annotation).
     Copy(String),
-    /// Copy the text of a cell: the row's display position and the column.
-    CopyCell(usize, usize),
 }
 
 #[derive(Debug)]
@@ -425,6 +521,20 @@ pub struct Browser {
     /// The table has the keyboard: the last thing used was a row, not the
     /// filter field, the drawer or the picker.
     pub table_focused: bool,
+    /// The keyboard moved the current row last, so it shows a focus ring.
+    pub keyboard_used: bool,
+    /// The modifiers held, for Ctrl and Shift presses on rows.
+    pub modifiers: keyboard::Modifiers,
+    /// The side panel is wanted: a row was pressed or Enter was.
+    pub panel_open: bool,
+    /// The tab the side panel showed last.
+    detail_tab: DetailTab,
+    /// The context menu of the list, while it is open.
+    pub context: Option<ContextMenu>,
+    /// Where the pointer is over the list.
+    pointer: iced::Point,
+    /// The context of the cluster, for kubectl commands.
+    pub context_name: String,
     /// Notes about what just happened, e.g. "Copied".
     pub toasts: Toasts,
     /// The text filter, as typed.
@@ -448,6 +558,13 @@ impl Default for Browser {
             picker: picker::State::default(),
             namespace_names: Vec::new(),
             table_focused: true,
+            keyboard_used: false,
+            modifiers: keyboard::Modifiers::default(),
+            panel_open: false,
+            detail_tab: DetailTab::Summary,
+            context: None,
+            pointer: iced::Point::ORIGIN,
+            context_name: String::new(),
             toasts: Toasts::default(),
             filter: String::new(),
             list: None,
@@ -484,6 +601,8 @@ impl Browser {
     pub fn leave(&mut self) {
         self.list = None;
         self.detail = None;
+        self.panel_open = false;
+        self.context = None;
         self.opening = None;
     }
 
@@ -566,8 +685,14 @@ impl Browser {
         // the picker or the drawer taking the keyboard.
         let keeps_focus = matches!(
             action,
-            Action::CopyCell(..)
-                | Action::Key(_)
+            Action::Key(..)
+                | Action::Modifiers(_)
+                | Action::TableScrolled(..)
+                | Action::Pointer(_)
+                | Action::Context(_)
+                | Action::CloseContext
+                | Action::Run(_)
+                | Action::ClearSelection
                 | Action::YamlScrolled(_)
                 | Action::Refresh
                 | Action::DismissToast(_)
@@ -589,21 +714,48 @@ impl Browser {
                     (false, false) => Effect::None,
                 }
             }
-            Action::Key(key) => {
-                use keyboard::key::Named;
-                let event = match key.as_ref() {
-                    keyboard::Key::Named(Named::ArrowDown) => picker::Event::Move(1),
-                    keyboard::Key::Named(Named::ArrowUp) => picker::Event::Move(-1),
-                    keyboard::Key::Named(Named::Escape) => picker::Event::Close,
-                    _ => return Effect::None,
-                };
-                if self.picker.open {
-                    self.picker.update(event, &self.namespace_names, &mut self.namespaces);
-                } else if event == picker::Event::Close && self.detail.is_some() {
-                    // Escape closes the drawer and the row has the keyboard again.
-                    self.close_detail();
+            Action::Key(key, modifiers) => self.key(key, modifiers, now),
+            Action::Modifiers(modifiers) => {
+                self.modifiers = modifiers;
+                Effect::None
+            }
+            Action::TableScrolled(offset, height) => {
+                if let Some(list) = &mut self.list {
+                    list.offset = offset;
+                    list.viewport = height;
                 }
                 Effect::None
+            }
+            Action::Pointer(point) => {
+                self.pointer = point;
+                Effect::None
+            }
+            Action::Context(position) => {
+                // A row outside the selection is selected first; inside a
+                // selection of several the menu is about all of them.
+                if let Some(list) = &mut self.list
+                    && let Some(key) = list.row(position).map(|row| row.key.clone())
+                {
+                    if !list.selection.contains(&key) {
+                        list.selection = BTreeSet::from([key.clone()]);
+                        list.anchor = Some(key.clone());
+                    }
+                    list.current = Some(key);
+                    self.table_focused = true;
+                    self.context = Some(ContextMenu { at: self.pointer, highlighted: None });
+                }
+                self.sync_detail(now)
+            }
+            Action::CloseContext => {
+                self.context = None;
+                Effect::None
+            }
+            Action::Run(command) => self.run(command, now),
+            Action::ClearSelection => {
+                if let Some(list) = &mut self.list {
+                    list.selection.clear();
+                }
+                self.sync_detail(now)
             }
             Action::Drawer(_) => Effect::None,
             Action::Yaml(action) => {
@@ -674,15 +826,6 @@ impl Browser {
                 Effect::None
             }
             Action::Copy(text) => self.copy(&text.clone(), text, now),
-            Action::CopyCell(position, column) => {
-                let cell = self.list.as_ref().and_then(|l| l.row(position)).and_then(|row| row.cells.get(column));
-                let text = match cell {
-                    Some(CellValue::Time(at)) => age(now - at),
-                    Some(cell) => cell.text(),
-                    None => String::new(),
-                };
-                if text.is_empty() { Effect::None } else { self.copy(&text.clone(), text, now) }
-            }
         }
     }
 
@@ -720,34 +863,242 @@ impl Browser {
         }
     }
 
-    /// The row at a display position was pressed.
+    /// The row at a display position was pressed. Alone it selects that
+    /// row and opens the side panel; with Ctrl it adds or removes the row;
+    /// with Shift it selects the range from the last row pressed.
     pub fn select(&mut self, position: usize, now: i64) -> Effect {
         let Some(list) = &mut self.list else { return Effect::None };
-        let Some(row) = list.row(position) else { return Effect::None };
-        let (key, object, status) = (row.key.clone(), row.object.clone(), row.status());
-        list.selected = Some(key.clone());
+        let Some(key) = list.row(position).map(|row| row.key.clone()) else { return Effect::None };
+        let (ctrl, shift) = (self.modifiers.command(), self.modifiers.shift());
+        if shift {
+            list.select_range(position, ctrl);
+        } else if ctrl {
+            if !list.selection.remove(&key) {
+                list.selection.insert(key.clone());
+            }
+            list.anchor = Some(key.clone());
+        } else {
+            list.selection = BTreeSet::from([key.clone()]);
+            list.anchor = Some(key.clone());
+            self.panel_open = true;
+        }
+        list.current = Some(key);
         self.table_focused = true;
-        let tab = self.detail.as_ref().map_or(DetailTab::Summary, |d| d.tab);
-        let mut detail = Detail::new(key.clone(), tab);
-        detail.status = status;
+        self.keyboard_used = false;
+        self.context = None;
+        self.sync_detail(now)
+    }
+
+    /// Make the side panel show what the selection calls for: the one
+    /// selected object while the panel is wanted, nothing otherwise (a
+    /// selection of several is summarised from the list).
+    fn sync_detail(&mut self, now: i64) -> Effect {
+        let Some(list) = &self.list else {
+            self.detail = None;
+            return Effect::None;
+        };
+        let Some(row) = list.only_selected().filter(|_| self.panel_open) else {
+            if let Some(detail) = self.detail.take() {
+                self.detail_tab = detail.tab;
+            }
+            return Effect::None;
+        };
+        if self.detail.as_ref().is_some_and(|detail| detail.key == row.key) {
+            return Effect::None;
+        }
+        let tab = self.detail.as_ref().map_or(self.detail_tab, |d| d.tab);
+        let mut detail = Detail::new(row.key.clone(), tab);
+        detail.status = row.status();
         let effect = if list.view.metadata_only {
             // Show what the list knows while the whole object is read.
-            detail.summarise(&list.kind, &object, now);
-            Effect::Fetch(list.kind.clone(), key)
+            detail.summarise(&list.kind, &row.object, now);
+            Effect::Fetch(list.kind.clone(), row.key.clone())
         } else {
-            detail.show(&list.kind, &object, now);
+            detail.show(&list.kind, &row.object, now);
             Effect::None
         };
         self.detail = Some(detail);
         effect
     }
 
-    pub fn close_detail(&mut self) {
-        self.detail = None;
-        self.table_focused = true;
-        if let Some(list) = &mut self.list {
-            list.selected = None;
+    /// The rows of the context menu, in their fixed order.
+    pub fn context_items(&self) -> Vec<plancia_ui::menu::MenuItem<Command>> {
+        use plancia_ui::Icon;
+        use plancia_ui::menu::MenuItem;
+        let several = self.list.as_ref().is_some_and(|list| list.selected_rows().len() > 1);
+        let name = if several { "Copy names" } else { "Copy name" };
+        vec![
+            MenuItem::action(name, Command::CopyName).with_icon(Some(Icon::Copy)),
+            MenuItem::action("Copy as kubectl command", Command::CopyKubectl).with_icon(Icon::by_name("terminal")),
+        ]
+    }
+
+    /// The read-only `kubectl get` for the selected rows, with the context
+    /// and the namespace spelled out: one line per namespace.
+    pub fn kubectl_command(&self) -> Option<String> {
+        let list = self.list.as_ref()?;
+        let mut by_namespace: Vec<(Option<&str>, Vec<&str>)> = Vec::new();
+        for row in list.selected_rows() {
+            let namespace = row.key.namespace.as_deref();
+            match by_namespace.iter_mut().find(|(ns, _)| *ns == namespace) {
+                Some((_, names)) => names.push(&row.key.name),
+                None => by_namespace.push((namespace, vec![&row.key.name])),
+            }
         }
+        let lines: Vec<String> = by_namespace
+            .into_iter()
+            .map(|(namespace, names)| {
+                let scope = namespace.map(|ns| format!(" -n {ns}")).unwrap_or_default();
+                format!("kubectl --context {} get {} {}{scope}", self.context_name, list.kind.id(), names.join(" "))
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    fn run(&mut self, command: Command, now: i64) -> Effect {
+        self.context = None;
+        let Some(list) = &self.list else { return Effect::None };
+        match command {
+            Command::CopyName => {
+                let names: Vec<&str> = list.selected_rows().iter().map(|row| row.key.name.as_str()).collect();
+                let what = match names.as_slice() {
+                    [] => return Effect::None,
+                    [name] => name.to_string(),
+                    several => format!("{} names", several.len()),
+                };
+                let text = names.join("\n");
+                self.copy(&what, text, now)
+            }
+            Command::CopyKubectl => match self.kubectl_command() {
+                Some(command) => self.copy("the kubectl command", command, now),
+                None => Effect::None,
+            },
+        }
+    }
+
+    /// A key no widget used. It goes to whatever is open on top: the
+    /// namespace picker, the context menu, else the table when it has the
+    /// keyboard.
+    fn key(&mut self, key: keyboard::Key, modifiers: keyboard::Modifiers, now: i64) -> Effect {
+        use keyboard::Key;
+        use keyboard::key::Named;
+        if self.picker.open {
+            let event = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => picker::Event::Move(1),
+                Key::Named(Named::ArrowUp) => picker::Event::Move(-1),
+                Key::Named(Named::Escape) => picker::Event::Close,
+                _ => return Effect::None,
+            };
+            self.picker.update(event, &self.namespace_names, &mut self.namespaces);
+            return Effect::None;
+        }
+        if let Some(menu) = &mut self.context {
+            use plancia_ui::menu::{MenuKey, MenuOutcome, handle_key};
+            let menu_key = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => MenuKey::Down,
+                Key::Named(Named::ArrowUp) => MenuKey::Up,
+                Key::Named(Named::Home) => MenuKey::Home,
+                Key::Named(Named::End) => MenuKey::End,
+                Key::Named(Named::Enter) => MenuKey::Enter,
+                Key::Named(Named::Escape) => MenuKey::Escape,
+                Key::Character(c) => match c.chars().next() {
+                    Some(letter) => MenuKey::Char(letter),
+                    None => return Effect::None,
+                },
+                _ => return Effect::None,
+            };
+            let mut highlighted = menu.highlighted;
+            let outcome = handle_key(&mut highlighted, &self.context_items(), menu_key);
+            if let Some(menu) = &mut self.context {
+                menu.highlighted = highlighted;
+            }
+            return match outcome {
+                MenuOutcome::Moved => Effect::None,
+                MenuOutcome::Run(command) => self.run(command, now),
+                MenuOutcome::Close => {
+                    self.context = None;
+                    Effect::None
+                }
+            };
+        }
+        if matches!(key.as_ref(), Key::Named(Named::Escape)) {
+            // Escape closes the side panel and the row has the keyboard
+            // again; with no panel it clears the selection.
+            if self.panel_open && self.list.as_ref().is_some_and(|l| !l.selection.is_empty()) {
+                self.close_detail();
+            } else if let Some(list) = &mut self.list {
+                list.selection.clear();
+            }
+            return self.sync_detail(now);
+        }
+        if !self.table_focused {
+            return Effect::None;
+        }
+        let Some(list) = &mut self.list else { return Effect::None };
+        let last = list.len().saturating_sub(1);
+        let here = list.current_position();
+        let target = match key.as_ref() {
+            Key::Named(Named::ArrowDown) => Some(here.map_or(0, |at| (at + 1).min(last))),
+            Key::Named(Named::ArrowUp) => Some(here.map_or(0, |at| at.saturating_sub(1))),
+            Key::Named(Named::Home) => Some(0),
+            Key::Named(Named::End) => Some(last),
+            _ => None,
+        };
+        if let Some(position) = target.filter(|_| list.len() > 0) {
+            // The arrows move the selection; they do not open the panel,
+            // but an open panel follows.
+            let Some(key) = list.row(position).map(|row| row.key.clone()) else { return Effect::None };
+            if modifiers.shift() {
+                list.select_range(position, false);
+            } else {
+                list.selection = BTreeSet::from([key.clone()]);
+                list.anchor = Some(key.clone());
+            }
+            list.current = Some(key);
+            self.keyboard_used = true;
+            let scroll = list.offset_showing(position);
+            let effect = self.sync_detail(now);
+            return match (effect, scroll) {
+                (Effect::None, Some(offset)) => Effect::ScrollTable(offset),
+                (effect, _) => effect,
+            };
+        }
+        match key.as_ref() {
+            Key::Named(Named::Enter) if !list.selection.is_empty() => {
+                // Enter opens the panel and the keyboard goes with it.
+                self.panel_open = true;
+                self.table_focused = false;
+                self.sync_detail(now)
+            }
+            Key::Character("a") if modifiers.command() => {
+                let all: BTreeSet<ObjKey> =
+                    (0..list.len()).filter_map(|at| list.row(at)).map(|row| row.key.clone()).collect();
+                list.selection = all;
+                self.sync_detail(now)
+            }
+            Key::Named(Named::ContextMenu) | Key::Named(Named::F10)
+                if matches!(key.as_ref(), Key::Named(Named::ContextMenu)) || modifiers.shift() =>
+            {
+                // The menu opens at the current row.
+                let Some(position) = here else { return Effect::None };
+                let y = plancia_ui::space::TABLE_HEADER_HEIGHT
+                    + (position as f32 + 1.0) * plancia_ui::space::ROW_HEIGHT
+                    - list.offset;
+                self.context = Some(ContextMenu { at: iced::Point::new(160.0, y), highlighted: Some(0) });
+                Effect::None
+            }
+            _ => Effect::None,
+        }
+    }
+
+    /// Close the side panel. The selection stays, and the table has the
+    /// keyboard again.
+    pub fn close_detail(&mut self) {
+        if let Some(detail) = self.detail.take() {
+            self.detail_tab = detail.tab;
+        }
+        self.panel_open = false;
+        self.table_focused = true;
     }
 
     /// The whole object the detail panel asked for arrived.

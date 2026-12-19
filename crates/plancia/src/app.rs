@@ -144,8 +144,6 @@ pub enum Message {
     SortBy(TabId, usize),
     /// A row of the list was pressed, by display position.
     SelectRow(TabId, usize),
-    /// The list scrolled to this vertical offset.
-    Scrolled(TabId, f32),
     CloseDetail(TabId),
     ShowDetailTab(TabId, DetailTab),
     /// The whole object the detail panel asked for.
@@ -367,7 +365,12 @@ impl App {
         let listens = |tab: &&ClusterTab| tab.browser.picker.open || tab.browser.list.is_some();
         if let Some(tab) = self.active_tab().filter(listens) {
             subs.push(iced::keyboard::listen().with(tab.id).filter_map(|(id, event)| match event {
-                iced::keyboard::Event::KeyPressed { key, .. } => Some(Message::Browse(id, Action::Key(key))),
+                iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+                    Some(Message::Browse(id, Action::Key(key, modifiers)))
+                }
+                iced::keyboard::Event::ModifiersChanged(modifiers) => {
+                    Some(Message::Browse(id, Action::Modifiers(modifiers)))
+                }
                 _ => None,
             }));
         }
@@ -388,7 +391,6 @@ impl App {
             | Message::Tick
             | Message::Frame
             | Message::SystemDark(_)
-            | Message::Scrolled(..)
             | Message::Connected(..)
             | Message::NamespacesLoaded(..)
             | Message::ApiLoaded(..)
@@ -503,7 +505,7 @@ impl App {
                 }
                 // Keys belong to a menu or a dialog while one is open.
                 let floating = self.menu.is_some() || self.rail_menu.is_some() || self.dialog.is_some();
-                if floating && matches!(action, Action::Key(_)) {
+                if floating && matches!(action, Action::Key(..)) {
                     return Task::none();
                 }
                 let now = self.now;
@@ -512,6 +514,7 @@ impl App {
                     Namespaces::Loaded(list) => list.iter().map(|n| n.name.clone()).collect(),
                     _ => Vec::new(),
                 };
+                tab.browser.context_name.clone_from(&tab.context);
                 let effect = tab.browser.act(tab.section, action, names, now);
                 self.run(id, effect)
             }
@@ -531,12 +534,6 @@ impl App {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 let effect = tab.browser.select(position, self.now);
                 self.run(id, effect)
-            }
-            Message::Scrolled(id, offset) => {
-                if let Some(list) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.browser.list.as_mut()) {
-                    list.offset = offset;
-                }
-                Task::none()
             }
             Message::CloseDetail(id) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -897,12 +894,17 @@ impl App {
                 return operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y });
             }
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
+            Effect::ScrollTable(y) => {
+                return operation::scroll_to(table_id(), AbsoluteOffset { x: None, y: Some(y) });
+            }
             other => other,
         };
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
         let (Some(session), connection) = (tab.session.clone(), tab.connection) else { return Task::none() };
         match effect {
-            Effect::None | Effect::Copy(_) | Effect::ScrollYaml(_) | Effect::FocusPicker => Task::none(),
+            Effect::None | Effect::Copy(_) | Effect::ScrollYaml(_) | Effect::ScrollTable(_) | Effect::FocusPicker => {
+                Task::none()
+            }
             Effect::ListOpened => {
                 trace::mark("list opened");
                 operation::scroll_to(table_id(), AbsoluteOffset { x: Some(0.0), y: Some(0.0) })
