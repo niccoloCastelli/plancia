@@ -285,7 +285,9 @@ fn a_collapsed_sidebar_shows_icons_only() -> Result<(), Error> {
     for hidden in ["Overview", "Workloads", "Pods", "Jobs", "Helm"] {
         assert!(ui.find(hidden).is_err(), "{hidden} is a tooltip now, not a label");
     }
-    ui.find("H").expect("an entry without an icon shows its first letter");
+    // An entry without an icon keeps an empty slot: no letter stands in.
+    assert!(ui.find("H").is_err());
+    ui.find(id(nav::collapsed_id("Helm")))?;
     let overview = ui.find(id(nav::collapsed_id("Overview")))?.bounds();
     assert!(overview.x >= 0.0 && overview.x + overview.width <= 44.0, "inside the 44 px strip: {overview:?}");
 

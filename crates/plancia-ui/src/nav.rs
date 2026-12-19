@@ -5,11 +5,9 @@
 //! A closed group that holds the selected item is highlighted itself, so
 //! the selection never disappears from view.
 
-use std::f32::consts::FRAC_PI_2;
-
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, hover, mouse_area, row, scrollable, stack, svg, text};
-use iced::{Alignment, Background, Element, Length, Padding, Radians, Shadow, border};
+use iced::widget::{Space, button, column, container, hover, mouse_area, row, scrollable, stack, text};
+use iced::{Alignment, Background, Element, Length, Padding, Shadow, border};
 
 use crate::focus;
 use crate::font;
@@ -433,12 +431,15 @@ fn expanded_list<'a, M: Clone + 'a>(theme: &'a Theme, nodes: Vec<NavNode<M>>, cu
             NavNode::Group(group) => {
                 let holds_selection =
                     group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.selected));
-                // One chevron, turned a quarter when the group is open.
-                let chevron = svg(Icon::ChevronRight.handle())
-                    .width(ICON_SM)
-                    .height(ICON_SM)
-                    .rotation(Radians(if group.open { FRAC_PI_2 } else { 0.0 }))
-                    .style(style::icon(theme, T::TextSecondary));
+                // The chevron points down while the group is open. It is a
+                // second icon, not the first one turned: a turned
+                // icon did not show in the snapshots.
+                let chevron = widget::icon(
+                    theme,
+                    if group.open { Icon::ChevronDown } else { Icon::ChevronRight },
+                    ICON_SM,
+                    T::TextSecondary,
+                );
                 let mut content = row![chevron].spacing(NAV_GAP).align_y(Alignment::Center);
                 if let Some(glyph) = group.icon {
                     content = content.push(widget::icon(theme, glyph, ICON_MD, T::Text));
@@ -517,12 +518,13 @@ fn collapsed_list<'a, M: Clone + 'a>(
         let token = if selected { T::Text } else { T::TextSecondary };
         let face: Element<'a, M> = match glyph {
             Some(glyph) => widget::icon(theme, glyph, ICON_MD, token),
-            // Without an icon, the first letter stands in.
-            None => text(label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
-                .size(UI)
-                .font(font::UI_SEMIBOLD)
-                .color(theme.color(token))
-                .into(),
+            // Every entry has an icon from the design system. One without
+            // keeps an empty slot; a debug build says which.
+            None => {
+                #[cfg(debug_assertions)]
+                eprintln!("plancia-ui: the left menu entry {label:?} has no icon");
+                Space::new().width(ICON_MD).height(ICON_MD).into()
+            }
         };
         let button = button(container(face).id(collapsed_id(&label)).center(Length::Fill))
             .width(COLLAPSED_ITEM)
