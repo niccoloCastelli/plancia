@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (32): arrow-down, arrow-up, book-open, check, chevron-down,
+Lucide (34): arrow-down, arrow-up, book-open, check, chevron-down,
 chevron-right, circle-alert, circle-check, copy, download, ellipsis,
 external-link, eye, info, link, lock, maximize-2, minimize-2, minus, monitor,
 moon, panel-left, panel-right, pencil, plus, refresh-cw, search, settings,
