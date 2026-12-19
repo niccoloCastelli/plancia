@@ -8,6 +8,7 @@ mod browser;
 mod browser_view;
 mod cli;
 mod devtools;
+mod icons;
 mod section;
 mod shell;
 mod trace;

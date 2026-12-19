@@ -113,12 +113,20 @@ impl App {
         if kinds.len() < 2 {
             return list;
         }
+        // Icons show only when every kind of the section has one.
+        let with_icons = kinds.iter().all(|(_, kind)| crate::icons::kind_icon(&kind.kind).is_some());
         let chips: Vec<Element<'a, Message>> = kinds
             .into_iter()
             .map(|(label, kind)| {
                 let active = current == Some(&kind);
                 let weight = if active { font::UI_SEMIBOLD } else { font::UI_MEDIUM };
-                button(text(label).size(UI).font(weight).wrapping(Wrapping::None))
+                let mut content = row![].spacing(SPACE_2).align_y(iced::Alignment::Center);
+                if let Some(glyph) = crate::icons::kind_icon(&kind.kind).filter(|_| with_icons) {
+                    let token = if active { T::Text } else { T::TextSecondary };
+                    content = content.push(widget::icon(t, glyph, ICON_MD, token));
+                }
+                content = content.push(text(label).size(UI).font(weight).wrapping(Wrapping::None));
+                button(content)
                     .padding(Padding::from([SPACE_1, SPACE_3]))
                     .style(style::segment(t, active))
                     .on_press(Message::SelectKind(tab.id, kind))

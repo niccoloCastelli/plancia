@@ -76,6 +76,7 @@ fn tab_bar_selects_and_closes() -> Result<(), Error> {
 fn nav_list_reports_the_pressed_item() -> Result<(), Error> {
     let items = ["Cluster", "Nodes", "Workloads"].into_iter().enumerate().map(|(i, label)| NavItem {
         label: label.to_string(),
+        icon: None,
         selected: i == 0,
         on_press: label,
     });

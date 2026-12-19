@@ -176,6 +176,7 @@ impl App {
         let t = self.theme();
         let nav = Section::ALL.into_iter().map(|section| NavItem {
             label: section.label().to_string(),
+            icon: crate::icons::section_icon(section),
             selected: section == tab.section,
             on_press: Message::SelectSection(tab.id, section),
         });

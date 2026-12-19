@@ -273,25 +273,33 @@ pub fn tab_bar<'a, M: Clone + 'a>(
 #[derive(Debug, Clone)]
 pub struct NavItem<M> {
     pub label: String,
+    /// Shown before the label. Icons show only when every item has one,
+    /// so a half-iconed list never appears.
+    pub icon: Option<Icon>,
     pub selected: bool,
     pub on_press: M,
 }
 
 /// A vertical navigation list (the sidebar).
 pub fn nav_list<'a, M: Clone + 'a>(theme: &'a Theme, items: impl IntoIterator<Item = NavItem<M>>) -> Element<'a, M> {
+    let items: Vec<NavItem<M>> = items.into_iter().collect();
+    let with_icons = items.iter().all(|item| item.icon.is_some());
     let rows = items.into_iter().map(|item| {
         let weight = if item.selected { font::UI_SEMIBOLD } else { font::UI };
-        button(
-            container(text(item.label).size(UI).font(weight).wrapping(Wrapping::None))
-                .center_y(Length::Fill)
-                .padding(Padding::from([0.0, SPACE_3])),
-        )
-        .width(Length::Fill)
-        .height(NAV_ITEM_HEIGHT)
-        .padding(0)
-        .style(style::nav_item(theme, item.selected))
-        .on_press(item.on_press)
-        .into()
+        let mut content = row![].spacing(SPACE_2).align_y(Alignment::Center);
+        if let Some(glyph) = item.icon.filter(|_| with_icons) {
+            // The colour of the label at rest.
+            let token = if item.selected { T::Text } else { T::TextSecondary };
+            content = content.push(icon(theme, glyph, ICON_MD, token));
+        }
+        content = content.push(text(item.label).size(UI).font(weight).wrapping(Wrapping::None));
+        button(container(content).center_y(Length::Fill).padding(Padding::from([0.0, SPACE_3])))
+            .width(Length::Fill)
+            .height(NAV_ITEM_HEIGHT)
+            .padding(0)
+            .style(style::nav_item(theme, item.selected))
+            .on_press(item.on_press)
+            .into()
     });
     scrollable(column(rows).spacing(2).padding(SPACE_2).width(Length::Fill))
         .height(Length::Fill)

@@ -15,10 +15,10 @@ use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
-use plancia_ui::{Icon, Status, Theme, ThemeKind, font, input};
+use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, font, input};
 
-pub const NAV: [&str; 8] =
-    ["Badges", "Buttons", "Banners", "Details", "Table", "Detail panel", "Chrome", "Empty state"];
+pub const NAV: [&str; 9] =
+    ["Badges", "Buttons", "Banners", "Details", "Table", "Detail panel", "Chrome", "Icons", "Empty state"];
 pub const MENUS: [&str; 3] = ["File", "View", "Help"];
 
 /// The rows of the table page: enough to show that length does not matter.
@@ -169,6 +169,7 @@ impl Gallery {
         let t = self.theme();
         let nav = NAV.iter().enumerate().map(|(i, label)| NavItem {
             label: label.to_string(),
+            icon: None,
             selected: i == self.nav,
             on_press: Message::SelectNav(i),
         });
@@ -183,6 +184,7 @@ impl Gallery {
             4 => return self.shell(sidebar, self.table()),
             5 => return self.shell(sidebar, self.detail_panel()),
             6 => self.chrome(),
+            7 => self.icons(),
             _ => {
                 widget::placeholder(t, "Nothing here yet", "An empty state says what belongs here and why it is empty.")
             }
@@ -282,6 +284,66 @@ impl Gallery {
             layers = layers.push(chrome::modal(t, card, Message::Dialog(false)));
         }
         layers.into()
+    }
+
+    /// Every bundled icon with its file name, and a navigation list with
+    /// icons.
+    fn icons(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let tiles = Icon::ALL.iter().map(|&glyph| {
+            column![widget::icon(t, glyph, ICON_LG + SPACE_1, T::Text), widget::muted(t, glyph.name())]
+                .spacing(SPACE_2)
+                .align_x(iced::Alignment::Center)
+                .width(132)
+                .into()
+        });
+        let all = row(tiles).spacing(SPACE_2).wrap().vertical_spacing(SPACE_4);
+        let kinds = [
+            ("Pods", Icon::Pod),
+            ("Deployments", Icon::Deployment),
+            ("ReplicaSets", Icon::ReplicaSet),
+            ("StatefulSets", Icon::StatefulSet),
+            ("DaemonSets", Icon::DaemonSet),
+            ("Jobs", Icon::Job),
+            ("CronJobs", Icon::CronJob),
+        ];
+        let nav = kinds.into_iter().enumerate().map(|(i, (label, glyph))| NavItem {
+            label: label.to_string(),
+            icon: Some(glyph),
+            selected: i == 0,
+            on_press: Message::Pressed(label),
+        });
+        let drawn = [
+            Icon::Pod,
+            Icon::Deployment,
+            Icon::ReplicaSet,
+            Icon::StatefulSet,
+            Icon::DaemonSet,
+            Icon::Job,
+            Icon::CronJob,
+            Icon::OomKilled,
+        ];
+        let large = row(drawn.map(|glyph| {
+            column![widget::icon(t, glyph, SPACE_7, T::Text), widget::muted(t, glyph.name())]
+                .spacing(SPACE_2)
+                .align_x(iced::Alignment::Center)
+                .width(104)
+                .into()
+        }))
+        .spacing(SPACE_2)
+        .wrap()
+        .vertical_spacing(SPACE_4);
+        column![
+            widget::card(t, widget::heading(t, "Drawn for Plancia: resource kinds"), large),
+            widget::card(
+                t,
+                widget::heading(t, "In a navigation list"),
+                container(widget::nav_list(t, nav)).width(SIDEBAR_WIDTH).height(260),
+            ),
+            widget::card(t, widget::heading(t, format!("All icons ({})", Icon::ALL.len())), all),
+        ]
+        .spacing(SPACE_4)
+        .into()
     }
 
     /// Menus, stars and the older tab strip, shown in place.
