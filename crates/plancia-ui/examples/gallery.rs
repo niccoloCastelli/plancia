@@ -11,15 +11,38 @@ use iced::widget::{column, container, row, scrollable, stack, text_editor};
 use iced::{Element, Length};
 use plancia_ui::chrome::{self, MenuItem, RailItem, WindowControls};
 use plancia_ui::detail::{self, ConditionRow};
+use plancia_ui::nav::{self, NavChild, NavGroup, NavLeaf, NavNode};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
 use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, font, input};
 
-pub const NAV: [&str; 9] =
-    ["Badges", "Buttons", "Banners", "Details", "Table", "Detail panel", "Chrome", "Icons", "Empty state"];
+pub const NAV: [&str; 10] = [
+    "Badges",
+    "Buttons",
+    "Banners",
+    "Details",
+    "Table",
+    "Detail panel",
+    "Chrome",
+    "Icons",
+    "Navigation",
+    "Empty state",
+];
 pub const MENUS: [&str; 3] = ["File", "View", "Help"];
+
+type GroupItems = &'static [(&'static str, Option<Icon>)];
+/// The groups of the Navigation page: name, icon and items.
+pub const GROUPS: [(&str, Option<Icon>, GroupItems); 3] = [
+    (
+        "Workloads",
+        None,
+        &[("Pods", Some(Icon::Pod)), ("Deployments", Some(Icon::Deployment)), ("Jobs", Some(Icon::Job))],
+    ),
+    ("Access Control", Some(Icon::Lock), &[("Role bindings", Some(Icon::Link)), ("Roles", None)]),
+    ("Custom Resources", None, &[("Widget", None), ("Gadget", None)]),
+];
 
 /// The rows of the table page: enough to show that length does not matter.
 pub const TABLE_ROWS: usize = 5000;
@@ -47,6 +70,10 @@ pub enum Message {
     RailMenu(Option<usize>),
     Dialog(bool),
     Star(usize),
+    /// Open or close a group of the accordion.
+    GroupToggle(&'static str),
+    /// Select an item of the accordion.
+    GroupItem(&'static str),
 }
 
 pub struct Gallery {
@@ -67,6 +94,8 @@ pub struct Gallery {
     pub rail_menu: Option<usize>,
     pub dialog: bool,
     pub starred: Vec<&'static str>,
+    pub groups_open: Vec<&'static str>,
+    pub group_item: &'static str,
 }
 
 impl Default for Gallery {
@@ -95,6 +124,8 @@ impl Default for Gallery {
             rail_menu: None,
             dialog: false,
             starred: vec!["staging"],
+            groups_open: vec!["Workloads"],
+            group_item: "Pods",
         }
     }
 }
@@ -147,6 +178,19 @@ impl Gallery {
             }
             Message::RailMenu(open) => self.rail_menu = open,
             Message::Dialog(open) => self.dialog = open,
+            Message::GroupToggle(group) => match self.groups_open.iter().position(|g| *g == group) {
+                Some(at) => drop(self.groups_open.remove(at)),
+                None => self.groups_open.push(group),
+            },
+            Message::GroupItem(item) => {
+                self.group_item = item;
+                // Selecting an item opens its group.
+                if let Some((group, _, _)) = GROUPS.iter().find(|(_, _, items)| items.iter().any(|(l, _)| *l == item))
+                    && !self.groups_open.contains(group)
+                {
+                    self.groups_open.push(group);
+                }
+            }
             Message::Star(i) => {
                 if let Some((name, _)) = self.tabs.get(i) {
                     match self.starred.iter().position(|s| s == name) {
@@ -185,6 +229,7 @@ impl Gallery {
             5 => return self.shell(sidebar, self.detail_panel()),
             6 => self.chrome(),
             7 => self.icons(),
+            8 => self.navigation(),
             _ => {
                 widget::placeholder(t, "Nothing here yet", "An empty state says what belongs here and why it is empty.")
             }
@@ -341,6 +386,43 @@ impl Gallery {
                 container(widget::nav_list(t, nav)).width(SIDEBAR_WIDTH).height(260),
             ),
             widget::card(t, widget::heading(t, format!("All icons ({})", Icon::ALL.len())), all),
+        ]
+        .spacing(SPACE_4)
+        .into()
+    }
+
+    /// The accordion navigation: plain items, and groups that open.
+    fn navigation(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let leaf =
+            |label: &'static str, icon| NavLeaf::new(label, icon, self.group_item == label, Message::GroupItem(label));
+        let mut nodes = vec![NavNode::Item(leaf("Overview", None)), NavNode::Item(leaf("Nodes", None))];
+        for (group, icon, items) in GROUPS {
+            let mut children = Vec::new();
+            if group == "Custom Resources" {
+                children.push(NavChild::Heading("example.test".to_string()));
+            }
+            children.extend(items.iter().map(|(label, icon)| {
+                let mut entry = leaf(label, *icon);
+                entry.count = (*label == "Pods").then(|| "131".to_string());
+                NavChild::Item(entry)
+            }));
+            nodes.push(NavNode::Group(NavGroup {
+                label: group.to_string(),
+                icon,
+                open: self.groups_open.contains(&group),
+                on_toggle: Message::GroupToggle(group),
+                children,
+            }));
+        }
+        nodes.push(NavNode::Item(leaf("Helm", None)));
+        let sidebar = container(nav::accordion(t, nodes)).width(SIDEBAR_WIDTH).height(460).style(style::chrome(t));
+        column![
+            widget::muted(
+                t,
+                "Groups open and close on their own. A closed group that holds the selected item is filled itself.",
+            ),
+            sidebar,
         ]
         .spacing(SPACE_4)
         .into()

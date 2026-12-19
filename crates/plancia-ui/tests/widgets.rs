@@ -420,3 +420,24 @@ fn every_page_renders_in_both_themes() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn gallery_accordion_opens_groups_and_selects_items() {
+    let mut gallery = Gallery { nav: 8, ..Gallery::default() };
+    assert_eq!(gallery::NAV[8], "Navigation");
+    drive(&mut gallery, |ui| {
+        ui.find("131").expect("the count of the selected kind");
+        assert!(ui.find("Role bindings").is_err(), "closed group");
+        ui.click("Access Control").expect("group");
+    });
+    assert_eq!(gallery.groups_open, ["Workloads", "Access Control"]);
+    drive(&mut gallery, |ui| {
+        ui.click("Role bindings").expect("item");
+        ui.click("Workloads").expect("group");
+    });
+    assert_eq!(gallery.group_item, "Role bindings");
+    assert_eq!(gallery.groups_open, ["Access Control"]);
+    // Selecting an item of a closed group opens the group.
+    gallery.update(Message::GroupItem("Widget"));
+    assert_eq!(gallery.groups_open, ["Access Control", "Custom Resources"]);
+}
