@@ -1,8 +1,8 @@
 //! Semantic colour tokens and the built-in themes.
 //!
 //! Widgets read colours from a [`Theme`] by [`ColorToken`]; nothing else in
-//! the workspace names a colour. The two built-ins use the Ember palette of
-//! the mdedit project, so both apps share a look.
+//! the workspace names a colour. The two built-ins are the Notte look: cool
+//! blue-black neutrals with an ember accent.
 
 use iced::Color;
 
@@ -83,22 +83,22 @@ static DARK: Theme = Theme {
     kind: ThemeKind::Dark,
     // In `ColorToken` order.
     colors: [
-        hex(0x111111), // bg
-        hex(0x161514), // bg-subtle
-        hex(0x1B1A19), // surface
-        hex(0x1E1E1E), // surface-raised
-        hex(0x242322), // row-hover
-        hex(0x302F2E), // border
-        hex(0x444342), // border-strong
-        hex(0xEAEAE9), // text
-        hex(0xAEAEAD), // text-secondary
-        hex(0x8E8D8D), // text-muted
+        hex(0x0D1218), // bg
+        hex(0x111821), // bg-subtle
+        hex(0x151D28), // surface
+        hex(0x1A2330), // surface-raised
+        hex(0x1C2634), // row-hover
+        hex(0x263142), // border
+        hex(0x3A475B), // border-strong
+        hex(0xE6EBF2), // text
+        hex(0xA6B1C0), // text-secondary
+        hex(0x8492A6), // text-muted
         hex(0xE86A43), // accent
         hex(0xFF8A5C), // accent-text
-        hex(0x3A2118), // accent-soft
+        hex(0x3A261F), // accent-soft
         hex(0x5E3221), // selection
-        hex(0x111111), // on-accent
-        hex(0x2E2412), // warning-bg
+        hex(0x0D1218), // on-accent
+        hex(0x2B2414), // warning-bg
         hex(0xD6A24A), // warning-text
         hex(0xF0707F), // danger
         hex(0x6FBF86), // success
@@ -112,15 +112,15 @@ static LIGHT: Theme = Theme {
     kind: ThemeKind::Light,
     colors: [
         hex(0xFFFFFF), // bg
-        hex(0xF5F3F1), // bg-subtle
+        hex(0xF3F5F8), // bg-subtle
         hex(0xFFFFFF), // surface
-        hex(0xFBFAFA), // surface-raised
-        hex(0xF5F3F1), // row-hover
-        hex(0xE3DFDA), // border
-        hex(0xC6C5C3), // border-strong
-        hex(0x1B1A19), // text
-        hex(0x5F5B57), // text-secondary
-        hex(0x716D68), // text-muted
+        hex(0xFAFBFC), // surface-raised
+        hex(0xF3F5F8), // row-hover
+        hex(0xDDE2E9), // border
+        hex(0xBFC7D2), // border-strong
+        hex(0x151B24), // text
+        hex(0x556070), // text-secondary
+        hex(0x616D7F), // text-muted
         hex(0xD9542B), // accent
         hex(0xB8431F), // accent-text
         hex(0xFBE9E2), // accent-soft
@@ -132,7 +132,7 @@ static LIGHT: Theme = Theme {
         hex(0x3F7D4E), // success
         hex(0x2F6FAE), // info
     ],
-    shadow: with_alpha(hex(0x1B1A19), 0.10),
+    shadow: with_alpha(hex(0x151B24), 0.10),
 };
 
 impl Theme {
@@ -264,6 +264,9 @@ mod tests {
     #[test]
     fn token_order_matches_the_colour_tables() {
         // Spot checks that the arrays follow `ColorToken` order.
+        assert_eq!(Theme::dark().color(ColorToken::Bg), hex(0x0D1218));
+        assert_eq!(Theme::dark().color(ColorToken::RowHover), hex(0x1C2634));
+        assert_eq!(Theme::light().color(ColorToken::Text), hex(0x151B24));
         assert_eq!(Theme::dark().color(ColorToken::Accent), hex(0xE86A43));
         assert_eq!(Theme::dark().color(ColorToken::Info), hex(0x7FB2E5));
         assert_eq!(Theme::light().color(ColorToken::Accent), hex(0xD9542B));
