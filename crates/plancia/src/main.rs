@@ -7,6 +7,7 @@ mod app;
 mod browser;
 mod browser_view;
 mod cli;
+mod clusters;
 mod devtools;
 mod icons;
 mod keys;

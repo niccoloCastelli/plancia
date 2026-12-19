@@ -417,6 +417,7 @@ impl App {
                     catalog.set_state(&tab.context, tab.state.clone());
                 }
                 self.catalog = catalog;
+                self.drop_hidden();
                 self.catalog_loaded = true;
                 trace::mark("kubeconfig loaded");
                 match self.open_on_load.take() {
@@ -799,23 +800,17 @@ impl App {
         self.catalog.get(context).is_some_and(|entry| self.settings.is_favourite(&entry.source, context))
     }
 
-    /// The clusters of the rail, in order: the favourites the catalog
-    /// knows, then the other open clusters.
+    /// The clusters of the cluster bar, in order: every cluster of the
+    /// catalog, the favourites first, each group as it was arranged
+    /// (kubeconfig order until then).
     pub fn rail_contexts(&self) -> Vec<&str> {
-        let mut contexts: Vec<&str> = self
-            .catalog
-            .entries()
-            .iter()
-            .filter(|entry| self.settings.is_favourite(&entry.source, &entry.context))
-            .map(|entry| entry.context.as_str())
-            .collect();
-        // Then the other open clusters, in kubeconfig order too.
-        for entry in self.catalog.entries() {
-            let context = entry.context.as_str();
-            if !contexts.contains(&context) && self.tabs.iter().any(|tab| tab.context == context) {
-                contexts.push(context);
-            }
-        }
+        let entries = self.settings.arranged(self.catalog.entries().iter().collect(), |entry| {
+            (entry.source.as_path(), entry.context.as_str())
+        });
+        let (favourites, others): (Vec<_>, Vec<_>) =
+            entries.into_iter().partition(|entry| self.settings.is_favourite(&entry.source, &entry.context));
+        let mut contexts: Vec<&str> =
+            favourites.into_iter().chain(others).map(|entry| entry.context.as_str()).collect();
         // A tab whose context left the kubeconfig still has its tile.
         for tab in &self.tabs {
             if !contexts.contains(&tab.context.as_str()) {

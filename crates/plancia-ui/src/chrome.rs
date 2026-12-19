@@ -358,8 +358,14 @@ pub fn initials(name: &str) -> String {
 /// One cluster in the cluster bar.
 #[derive(Debug, Clone)]
 pub struct ClusterTile<M> {
+    /// What identifies the cluster, for the tile's widget id
+    /// ([`rail_item_id`]): the context name, whatever the tile is called.
+    pub id: String,
     /// The full name, for the tooltip; its initials make the tile.
     pub name: String,
+    /// The letters on the tile, when the cluster has a short name of its
+    /// own; the initials of `name` otherwise.
+    pub short: Option<String>,
     /// Favourites come first, above a divider.
     pub favourite: bool,
     /// The connection state mark on the tile's corner, and its word for
@@ -411,17 +417,54 @@ pub struct ClusterBarActions<M> {
     /// Settings, at the bottom, with its shortcut for the tooltip.
     pub on_settings: Option<M>,
     pub settings_shortcut: Option<String>,
+    /// The tiles were scrolled this far, in pixels from the top: the
+    /// offset to take off [`cluster_menu_y`].
+    pub on_scroll: Option<fn(f32) -> M>,
 }
 
 /// The height of the divider between favourites and the other clusters.
 const CLUSTER_DIVIDER: f32 = 24.0;
 
+/// The widget id of the scrolling list of tiles.
+pub const CLUSTER_LIST_ID: &str = "cluster-list";
+
+/// Where the scrolling list of tiles starts, from the top of the bar:
+/// under the catalog button and its divider, which stay put.
+pub fn cluster_list_top() -> f32 {
+    SPACE_2 + CLUSTER_TILE + CLUSTER_TILE_GAP + BORDER_WIDTH + CLUSTER_TILE_GAP
+}
+
+/// The height of the bottom of the bar, which stays put under the tiles:
+/// the Add and Settings buttons, for those of the two that are there.
+pub fn cluster_bar_footer(buttons: usize) -> f32 {
+    match buttons {
+        0 => 0.0,
+        n => 2.0 * SPACE_2 + n as f32 * CLUSTER_TILE + (n - 1) as f32 * CLUSTER_TILE_GAP,
+    }
+}
+
+/// How far the list of tiles should be scrolled so that the tile at
+/// `index` is whole inside a list `viewport` px tall that is scrolled by
+/// `offset` now. `None` when it already is.
+pub fn cluster_scroll_to(index: usize, favourites: usize, total: usize, viewport: f32, offset: f32) -> Option<f32> {
+    let top = cluster_menu_y(index, favourites, total) - cluster_list_top();
+    let bottom = top + CLUSTER_TILE + SPACE_2;
+    if top < offset {
+        Some(top.max(0.0))
+    } else if bottom > offset + viewport {
+        Some((bottom - viewport).max(0.0))
+    } else {
+        None
+    }
+}
+
 /// The vertical position, from the top of the bar, of the tile at `index`
-/// (in the order given, favourites first): where to put its pop-up menu.
-/// `favourites` is how many of the tiles are favourites.
+/// (in the order given, favourites first) while the list is not scrolled:
+/// where to put its pop-up menu. `favourites` is how many of the tiles are
+/// favourites.
 pub fn cluster_menu_y(index: usize, favourites: usize, total: usize) -> f32 {
     let step = CLUSTER_TILE + CLUSTER_TILE_GAP;
-    let home = SPACE_2 + step + BORDER_WIDTH + CLUSTER_TILE_GAP;
+    let home = cluster_list_top();
     let divider = if favourites > 0 && favourites < total && index >= favourites {
         CLUSTER_DIVIDER + CLUSTER_TILE_GAP
     } else {
@@ -468,10 +511,11 @@ fn tile_style(
     }
 }
 
-/// The cluster bar: the catalog button, the favourite clusters, a divider,
-/// the other clusters, an Add button, and Settings at the bottom. A tile
-/// shows the cluster's two-letter short name and its connection state;
-/// hovering shows the full name, the state and the shortcut at once.
+/// The cluster bar: the catalog button, then the favourite clusters, a
+/// divider and the other clusters in a list that scrolls when it is too
+/// long, and the Add and Settings buttons, which stay at the bottom. A
+/// tile shows the cluster's two-letter short name and its connection
+/// state; hovering shows the full name, the state and the shortcut at once.
 /// `cursor` is the tile that wears the focus ring, while the bar has
 /// keyboard focus.
 pub fn cluster_bar<'a, M: Clone + 'a>(
@@ -498,7 +542,7 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
     };
 
     let home = glyph_button(Icon::LayoutGrid, RAIL_HOME_ID, actions.home_active, Some(actions.on_home));
-    let mut list = column![
+    let header = column![
         slot(
             actions.home_active,
             crate::tip::tip_at(
@@ -511,7 +555,9 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
         ),
         container(widget::divider_h(theme)).padding(Padding::from([0.0, SPACE_2])),
     ]
-    .spacing(CLUSTER_TILE_GAP);
+    .spacing(CLUSTER_TILE_GAP)
+    .padding(Padding { top: SPACE_2, bottom: CLUSTER_TILE_GAP, ..Padding::ZERO });
+    let mut list = column![].spacing(CLUSTER_TILE_GAP);
 
     let tiles: Vec<ClusterTile<M>> = tiles.into_iter().collect();
     let favourites = tiles.iter().filter(|tile| tile.favourite).count();
@@ -524,10 +570,10 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
                     .center_y(CLUSTER_DIVIDER),
             );
         }
-        let face =
-            container(text(initials(&tile.name)).size(UI_SMALL).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
-                .id(rail_item_id(&tile.name))
-                .center(Length::Fill);
+        let letters = tile.short.clone().unwrap_or_else(|| initials(&tile.name));
+        let face = container(text(letters).size(UI_SMALL).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
+            .id(rail_item_id(&tile.id))
+            .center(Length::Fill);
         // The state mark overhangs the bottom-right corner, with a ring in
         // the bar's colour.
         let dot =
@@ -563,17 +609,23 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
             crate::tip::tip_at(theme, ringed, tip, crate::tip::Position::Right, std::time::Duration::ZERO),
         ));
     }
-    if actions.on_add.is_some() {
-        let add = glyph_button(Icon::Plus, RAIL_ADD_ID, false, actions.on_add);
-        list = list.push(slot(false, crate::tip::tip_with_keys(theme, add, "Add cluster", None)));
+    let mut tiles = scrollable(list.padding(Padding { bottom: SPACE_2, ..Padding::ZERO }).width(CLUSTER_BAR_WIDTH))
+        .id(CLUSTER_LIST_ID)
+        .height(Length::Fill)
+        .direction(crate::scroll::vertical())
+        .style(style::scroll(theme));
+    if let Some(on_scroll) = actions.on_scroll {
+        tiles = tiles.on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y));
     }
 
-    let mut bar = column![
-        scrollable(list.padding(Padding::from([SPACE_2, 0.0])).width(CLUSTER_BAR_WIDTH))
-            .height(Length::Fill)
-            .direction(crate::scroll::vertical())
-            .style(style::scroll(theme))
-    ];
+    // Add and Settings stay at the bottom, whatever the list does.
+    let mut footer = column![].spacing(CLUSTER_TILE_GAP).padding(Padding::from([SPACE_2, 0.0]));
+    let mut footed = false;
+    if actions.on_add.is_some() {
+        let add = glyph_button(Icon::Plus, RAIL_ADD_ID, false, actions.on_add);
+        footer = footer.push(slot(false, crate::tip::tip_with_keys(theme, add, "Add cluster", None)));
+        footed = true;
+    }
     if actions.on_settings.is_some() {
         let settings = glyph_button(Icon::Settings, RAIL_SETTINGS_ID, false, actions.on_settings);
         let tipped = crate::tip::tip_at(
@@ -591,7 +643,12 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
             crate::tip::Position::Right,
             crate::tip::DELAY,
         );
-        bar = bar.push(container(slot(false, tipped)).padding(Padding::from([SPACE_2, 0.0])));
+        footer = footer.push(slot(false, tipped));
+        footed = true;
+    }
+    let mut bar = column![header, tiles];
+    if footed {
+        bar = bar.push(footer);
     }
     container(bar).width(CLUSTER_BAR_WIDTH).height(Length::Fill).style(style::chrome(theme)).into()
 }
@@ -607,6 +664,8 @@ pub fn rail<'a, M: Clone + 'a>(
     items: impl IntoIterator<Item = RailItem<M>>,
 ) -> Element<'a, M> {
     let tiles = items.into_iter().map(|item| ClusterTile {
+        id: item.name.clone(),
+        short: None,
         name: item.name,
         favourite: false,
         status: item.status.unwrap_or(Status::Inactive),
@@ -619,7 +678,14 @@ pub fn rail<'a, M: Clone + 'a>(
         on_press: item.on_press,
         on_menu: item.on_menu,
     });
-    let actions = ClusterBarActions { on_home, home_active, on_add: None, on_settings: None, settings_shortcut: None };
+    let actions = ClusterBarActions {
+        on_home,
+        home_active,
+        on_add: None,
+        on_settings: None,
+        settings_shortcut: None,
+        on_scroll: None,
+    };
     cluster_bar(theme, actions, tiles, None)
 }
 

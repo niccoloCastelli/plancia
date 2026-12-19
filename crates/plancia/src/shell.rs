@@ -18,6 +18,7 @@ use plancia_ui::widget::{self, Field};
 use plancia_ui::{ColorToken as T, Icon, detail, font, input};
 
 use crate::app::{Active, App, Appearance, Dialog, Message, REPOSITORY, WindowCmd};
+use crate::clusters::{ClusterDialog, ClusterMsg};
 use crate::icons::{action, named};
 use crate::keys::{self, CLUSTER_BAR, Command, LEFT_MENU, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
 use crate::section::Section;
@@ -177,12 +178,12 @@ impl App {
                 .unwrap_or_else(|| kind.kind.clone()),
             None => tab.section.label().to_string(),
         };
-        format!("{} \u{b7} {view}", tab.context)
+        format!("{} \u{b7} {view}", self.cluster_label(&tab.context))
     }
 
     /// The clusters of the cluster bar as `(context, favourite)`, in the
-    /// bar's order: favourites first, then the other open clusters, both
-    /// in kubeconfig order.
+    /// bar's order: favourites first, then the others, each group as it
+    /// was arranged.
     pub fn cluster_tiles(&self) -> Vec<(&str, bool)> {
         self.rail_contexts().into_iter().map(|context| (context, self.is_favourite(context))).collect()
     }
@@ -196,7 +197,9 @@ impl App {
                 None => (plancia_ui::Status::Inactive, "Not connected"),
             };
             ClusterTile {
-                name: context.to_string(),
+                id: context.to_string(),
+                name: self.cluster_label(context),
+                short: self.cluster_short(context),
                 favourite,
                 status,
                 state: state.to_string(),
@@ -218,6 +221,7 @@ impl App {
             on_add: Some(Message::ImportKubeconfig),
             on_settings: Some(Message::ShowDialog(Some(Dialog::Settings))),
             settings_shortcut: keys::keys_of(Command::Settings),
+            on_scroll: Some(|offset| Message::Shell(Msg::Cluster(ClusterMsg::Scrolled(offset)))),
         };
         let cursor = self.shell.cluster_cursor.filter(|_| self.shows_ring(CLUSTER_BAR));
         chrome::cluster_bar(t, actions, tiles, cursor)
@@ -236,6 +240,7 @@ impl App {
             || self.shell.group_menu.is_some()
             || self.dialog.is_some()
             || self.shell.shortcuts
+            || self.shell.cluster_dialog.is_some()
             || self.active_tab().is_some_and(|tab| tab.browser.popup_open())
     }
 
@@ -246,12 +251,24 @@ impl App {
             None => MenuItem::action("Connect", Message::Open(context.to_string())).with_icon(named(action::CONNECT)),
         };
         let favourite = if self.is_favourite(context) { "Remove from favourites" } else { "Add to favourites" };
+        let cluster = |message: ClusterMsg| Message::Shell(Msg::Cluster(message));
+        let known = self.catalog.get(context).is_some();
+        let when = |enabled: bool, label: &str, message: ClusterMsg| {
+            if enabled { MenuItem::action(label, cluster(message)) } else { MenuItem::disabled(label) }
+        };
+        let to = || context.to_string();
         vec![
-            MenuItem::disabled(context.to_string()),
-            MenuItem::Separator,
             open,
-            MenuItem::action(favourite, Message::ToggleFavourite(context.to_string()))
-                .with_icon(named(action::FAVOURITE)),
+            MenuItem::action(favourite, Message::ToggleFavourite(to())).with_icon(named(action::FAVOURITE)),
+            // Dragging a tile is not there: these two arrange the bar.
+            when(self.can_move_cluster(context, true), "Move up", ClusterMsg::Move(to(), true))
+                .with_icon(named("arrow-up")),
+            when(self.can_move_cluster(context, false), "Move down", ClusterMsg::Move(to(), false))
+                .with_icon(named("arrow-down")),
+            when(known, "Rename", ClusterMsg::Edit(to(), false)).with_icon(named("pencil")),
+            when(known, "Settings", ClusterMsg::Edit(to(), true)).with_icon(named(action::SETTINGS)),
+            MenuItem::Separator,
+            when(known, "Remove", ClusterMsg::AskRemove(to())).with_icon(named("trash-2")).destructive(),
         ]
     }
 
@@ -306,7 +323,9 @@ impl App {
             let tiles = self.cluster_tiles();
             if let Some(position) = tiles.iter().position(|(c, _)| c == context) {
                 let favourites = tiles.iter().filter(|(_, favourite)| *favourite).count();
-                let y = TITLE_BAR + BORDER_WIDTH + chrome::cluster_menu_y(position, favourites, tiles.len());
+                let listed = chrome::cluster_menu_y(position, favourites, tiles.len()) - self.shell.cluster_scroll;
+                // A tile scrolled out of sight still opens its menu beside the list.
+                let y = TITLE_BAR + BORDER_WIDTH + listed.max(chrome::cluster_list_top());
                 let items = self.cluster_menu_items(context);
                 let at = menu::place(
                     Point::new(CLUSTER_BAR_WIDTH, y),
@@ -335,6 +354,9 @@ impl App {
         }
         if self.shell.shortcuts {
             layers.push(self.shortcuts_dialog());
+        }
+        if let Some(dialog) = self.cluster_dialog() {
+            layers.push(dialog);
         }
         if self.custom_title_bar && !self.maximized {
             layers.push(chrome::resize_edges(|direction| Message::Window(WindowCmd::Resize(direction))));
@@ -426,16 +448,20 @@ impl App {
             "Settings file",
             self.settings_path().map(|p| display_path(&p)).unwrap_or_else(|| "not saved".to_string()),
         );
-        let body = column![
+        let mut body = column![
             detail::section(t, "Theme", theme),
             detail::section(t, "Kubeconfig files", column![widget::muted(t, explain), files, add].spacing(SPACE_3)),
-            detail::section(t, "Files", widget::key_value(t, [about_file, Field::new("Title bar", title_bar)])),
-            row![
-                Space::new().width(Length::Fill),
-                chrome::dialog_button(t, "Done", Btn::Primary, self.dialog_ring(0), Some(close.clone()))
-            ],
         ]
         .spacing(SPACE_4);
+        if let Some(hidden) = self.hidden_clusters() {
+            body = body.push(detail::section(t, "Hidden clusters", hidden));
+        }
+        let body = body
+            .push(detail::section(t, "Files", widget::key_value(t, [about_file, Field::new("Title bar", title_bar)])))
+            .push(row![
+                Space::new().width(Length::Fill),
+                chrome::dialog_button(t, "Done", Btn::Primary, self.dialog_ring(0), Some(close.clone()))
+            ]);
         chrome::modal(t, chrome::dialog(t, "Settings", 620.0, body, close.clone()), close)
     }
 
@@ -495,6 +521,8 @@ pub enum Msg {
     Shortcuts(bool),
     /// The window is this tall now (for placing menus).
     WindowHeight(f32),
+    /// A cluster's own dialogs and its place in the cluster bar.
+    Cluster(ClusterMsg),
 }
 
 /// The shell's own state: keyboard focus and what belongs to it.
@@ -514,6 +542,10 @@ pub struct State {
     pub group_menu: Option<Section>,
     /// The list of keyboard shortcuts is open.
     pub shortcuts: bool,
+    /// The dialog of a cluster that is open: rename, settings or remove.
+    pub cluster_dialog: Option<ClusterDialog>,
+    /// How far the tiles of the cluster bar are scrolled.
+    pub cluster_scroll: f32,
     /// The button of the open dialog that has focus, left to right.
     /// `None` until a key is used: focus is then on Cancel or Close.
     pub dialog_button: Option<usize>,
@@ -537,6 +569,8 @@ impl Default for State {
             dragging: false,
             group_menu: None,
             shortcuts: false,
+            cluster_dialog: None,
+            cluster_scroll: 0.0,
             dialog_button: None,
             dialog_of: None,
             from_keyboard: false,
@@ -588,6 +622,11 @@ impl App {
         // A dialog that just opened starts with focus on Cancel or Close.
         let dialog = if self.shell.shortcuts {
             Some("shortcuts")
+        } else if let Some(dialog) = &self.shell.cluster_dialog {
+            Some(match dialog {
+                ClusterDialog::Edit { .. } => "cluster",
+                ClusterDialog::Remove { .. } => "cluster-remove",
+            })
         } else {
             self.dialog.map(|dialog| match dialog {
                 Dialog::Settings => "settings",
@@ -676,7 +715,13 @@ impl App {
 
     pub(crate) fn update_shell(&mut self, message: Msg) -> Task<Message> {
         // A command of the shell's own closes the menu it was chosen from.
-        if matches!(message, Msg::ToggleSidebar | Msg::Shortcuts(_) | Msg::GroupMenu(Some(_)) | Msg::SidebarHandle(_)) {
+        let closes_menus = match &message {
+            Msg::ToggleSidebar | Msg::Shortcuts(_) | Msg::GroupMenu(Some(_)) | Msg::SidebarHandle(_) => true,
+            // The list of tiles also reports a scroll while a menu is open.
+            Msg::Cluster(message) => !matches!(message, ClusterMsg::Scrolled(_)),
+            _ => false,
+        };
+        if closes_menus {
             self.menu = None;
             self.rail_menu = None;
         }
@@ -729,6 +774,7 @@ impl App {
                 self.shell.window_height = height;
                 Task::none()
             }
+            Msg::Cluster(message) => self.update_cluster(message),
         };
         self.sync_focus();
         task
@@ -864,6 +910,14 @@ impl App {
         if self.shell.shortcuts {
             return Some((vec![Message::Shell(Msg::Shortcuts(false))], 0));
         }
+        if let Some(dialog) = &self.shell.cluster_dialog {
+            let confirm = match dialog {
+                ClusterDialog::Edit { .. } => ClusterMsg::Save,
+                ClusterDialog::Remove { .. } => ClusterMsg::Remove,
+            };
+            let button = |message| Message::Shell(Msg::Cluster(message));
+            return Some((vec![button(ClusterMsg::Close), button(confirm)], 0));
+        }
         match self.dialog? {
             Dialog::Settings => Some((vec![Message::ShowDialog(None)], 0)),
             Dialog::About => Some((vec![Message::CopyRepository, Message::ShowDialog(None)], 1)),
@@ -907,6 +961,7 @@ impl App {
             chrome::DialogOutcome::Cancel => {
                 // Escape already closes the Settings and About dialogs.
                 self.shell.shortcuts = false;
+                self.shell.cluster_dialog = None;
                 Task::none()
             }
         })
@@ -929,10 +984,37 @@ impl App {
                     return self.run_from_keyboard(Message::Open(tiles[at].clone()));
                 }
             }
+            // The menu key opens the menu of the tile.
+            Key::Named(Named::ContextMenu) => {
+                if let Some(at) = at {
+                    self.shell.focus.used_keyboard();
+                    return self.run_from_keyboard(Message::RailMenu(Some(tiles[at].clone())));
+                }
+            }
             _ => return Task::none(),
         }
         self.shell.focus.used_keyboard();
-        Task::none()
+        self.show_cluster_cursor()
+    }
+
+    /// Scroll the tiles of the cluster bar so the one the keyboard is on
+    /// is in view.
+    fn show_cluster_cursor(&self) -> Task<Message> {
+        let tiles = self.cluster_tiles();
+        let Some(at) = self.shell.cluster_cursor.filter(|at| *at < tiles.len()) else { return Task::none() };
+        let favourites = tiles.iter().filter(|(_, favourite)| *favourite).count();
+        let viewport = self.shell.window_height
+            - TITLE_BAR
+            - BORDER_WIDTH
+            - chrome::cluster_list_top()
+            - chrome::cluster_bar_footer(2);
+        match chrome::cluster_scroll_to(at, favourites, tiles.len(), viewport, self.shell.cluster_scroll) {
+            Some(y) => iced::widget::operation::scroll_to(
+                chrome::CLUSTER_LIST_ID,
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+            ),
+            None => Task::none(),
+        }
     }
 
     /// The arrow keys move through the rows of the left menu, open and
@@ -973,7 +1055,7 @@ impl App {
     }
 
     /// Write the settings after the left menu changed.
-    fn save_shell_settings(&mut self) -> Task<Message> {
+    pub(crate) fn save_shell_settings(&mut self) -> Task<Message> {
         self.settings.theme = self.appearance;
         let Some(path) = self.settings_path() else { return Task::none() };
         let settings = self.settings.clone();

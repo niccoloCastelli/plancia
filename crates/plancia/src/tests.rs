@@ -610,10 +610,11 @@ fn a_problem_with_the_settings_file_is_shown_and_can_be_dismissed() {
 fn favourites_are_starred_grouped_and_kept_in_the_rail() {
     let mut app = app_with(&["first.yaml", "second.yaml"]);
     hides(&app, &["Favourites", "Other clusters"]);
-    assert!(app.rail_contexts().is_empty());
-    assert!(!has(&app, chrome::rail_item_id("beta")));
+    // Every cluster has its tile, in kubeconfig order.
+    assert_eq!(app.rail_contexts(), ["alpha", "shared", "beta", "orphan"]);
+    assert!(has(&app, chrome::rail_item_id("beta")));
 
-    // Star beta: it moves to its own group and gets an avatar in the rail.
+    // Star beta: it moves to its own group and to the top of the rail.
     drive(&mut app, |ui| ui.click(selector::id(star_id("beta"))).map(drop));
     assert!(app.is_favourite("beta"));
     assert!(app.tabs.is_empty(), "starring does not open the cluster");
@@ -622,7 +623,7 @@ fn favourites_are_starred_grouped_and_kept_in_the_rail() {
         [plancia_core::Favourite { kubeconfig: fixture("second.yaml"), context: "beta".into() }]
     );
     shows(&app, &["Favourites", "Other clusters", "BE"]);
-    assert_eq!(app.rail_contexts(), ["beta"]);
+    assert_eq!(app.rail_contexts(), ["beta", "alpha", "shared", "orphan"]);
     {
         // Favourites come first in the list.
         let mut ui = simulator(&app);
@@ -635,12 +636,12 @@ fn favourites_are_starred_grouped_and_kept_in_the_rail() {
     let beta = app.tabs.iter().find(|t| t.context == "beta").expect("opened").id;
     assert_eq!(app.active, Active::Cluster(beta));
 
-    // Favourites stay in the rail when closed; other clusters leave it.
+    // Opening and closing clusters leaves the rail as it is.
     let alpha = open(&mut app, "alpha");
-    assert_eq!(app.rail_contexts(), ["beta", "alpha"]);
+    assert_eq!(app.rail_contexts(), ["beta", "alpha", "shared", "orphan"]);
     let _ = app.update(Message::CloseTab(alpha));
     let _ = app.update(Message::CloseTab(beta));
-    assert_eq!(app.rail_contexts(), ["beta"]);
+    assert_eq!(app.rail_contexts(), ["beta", "alpha", "shared", "orphan"]);
 
     // Its menu removes it from the favourites.
     let _ = app.update(Message::RailMenu(Some("beta".into())));
@@ -662,7 +663,7 @@ fn favourites_follow_the_kubeconfig_file_not_just_the_name() {
     // ...and by second.yaml once the files are read in the other order.
     let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&[fixture("second.yaml"), fixture("first.yaml")])));
     assert!(!app.is_favourite("shared"), "another file's `shared` is another cluster");
-    assert!(app.rail_contexts().is_empty());
+    assert!(app.cluster_tiles().iter().all(|(_, favourite)| !favourite));
     // A context the catalog does not know cannot be starred.
     let _ = app.update(Message::ToggleFavourite("nope".into()));
     assert_eq!(app.settings.favourites.len(), 1);
@@ -673,7 +674,7 @@ fn the_rail_switches_between_open_clusters() {
     let mut app = app_with(&["first.yaml", "second.yaml"]);
     let alpha = open(&mut app, "alpha");
     let beta = open(&mut app, "beta");
-    assert_eq!(app.rail_contexts(), ["alpha", "beta"]);
+    assert_eq!(app.rail_contexts(), ["alpha", "shared", "beta", "orphan"]);
     assert_eq!(app.active, Active::Cluster(beta));
     // Avatars show initials; the name is in the tooltip and the title bar.
     shows(&app, &["AL", "BE", "beta \u{b7} Overview"]);
@@ -692,7 +693,7 @@ fn the_rail_switches_between_open_clusters() {
     let _ = app.update(Message::RailMenu(Some("beta".into())));
     drive(&mut app, |ui| ui.click("Disconnect").map(drop));
     assert!(app.tab(beta).is_none());
-    assert_eq!(app.rail_contexts(), ["alpha"]);
+    assert_eq!(app.rail_contexts(), ["alpha", "shared", "beta", "orphan"]);
     assert_eq!(state(&app, "beta"), &ConnectionState::Disconnected);
 }
 

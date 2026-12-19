@@ -95,21 +95,22 @@ fn connected(runtime: &Runtime) -> (FakeApiServer, App, TabId) {
 #[test]
 fn the_cluster_bar_lists_favourites_first_and_opens_by_shortcut() {
     let mut app = app_with(&["first.yaml", "second.yaml"]);
-    // Nothing is open and nothing is starred: no tiles, but the bar's own
-    // buttons are there.
-    assert!(app.cluster_tiles().is_empty());
+    // Every cluster of the catalog has a tile, in kubeconfig order, and
+    // the bar's own buttons are there.
+    let plain = |contexts: [&'static str; 4]| contexts.map(|context| (context, false));
+    assert_eq!(app.cluster_tiles(), plain(["alpha", "shared", "beta", "orphan"]));
     let mut ui = simulator(&app);
     for id in [chrome::RAIL_HOME_ID, chrome::RAIL_ADD_ID, chrome::RAIL_SETTINGS_ID] {
         assert!(ui.find(selector::id(id)).is_ok(), "{id}");
     }
     drop(ui);
 
-    // Favourites come first, then the other open clusters, both in
-    // kubeconfig order (alpha, shared, beta, orphan).
+    // Favourites come first, then the others, open or not, both in
+    // kubeconfig order.
     let _ = app.update(Message::ToggleFavourite("beta".into()));
     open(&mut app, "shared");
     open(&mut app, "alpha");
-    assert_eq!(app.cluster_tiles(), [("beta", true), ("alpha", false), ("shared", false)]);
+    assert_eq!(app.cluster_tiles(), [("beta", true), ("alpha", false), ("shared", false), ("orphan", false)]);
     assert!(shows(&app, "BE") && shows(&app, "AL") && shows(&app, "SH"), "tiles show the short names");
 
     // Ctrl+1 to Ctrl+9 open the tile at that position; a favourite that
@@ -151,11 +152,13 @@ fn the_cluster_bar_is_walked_with_the_keyboard() {
     assert!(app.shows_ring(CLUSTER_BAR));
     assert_eq!(app.shell.cluster_cursor, Some(0));
     // Down and Up move between tiles and stop at the ends.
-    named(&mut app, Named::ArrowDown);
-    named(&mut app, Named::ArrowDown);
-    assert_eq!(app.shell.cluster_cursor, Some(1));
-    named(&mut app, Named::ArrowUp);
-    named(&mut app, Named::ArrowUp);
+    for _ in 0..6 {
+        named(&mut app, Named::ArrowDown);
+    }
+    assert_eq!(app.shell.cluster_cursor, Some(3));
+    for _ in 0..6 {
+        named(&mut app, Named::ArrowUp);
+    }
     assert_eq!(app.shell.cluster_cursor, Some(0));
     // Enter opens the tile's cluster and keeps the ring.
     named(&mut app, Named::ArrowDown);
@@ -426,7 +429,7 @@ fn the_cluster_menu_acts_on_the_cluster_on_screen() {
     assert!(shows(&app, "Remove from favourites"));
     drive(&mut app, |ui| ui.click("Disconnect and close").map(drop));
     assert!(app.tab(id).is_none());
-    assert_eq!(app.cluster_tiles(), [("alpha", true)], "a favourite keeps its tile when closed");
+    assert_eq!(app.cluster_tiles(), [("alpha", true), ("shared", false)], "closing leaves the tiles");
 }
 
 /// In a dialog Left and Right move between the buttons of its bottom row;
@@ -473,4 +476,216 @@ fn dialog_buttons_are_walked_with_the_keyboard() {
     assert!(app.dialog_ring(0));
     named(&mut app, Named::Enter);
     assert!(!app.shell.shortcuts);
+}
+
+fn cluster(message: crate::clusters::ClusterMsg) -> Message {
+    Message::Shell(Msg::Cluster(message))
+}
+
+/// The y of each of these labels on screen, in the order given.
+fn heights(app: &App, labels: &[&str]) -> Vec<f32> {
+    let mut ui = simulator(app);
+    labels.iter().map(|label| ui.find(*label).unwrap_or_else(|_| panic!("{label} is shown")).bounds().y).collect()
+}
+
+/// The menu of a tile: connect, favourite, arrange, rename, settings and,
+/// last and apart, remove.
+#[test]
+fn a_tile_has_a_menu_in_the_order_of_the_design() {
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let _ = app.update(Message::RailMenu(Some("shared".into())));
+    let rows = ["Connect", "Add to favourites", "Move up", "Move down", "Rename", "Settings", "Remove"];
+    let ys = heights(&app, &rows);
+    assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom: {ys:?}");
+    // Remove stands apart, after a separator: the gap before it is wider.
+    let step = ys[5] - ys[4];
+    assert!(ys[6] - ys[5] > step, "{ys:?}");
+
+    // An open cluster disconnects instead; a favourite leaves the favourites.
+    let _ = app.update(Message::ToggleFavourite("shared".into()));
+    open(&mut app, "shared");
+    let _ = app.update(Message::RailMenu(Some("shared".into())));
+    assert!(shows(&app, "Disconnect") && shows(&app, "Remove from favourites"));
+    // The only favourite has nowhere to move: both rows do nothing.
+    drive(&mut app, |ui| ui.click("Move down").map(drop));
+    assert_eq!(app.rail_menu.as_deref(), Some("shared"), "a disabled row leaves the menu open");
+    assert!(app.settings.cluster_order.is_empty());
+
+    // The menu key opens the menu of the tile the keyboard is on.
+    let _ = app.update(Message::RailMenu(None));
+    let _ = app.update(Message::ShowCatalog);
+    named(&mut app, Named::Tab);
+    named(&mut app, Named::ArrowDown);
+    named(&mut app, Named::ContextMenu);
+    assert_eq!(app.rail_menu.as_deref(), Some("alpha"));
+}
+
+#[test]
+fn a_cluster_is_renamed_in_the_settings_only() {
+    use crate::clusters::{ClusterDialog, ClusterMsg};
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let before = std::fs::read(fixture("first.yaml")).unwrap();
+    let _ = app.update(Message::RailMenu(Some("alpha".into())));
+    drive(&mut app, |ui| ui.click("Rename").map(drop));
+    assert_eq!(app.rail_menu, None);
+    assert!(matches!(app.shell.cluster_dialog, Some(ClusterDialog::Edit { full: false, .. })));
+    assert!(shows(&app, "Rename cluster") && shows(&app, "Short name"));
+
+    // Focus starts on Cancel: Enter outside a field changes nothing.
+    let _ = app.update(cluster(ClusterMsg::Name("Nope".into())));
+    named(&mut app, Named::Enter);
+    assert_eq!(app.shell.cluster_dialog, None);
+    assert_eq!(app.cluster_label("alpha"), "alpha");
+
+    // A name and a short name of two letters at most.
+    let _ = app.update(cluster(ClusterMsg::Edit("alpha".into(), false)));
+    let _ = app.update(cluster(ClusterMsg::Name("Production".into())));
+    let _ = app.update(cluster(ClusterMsg::Short("P1x".into())));
+    drive(&mut app, |ui| ui.click("Save").map(drop));
+    assert_eq!(app.shell.cluster_dialog, None);
+    assert_eq!(app.cluster_label("alpha"), "Production");
+    assert_eq!(app.cluster_short("alpha").as_deref(), Some("P1"));
+    assert_eq!(app.settings.clusters.len(), 1);
+    assert_eq!(app.settings.clusters[0].kubeconfig, fixture("first.yaml"));
+    // The tile shows the short name and keeps its id; the title uses the name.
+    assert!(shows(&app, "P1") && !shows(&app, "AL"));
+    let id = open(&mut app, "alpha");
+    assert_eq!(app.window_title(), "Production \u{b7} Overview");
+    assert_eq!(app.tab(id).unwrap().context, "alpha", "the context is what it was");
+    drive(&mut app, |ui| ui.click(selector::id(chrome::RAIL_HOME_ID)).map(drop));
+    drive(&mut app, |ui| ui.click(selector::id(chrome::rail_item_id("alpha"))).map(drop));
+    assert_eq!(app.active, Active::Cluster(id));
+
+    // Without a short name the tile shows the initials of the new name.
+    let _ = app.update(cluster(ClusterMsg::Edit("alpha".into(), false)));
+    let _ = app.update(cluster(ClusterMsg::Short(String::new())));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    assert!(shows(&app, "PR"));
+    // Emptying the name gives the context name back; Escape cancels.
+    let _ = app.update(cluster(ClusterMsg::Edit("alpha".into(), false)));
+    let _ = app.update(cluster(ClusterMsg::Name("Other".into())));
+    named(&mut app, Named::Escape);
+    assert_eq!(app.shell.cluster_dialog, None);
+    assert_eq!(app.cluster_label("alpha"), "Production");
+    let _ = app.update(cluster(ClusterMsg::Edit("alpha".into(), false)));
+    let _ = app.update(cluster(ClusterMsg::Name("  ".into())));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    assert_eq!(app.cluster_label("alpha"), "alpha");
+    assert!(app.settings.clusters.is_empty());
+    assert_eq!(std::fs::read(fixture("first.yaml")).unwrap(), before, "the kubeconfig is untouched");
+}
+
+#[test]
+fn a_cluster_has_its_own_small_settings() {
+    use crate::clusters::ClusterMsg;
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let _ = app.update(Message::RailMenu(Some("beta".into())));
+    drive(&mut app, |ui| ui.click("Settings").map(drop));
+    assert_eq!(app.dialog, None, "not the app's Settings");
+    for shown in ["Settings of beta", "Name", "Short name", "Favourite", "Context", "Server", "Kubeconfig"] {
+        assert!(shows(&app, shown), "{shown}");
+    }
+    let _ = app.update(cluster(ClusterMsg::Name("Staging".into())));
+    drive(&mut app, |ui| ui.click("Yes").map(drop));
+    assert!(!app.is_favourite("beta"), "nothing changes before Save");
+    // Right moves from Cancel to Save, Enter runs it.
+    named(&mut app, Named::ArrowRight);
+    named(&mut app, Named::Enter);
+    assert_eq!(app.shell.cluster_dialog, None);
+    assert!(app.is_favourite("beta"));
+    assert_eq!(app.cluster_label("beta"), "Staging");
+    assert_eq!(app.cluster_tiles()[0], ("beta", true));
+}
+
+#[test]
+fn removing_a_cluster_hides_it_or_drops_its_added_file() {
+    use crate::clusters::{ClusterMsg, Removal};
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let files = [fixture("first.yaml"), fixture("second.yaml")];
+    let before: Vec<Vec<u8>> = files.iter().map(|file| std::fs::read(file).unwrap()).collect();
+
+    // A cluster of a kubeconfig Plancia always reads is hidden.
+    assert_eq!(app.removal("alpha"), Some(Removal::Hide { path: fixture("first.yaml") }));
+    let id = open(&mut app, "alpha");
+    let _ = app.update(Message::RailMenu(Some("alpha".into())));
+    drive(&mut app, |ui| ui.click("Remove").map(drop));
+    assert!(shows(&app, "Hide alpha?") && shows(&app, "The kubeconfig file itself is not changed or deleted."));
+    // Focus starts on Cancel.
+    named(&mut app, Named::Enter);
+    assert_eq!(app.shell.cluster_dialog, None);
+    assert!(app.catalog.get("alpha").is_some() && app.tab(id).is_some());
+    let _ = app.update(cluster(ClusterMsg::AskRemove("alpha".into())));
+    drive(&mut app, |ui| ui.click("Hide").map(drop));
+    assert!(app.catalog.get("alpha").is_none());
+    assert!(app.tab(id).is_none(), "its tab is closed");
+    assert_eq!(app.cluster_tiles().iter().map(|(c, _)| *c).collect::<Vec<_>>(), ["shared", "beta", "orphan"]);
+    assert!(app.settings.is_hidden(&fixture("first.yaml"), "alpha"));
+    // A reload of the kubeconfig keeps it hidden.
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
+    assert!(app.catalog.get("alpha").is_none());
+
+    // Settings lists it, with a way back.
+    let _ = app.update(Message::ShowDialog(Some(crate::app::Dialog::Settings)));
+    assert!(shows(&app, "Hidden clusters") && shows(&app, "alpha"));
+    drive(&mut app, |ui| ui.click("Show").map(drop));
+    assert!(app.settings.hidden.is_empty());
+    assert!(!shows(&app, "Hidden clusters"));
+    let _ = app.update(Message::ShowDialog(None));
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
+    assert!(app.catalog.get("alpha").is_some());
+
+    // A cluster of a file added in Plancia takes the file with it, and the
+    // dialog names every cluster that goes.
+    app.settings.kubeconfigs = vec![fixture("second.yaml")];
+    let removal = app.removal("beta").unwrap();
+    assert_eq!(removal, Removal::File { path: fixture("second.yaml"), contexts: vec!["beta".into(), "orphan".into()] });
+    let beta = open(&mut app, "beta");
+    let _ = app.update(cluster(ClusterMsg::AskRemove("beta".into())));
+    assert!(shows(&app, "Remove beta?") && shows(&app, "orphan"));
+    drive(&mut app, |ui| ui.click("Remove").map(drop));
+    assert!(app.settings.kubeconfigs.is_empty());
+    assert!(app.tab(beta).is_none());
+    assert!(app.settings.hidden.is_empty(), "nothing is hidden: the file is no longer read");
+
+    for (file, before) in files.iter().zip(before) {
+        assert_eq!(std::fs::read(file).unwrap(), before, "{} is untouched", file.display());
+    }
+}
+
+#[test]
+fn tiles_are_arranged_within_their_group_and_the_order_is_kept() {
+    use crate::clusters::ClusterMsg;
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let order = |app: &App| app.cluster_tiles().iter().map(|(c, _)| c.to_string()).collect::<Vec<_>>();
+    assert_eq!(order(&app), ["alpha", "shared", "beta", "orphan"]);
+    assert!(!app.can_move_cluster("alpha", true) && app.can_move_cluster("alpha", false));
+    assert!(!app.can_move_cluster("orphan", false));
+
+    let _ = app.update(cluster(ClusterMsg::Move("beta".into(), true)));
+    assert_eq!(order(&app), ["alpha", "beta", "shared", "orphan"]);
+    let _ = app.update(cluster(ClusterMsg::Move("alpha".into(), true)));
+    assert_eq!(order(&app), ["alpha", "beta", "shared", "orphan"], "the first stays first");
+    assert_eq!(app.settings.cluster_order.len(), 4);
+    assert_eq!(app.settings.cluster_order[1].context, "beta");
+
+    // From the menu.
+    let _ = app.update(Message::RailMenu(Some("orphan".into())));
+    drive(&mut app, |ui| ui.click("Move up").map(drop));
+    assert_eq!(order(&app), ["alpha", "beta", "orphan", "shared"]);
+    assert_eq!(app.rail_menu, None);
+
+    // Favourites are a group of their own: a tile does not cross the divider.
+    let _ = app.update(Message::ToggleFavourite("orphan".into()));
+    let _ = app.update(Message::ToggleFavourite("alpha".into()));
+    assert_eq!(order(&app), ["alpha", "orphan", "beta", "shared"]);
+    assert!(!app.can_move_cluster("beta", true) && !app.can_move_cluster("orphan", false));
+    let _ = app.update(cluster(ClusterMsg::Move("orphan".into(), true)));
+    assert_eq!(order(&app), ["orphan", "alpha", "beta", "shared"]);
+
+    // Ctrl+1 follows the order on screen, and a reload keeps it.
+    ctrl(&mut app, "1");
+    assert_eq!(app.active_tab().unwrap().context, "orphan");
+    let files = [fixture("first.yaml"), fixture("second.yaml")];
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
+    assert_eq!(order(&app), ["orphan", "alpha", "beta", "shared"]);
 }
