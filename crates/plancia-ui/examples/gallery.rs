@@ -317,7 +317,14 @@ impl Gallery {
             7 => self.icons(),
             8 => self.navigation(),
             _ => {
-                widget::placeholder(t, "Nothing here yet", "An empty state says what belongs here and why it is empty.")
+                let clear = widget::text_button(t, "Clear the filter", Btn::Secondary, Some(Message::Pressed("Clear")));
+                plancia_ui::empty::empty(
+                    t,
+                    Icon::Search,
+                    "No pods match \u{201c}redis\u{201d}",
+                    "None of the 40 pods in shop contains it.",
+                    Some(clear),
+                )
             }
         };
         let content =
@@ -711,21 +718,19 @@ impl Gallery {
 
     fn badges(&self) -> Element<'_, Message> {
         let t = self.theme();
-        let generic = row(Status::ALL.map(|s| widget::status_badge(t, s, s.label()))).spacing(SPACE_2);
+        // A status is a shaped mark and a word, never a pill.
+        let generic = row(Status::ALL.map(|s| plancia_ui::status::status(t, s, s.label()))).spacing(SPACE_4);
         let specific = row![
-            widget::status_badge(t, Status::Ok, "Connected"),
-            widget::status_badge(t, Status::Progress, "Connecting"),
-            widget::status_badge(t, Status::Warning, "OutOfSync"),
-            widget::status_badge(t, Status::Error, "CrashLoopBackOff"),
-            widget::status_badge(t, Status::Inactive, "Disconnected"),
+            plancia_ui::status::status(t, Status::Ok, "Connected"),
+            plancia_ui::status::status(t, Status::Progress, "Connecting"),
+            plancia_ui::status::status(t, Status::Warning, "OutOfSync"),
+            plancia_ui::status::status(t, Status::Error, "CrashLoopBackOff"),
+            plancia_ui::status::status(t, Status::Inactive, "Disconnected"),
             widget::chip(t, "current"),
         ]
-        .spacing(SPACE_2);
-        // In tables and panels a status is a mark and a word, no pill.
-        let marks = row(Status::ALL.map(|s| plancia_ui::status::status(t, s, s.label()))).spacing(SPACE_4);
+        .spacing(SPACE_4);
         column![
             widget::card(t, widget::heading(t, "Status vocabulary"), generic),
-            widget::card(t, widget::heading(t, "Status marks"), marks),
             widget::card(t, widget::heading(t, "With specific labels"), specific),
         ]
         .spacing(SPACE_4)
@@ -809,7 +814,7 @@ impl Gallery {
             Field::mono("Kubernetes version", "v1.34.1"),
             Field::new("Default namespace", "team-a"),
         ];
-        let header = row![widget::heading(t, "Connection"), widget::status_badge(t, Status::Ok, "Connected")]
+        let header = row![widget::heading(t, "Connection"), plancia_ui::status::status(t, Status::Ok, "Connected")]
             .spacing(SPACE_3)
             .align_y(iced::Alignment::Center);
         column![widget::label(t, "Key-value grid in a card"), widget::card(t, header, widget::key_value(t, fields))]

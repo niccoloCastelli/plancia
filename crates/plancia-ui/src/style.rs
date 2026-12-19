@@ -88,19 +88,6 @@ pub fn banner(theme: &Theme, kind: Banner) -> impl Fn(&iced::Theme) -> container
     }
 }
 
-/// The pill behind a status badge: a faint tint of the status colour.
-pub fn status_pill(theme: &Theme, status: Status) -> impl Fn(&iced::Theme) -> container::Style + '_ {
-    move |_| {
-        let tint = theme.color(status.token());
-        container::Style {
-            background: Some(with_alpha(tint, 0.14).into()),
-            text_color: Some(theme.color(T::Text)),
-            border: border::rounded(RADIUS_FULL),
-            ..Default::default()
-        }
-    }
-}
-
 /// The dot of a status badge.
 pub fn status_dot(theme: &Theme, status: Status) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
@@ -113,8 +100,8 @@ pub fn status_dot(theme: &Theme, status: Status) -> impl Fn(&iced::Theme) -> con
 /// A small neutral chip, e.g. "current".
 pub fn chip(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
-        background: Some(theme.color(T::AccentSoft).into()),
-        text_color: Some(theme.color(T::AccentText)),
+        background: Some(theme.color(T::NeutralSoft).into()),
+        text_color: Some(theme.color(T::TextSecondary)),
         border: border::rounded(RADIUS_SM),
         ..Default::default()
     }

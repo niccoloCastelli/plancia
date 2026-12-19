@@ -33,8 +33,8 @@ fn drive(gallery: &mut Gallery, interact: impl FnOnce(&mut Simulator<'_, Message
 }
 
 #[test]
-fn status_badge_shows_its_label() -> Result<(), Error> {
-    let badge: Element<'_, ()> = widget::status_badge(Theme::dark(), Status::Ok, "Connected");
+fn a_status_shows_its_mark_and_word() -> Result<(), Error> {
+    let badge: Element<'_, ()> = plancia_ui::status::status(Theme::dark(), Status::Ok, "Connected");
     let mut ui = simulator(badge);
     ui.find("Connected")?;
     assert!(ui.find("Failed").is_err());
@@ -568,5 +568,28 @@ fn right_aligned_cells_and_headers_keep_clear_of_the_separator() -> Result<(), E
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn banners_start_with_a_capital_and_the_current_chip_is_neutral() -> Result<(), Error> {
+    use plancia_ui::ColorToken as T;
+    let theme = Theme::dark();
+    assert_eq!(widget::sentence("pods is forbidden".into()), "Pods is forbidden");
+    assert_eq!(widget::sentence("Already fine".into()), "Already fine");
+    assert_eq!(widget::sentence(String::new()), "");
+    let banner: Element<'_, ()> =
+        widget::banner(theme, plancia_ui::style::Banner::Error, "pods is forbidden: no access.", None);
+    simulator(banner).find("Pods is forbidden: no access.")?;
+
+    let chip = plancia_ui::style::chip(theme)(&iced::Theme::Dark);
+    assert_eq!(chip.background, Some(theme.color(T::NeutralSoft).into()));
+    assert_eq!(chip.text_color, Some(theme.color(T::TextSecondary)));
+
+    // The search field holds its icon: nothing stands beside the field.
+    let field: Element<'_, String> = plancia_ui::input::search(theme, "Filter this list", "", |value| value);
+    let mut ui = simulator(iced::widget::container(field).width(260));
+    let bounds = ui.find("Filter this list")?.bounds();
+    assert_eq!((bounds.x, bounds.width), (0.0, 260.0), "the field takes the whole width, the icon lies in it");
     Ok(())
 }

@@ -159,7 +159,7 @@ impl App {
                 Length::FillPortion(namespace)
             ),
             cell(line(t, display_path(&entry.source), T::TextMuted), Length::FillPortion(source)),
-            cell(widget::status_badge(t, status, label), Length::Fixed(STATUS_COLUMN)),
+            cell(plancia_ui::status::status(t, status, label), Length::Fixed(STATUS_COLUMN)),
         ]
         .spacing(SPACE_3)
         .align_y(Alignment::Center);
@@ -209,7 +209,7 @@ impl App {
     pub(crate) fn page_header<'a>(&'a self, tab: &'a ClusterTab, heading: &str) -> iced::widget::Column<'a, Message> {
         let t = self.theme();
         let (status, label) = connection_status(&tab.state);
-        let title = row![widget::title(t, heading), widget::status_badge(t, status, label)]
+        let title = row![widget::title(t, heading), plancia_ui::status::status(t, status, label)]
             .spacing(SPACE_3)
             .align_y(Alignment::Center);
         let mut content = column![title];
@@ -278,7 +278,7 @@ impl App {
                                 .font(font::MONO)
                                 .color(t.color(T::Text))
                                 .width(Length::Fill),
-                            widget::status_badge(t, namespace_status(ns.phase), ns.phase.label()),
+                            plancia_ui::status::status(t, namespace_status(ns.phase), ns.phase.label()),
                         ]
                         .height(ROW_HEIGHT)
                         .align_y(Alignment::Center),

@@ -139,7 +139,7 @@ fn a_failed_connection_shows_the_reason_and_retries() {
         SessionError::Unreachable { server: "https://127.0.0.1:1".into(), message: "Connection refused".into() };
     let _ = app.update(Message::Connected(id, first, Err(error.clone())));
     assert_eq!(state(&app, "closed"), &ConnectionState::Failed { error: error.to_string() });
-    shows(&app, &["Failed", "cannot reach https://127.0.0.1:1: Connection refused", "Retry", "Not connected."]);
+    shows(&app, &["Failed", "Cannot reach https://127.0.0.1:1: Connection refused", "Retry", "Not connected."]);
 
     drive(&mut app, |ui| ui.click("Retry").map(drop));
     assert_eq!(state(&app, "closed"), &ConnectionState::Connecting);
@@ -597,9 +597,11 @@ fn a_problem_with_the_settings_file_is_shown_and_can_be_dismissed() {
     let notice = "the settings file /x/settings.toml is not valid (oops), so default settings are used".to_string();
     let (mut app, _) = App::with_settings(None, Settings::default(), None, Some(notice.clone()));
     let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&[fixture("first.yaml")])));
-    shows(&app, &[&notice, "Dismiss"]);
+    // A banner starts with a capital letter, whatever the message does.
+    let shown = plancia_ui::widget::sentence(notice.clone());
+    shows(&app, &[&shown, "Dismiss"]);
     drive(&mut app, |ui| ui.click("Dismiss").map(drop));
-    hides(&app, &[&notice]);
+    hides(&app, &[&shown]);
 
     let _ = app.update(Message::SettingsSaved(Err("disk full".into())));
     shows(&app, &["The settings could not be saved: disk full"]);
@@ -1127,13 +1129,13 @@ fn a_forbidden_kind_says_so_and_discovery_failures_can_be_retried() {
     shows(&app, &["Pods", "0"]);
     let WatchStatus::Failed(error) = &list(&app, id).status else { unreachable!() };
     assert!(error.starts_with("not allowed to watch pods (403 Forbidden)"), "{error}");
-    shows(&app, &[&format!("{error}."), "Retry"]);
+    shows(&app, &[&plancia_ui::widget::sentence(format!("{error}.")), "Retry"]);
     hides(&app, &["No pods"]);
 
     // A discovery that fails shows why, with a way to try again.
     let failure = SessionError::Timeout { server: server.url.clone(), after: Duration::from_secs(15) };
     let _ = app.update(Message::ApiLoaded(id, app.connection(id), Err(failure.clone())));
-    shows(&app, &[&failure.to_string(), "Retry"]);
+    shows(&app, &[&plancia_ui::widget::sentence(failure.to_string()), "Retry"]);
     // A late answer from an earlier connection is ignored.
     drive(&mut app, |ui| ui.click("Retry").map(drop));
     assert_eq!(app.tab(id).unwrap().browser.api, Api::NotLoaded);

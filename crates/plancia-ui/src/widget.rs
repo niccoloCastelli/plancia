@@ -23,16 +23,6 @@ pub fn status_dot<'a, M: 'a>(theme: &'a Theme, status: Status) -> Element<'a, M>
     container(Space::new()).width(STATUS_DOT).height(STATUS_DOT).style(style::status_dot(theme, status)).into()
 }
 
-/// A status badge: a dot in the status colour and a label, on a faint pill.
-/// Colour never carries the meaning alone; the label always says it.
-pub fn status_badge<'a, M: 'a>(theme: &'a Theme, status: Status, label: impl Into<String>) -> Element<'a, M> {
-    let label = text(label.into()).size(UI_SMALL).font(font::UI_MEDIUM).wrapping(Wrapping::None);
-    container(row![status_dot(theme, status), label].spacing(6).align_y(Alignment::Center))
-        .padding(Padding::from([2.0, SPACE_2]))
-        .style(style::status_pill(theme, status))
-        .into()
-}
-
 /// A small chip for a short tag, e.g. "current".
 pub fn chip<'a, M: 'a>(theme: &'a Theme, label: impl Into<String>) -> Element<'a, M> {
     container(text(label.into()).size(TABLE_HEADER).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
@@ -188,6 +178,16 @@ pub fn card<'a, M: 'a>(
 
 /// A message strip: information, a warning or an error, with optional
 /// actions on the right.
+/// `message` starting with a capital letter, as a sentence does: errors
+/// from the API server and from libraries start in lower case.
+pub fn sentence(message: String) -> String {
+    let mut chars = message.chars();
+    match chars.next() {
+        Some(first) if first.is_lowercase() => first.to_uppercase().chain(chars).collect(),
+        _ => message,
+    }
+}
+
 pub fn banner<'a, M: 'a>(
     theme: &'a Theme,
     kind: Banner,
@@ -200,9 +200,10 @@ pub fn banner<'a, M: 'a>(
         Banner::Error => (Icon::CircleAlert, T::Danger),
         Banner::Success => (Icon::CircleCheck, T::Success),
     };
-    let mut content = row![icon(theme, glyph, 16.0, token), text(message.into()).size(UI).width(Length::Fill),]
-        .spacing(SPACE_2)
-        .align_y(Alignment::Center);
+    let mut content =
+        row![icon(theme, glyph, 16.0, token), text(sentence(message.into())).size(UI).width(Length::Fill),]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center);
     if let Some(actions) = actions {
         content = content.push(actions);
     }

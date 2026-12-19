@@ -2,8 +2,8 @@
 
 use std::borrow::Borrow;
 
-use iced::widget::{pick_list, row, text_input};
-use iced::{Alignment, Element, Length, Padding};
+use iced::widget::{container, pick_list, stack, text_input};
+use iced::{Element, Length, Padding};
 
 use crate::icon::Icon;
 use crate::space::*;
@@ -11,25 +11,28 @@ use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
 use crate::{style, widget};
 
-/// A single-line field with a search icon.
+/// The size of the icon inside a search field.
+const SEARCH_ICON: f32 = 14.0;
+
+/// A single-line field with a search icon inside it, at the left.
 pub fn search<'a, M: Clone + 'a>(
     theme: &'a Theme,
     placeholder: &str,
     value: &str,
     on_input: impl Fn(String) -> M + 'a,
 ) -> Element<'a, M> {
-    row![
-        widget::icon(theme, Icon::Search, 14.0, T::TextMuted),
-        text_input(placeholder, value)
-            .size(UI)
-            .padding(Padding::from([5.0, SPACE_2]))
-            .width(Length::Fill)
-            .style(style::text_field(theme))
-            .on_input(on_input),
-    ]
-    .spacing(SPACE_2)
-    .align_y(Alignment::Center)
-    .into()
+    // The text starts after the icon, which lies over the field and lets
+    // every press through to it.
+    let field = text_input(placeholder, value)
+        .size(UI)
+        .padding(Padding { top: 5.0, bottom: 5.0, left: SPACE_2 + SEARCH_ICON + SPACE_2, right: SPACE_2 })
+        .width(Length::Fill)
+        .style(style::text_field(theme))
+        .on_input(on_input);
+    let icon = container(widget::icon(theme, Icon::Search, SEARCH_ICON, T::TextSecondary))
+        .padding(Padding { left: SPACE_2, ..Padding::ZERO })
+        .center_y(Length::Fill);
+    stack![field, icon].into()
 }
 
 /// A plain single-line field. `on_submit` is sent when Enter is pressed.
