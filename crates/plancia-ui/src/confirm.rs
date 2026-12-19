@@ -5,23 +5,44 @@
 //! ground that takes every press. The title is the question ("Delete 3
 //! pods?"), the body says where (namespace and cluster), what happens in
 //! one sentence, and lists the objects; the buttons are Cancel, then the
-//! action named by its verb and object. Cancel carries the focus ring: it
-//! is what Enter should do.
+//! action named by its verb and object.
+//!
+//! Focus starts on Cancel, so Enter never runs the action unless the user
+//! moved to it: Left and Right move between the two buttons ([`key`], on
+//! the dialog keys every dialog of the app shares), Enter runs the focused
+//! one and Escape cancels. The ring shows once the keyboard is used.
+//!
+//! Wiring it into the app (M3): `App::key_in_dialog` in
+//! `crates/plancia/src/shell.rs` handles this dialog before the shell's
+//! own and returns `Some(task)`; the dialog must also count in
+//! `App::popup_open` there, so the rings under it hide and focus returns
+//! to where it was when the dialog closes.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, column, container, opaque, row, text};
 use iced::{Alignment, Element, Length};
 
+use crate::chrome::{self, DialogKey, DialogOutcome};
 use crate::space::*;
 use crate::style::{self, Btn};
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
-use crate::{focus, font, widget};
+use crate::{font, widget};
 
 /// The width of the dialog.
 pub const WIDTH: f32 = 440.0;
 /// The most objects listed by name; the rest are counted.
 pub const MAX_LISTED: usize = 8;
+/// The positions of the two buttons, left to right. Focus starts on Cancel.
+pub const CANCEL: usize = 0;
+pub const ACTION: usize = 1;
+
+/// Apply a key to the dialog, where `focused` is the button that has
+/// focus: [`DialogOutcome::Activate`] with [`ACTION`] confirms, with
+/// [`CANCEL`] or [`DialogOutcome::Cancel`] closes.
+pub fn key(focused: &mut usize, key: DialogKey) -> DialogOutcome {
+    chrome::dialog_key(focused, 2, key)
+}
 
 /// What a confirmation dialog asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +72,16 @@ impl Confirm {
     }
 }
 
-/// The dialog as a layer over a view.
-pub fn confirm<'a, M: Clone + 'a>(theme: &'a Theme, ask: &Confirm, on_cancel: M, on_confirm: M) -> Element<'a, M> {
+/// The dialog as a layer over a view. `ring` is the button that wears the
+/// focus ring ([`CANCEL`] or [`ACTION`]), or `None` while the dialog is
+/// used with the pointer.
+pub fn confirm<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    ask: &Confirm,
+    ring: Option<usize>,
+    on_cancel: M,
+    on_confirm: M,
+) -> Element<'a, M> {
     let medium = |value: String| text(value).size(UI).font(font::UI_MEDIUM).color(theme.color(T::Text));
     let plain = |value: &str| text(value.to_string()).size(UI).color(theme.color(T::TextSecondary));
     let mut place = row![].spacing(SPACE_1);
@@ -74,15 +103,15 @@ pub fn confirm<'a, M: Clone + 'a>(theme: &'a Theme, ask: &Confirm, on_cancel: M,
         objects = objects.push(text(rest).size(UI_SMALL).color(theme.color(T::TextSecondary)));
     }
 
-    let cancel = widget::text_button(theme, "Cancel", Btn::Secondary, Some(on_cancel.clone()));
-    let action = widget::text_button(
+    let cancel = chrome::dialog_button(theme, "Cancel", Btn::Secondary, ring == Some(CANCEL), Some(on_cancel.clone()));
+    let action = chrome::dialog_button(
         theme,
         ask.action.clone(),
         if ask.destructive { Btn::Danger } else { Btn::Primary },
+        ring == Some(ACTION),
         Some(on_confirm),
     );
-    let buttons =
-        row![Space::new().width(Length::Fill), focus::ring(theme, cancel, true, RADIUS_MD), action].spacing(SPACE_2);
+    let buttons = row![Space::new().width(Length::Fill), cancel, action].spacing(SPACE_2);
 
     let dialog = container(
         column![
@@ -124,5 +153,17 @@ mod tests {
         let (names, rest) = ask.listed();
         assert_eq!(names.len(), MAX_LISTED);
         assert_eq!(rest.as_deref(), Some("and 12 more"));
+    }
+
+    #[test]
+    fn enter_cancels_unless_the_user_moved_to_the_action() {
+        let mut focused = CANCEL;
+        assert_eq!(key(&mut focused, DialogKey::Enter), DialogOutcome::Activate(CANCEL));
+        assert_eq!(key(&mut focused, DialogKey::Right), DialogOutcome::Moved);
+        assert_eq!(key(&mut focused, DialogKey::Right), DialogOutcome::Moved, "it stops at the end");
+        assert_eq!(key(&mut focused, DialogKey::Enter), DialogOutcome::Activate(ACTION));
+        assert_eq!(key(&mut focused, DialogKey::Left), DialogOutcome::Moved);
+        assert_eq!(focused, CANCEL);
+        assert_eq!(key(&mut focused, DialogKey::Escape), DialogOutcome::Cancel);
     }
 }

@@ -91,6 +91,8 @@ pub enum Message {
     HoverToast(u64, bool),
     /// Show or close the confirmation dialog.
     Confirm(bool),
+    /// A key while the confirmation dialog is open.
+    ConfirmKey(chrome::DialogKey),
     /// Open the title-bar menu at this index, or close the open one.
     Menu(Option<usize>),
     MenuHover(usize),
@@ -124,6 +126,12 @@ pub struct Gallery {
     pub drawer: drawer::State,
     pub toasts: toast::Toasts,
     pub confirming: bool,
+    /// The button of the confirmation dialog that has focus, and whether
+    /// the keyboard was used in it: only then is the ring drawn.
+    pub confirm_button: usize,
+    pub confirm_keyboard: bool,
+    /// The confirmed action ran.
+    pub confirmed: bool,
     pub menu: Option<usize>,
     pub rail_menu: Option<usize>,
     pub dialog: bool,
@@ -160,6 +168,9 @@ impl Default for Gallery {
             drawer: drawer::State::default(),
             toasts: toast::Toasts::default(),
             confirming: false,
+            confirm_button: confirm::CANCEL,
+            confirm_keyboard: false,
+            confirmed: false,
             menu: None,
             rail_menu: None,
             dialog: false,
@@ -225,7 +236,24 @@ impl Gallery {
                 };
                 self.toasts.push(kind, text, seconds());
             }
-            Message::Confirm(open) => self.confirming = open,
+            Message::Confirm(open) => {
+                self.confirming = open;
+                // Focus starts on Cancel every time the dialog opens.
+                self.confirm_button = confirm::CANCEL;
+                self.confirm_keyboard = false;
+            }
+            Message::ConfirmKey(key) if self.confirming => {
+                self.confirm_keyboard = true;
+                match confirm::key(&mut self.confirm_button, key) {
+                    chrome::DialogOutcome::Moved => {}
+                    chrome::DialogOutcome::Activate(button) => {
+                        self.confirmed = button == confirm::ACTION;
+                        self.confirming = false;
+                    }
+                    chrome::DialogOutcome::Cancel => self.confirming = false,
+                }
+            }
+            Message::ConfirmKey(_) => {}
             Message::DismissToast(id) => self.toasts.dismiss(id),
             Message::HoverToast(id, hovered) => self.toasts.hover(id, hovered, seconds()),
             Message::Menu(open) => self.menu = if self.menu == open { None } else { open },
@@ -374,7 +402,7 @@ impl Gallery {
                 MenuItem::action(format!("Close {name}"), Message::CloseTab(index)),
                 MenuItem::action(star, Message::Star(index)),
             ];
-            let y = TITLE_BAR_HEIGHT + chrome::rail_menu_y(index);
+            let y = TITLE_BAR + chrome::rail_menu_y(index);
             layers = layers.push(chrome::popup_menu(t, CLUSTER_BAR_WIDTH, y, items, Message::RailMenu(None)));
         }
         if self.dialog {
@@ -763,7 +791,8 @@ impl Gallery {
                 action: "Delete 12 pods".into(),
                 destructive: true,
             };
-            layers.push(confirm::confirm(t, &question, Message::Confirm(false), Message::Confirm(false)));
+            let ring = self.confirm_keyboard.then_some(self.confirm_button);
+            layers.push(confirm::confirm(t, &question, ring, Message::Confirm(false), Message::Confirm(false)));
         }
         stack(layers).into()
     }
@@ -800,7 +829,27 @@ fn main() -> iced::Result {
             None => Task::none(),
         }
     };
+    // The keys of the confirmation dialog, while it is open.
+    let keys = |g: &Gallery| {
+        if !g.confirming {
+            return iced::Subscription::none();
+        }
+        iced::keyboard::listen().filter_map(|event| {
+            use iced::keyboard::Key;
+            use iced::keyboard::key::Named;
+            let iced::keyboard::Event::KeyPressed { key, .. } = event else { return None };
+            let key = match key.as_ref() {
+                Key::Named(Named::ArrowLeft) => chrome::DialogKey::Left,
+                Key::Named(Named::ArrowRight) => chrome::DialogKey::Right,
+                Key::Named(Named::Enter) => chrome::DialogKey::Enter,
+                Key::Named(Named::Escape) => chrome::DialogKey::Escape,
+                _ => return None,
+            };
+            Some(Message::ConfirmKey(key))
+        })
+    };
     let app = iced::application(Gallery::default, update, Gallery::view)
+        .subscription(keys)
         .title("Plancia widget gallery")
         .theme(|g: &Gallery| g.theme().iced_theme())
         .default_font(font::UI)

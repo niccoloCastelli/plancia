@@ -501,4 +501,17 @@ fn the_confirmation_dialog_names_what_it_is_about() {
         ui.click("Cancel").expect("cancel");
     });
     assert!(!gallery.confirming);
+
+    // With the keyboard: focus starts on Cancel, so Enter does not delete;
+    // Right moves to the action and Enter then runs it.
+    use plancia_ui::chrome::DialogKey;
+    gallery.update(Message::Confirm(true));
+    gallery.update(Message::ConfirmKey(DialogKey::Enter));
+    assert!(!gallery.confirming && !gallery.confirmed);
+    gallery.update(Message::Confirm(true));
+    assert_eq!(gallery.confirm_button, plancia_ui::confirm::CANCEL, "focus starts on Cancel again");
+    gallery.update(Message::ConfirmKey(DialogKey::Right));
+    assert!(gallery.confirming && gallery.confirm_keyboard);
+    gallery.update(Message::ConfirmKey(DialogKey::Enter));
+    assert!(!gallery.confirming && gallery.confirmed);
 }
