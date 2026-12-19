@@ -1,4 +1,4 @@
-//! Inputs for filtering a list: a search field and a drop-down.
+//! Inputs: a search field, a plain text field and a drop-down.
 
 use std::borrow::Borrow;
 
@@ -30,6 +30,24 @@ pub fn search<'a, M: Clone + 'a>(
     .spacing(SPACE_2)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// A plain single-line field. `on_submit` is sent when Enter is pressed.
+pub fn text_field<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    placeholder: &str,
+    value: &str,
+    on_input: impl Fn(String) -> M + 'a,
+    on_submit: Option<M>,
+) -> Element<'a, M> {
+    text_input(placeholder, value)
+        .size(UI)
+        .padding(Padding::from([5.0, SPACE_2]))
+        .width(Length::Fill)
+        .style(style::text_field(theme))
+        .on_input(on_input)
+        .on_submit_maybe(on_submit)
+        .into()
 }
 
 /// A drop-down for one of `options`.

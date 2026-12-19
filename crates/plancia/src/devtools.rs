@@ -9,6 +9,8 @@
 //!   the list, select a row and switch the detail panel to its YAML tab.
 //! - `PLANCIA_BENCH_SCROLL=<frames>[:<pixels per frame>]` scrolls the list
 //!   by that much on every frame and prints how long the frames took.
+//! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
+//!   with that menu or dialog open.
 //! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
 //!   all of that has happened (or, without `PLANCIA_SHOW`, once the first
 //!   cluster tab has connected), then exits.
@@ -25,6 +27,32 @@ pub use enabled::{Msg, update};
 pub fn settled() -> Task<Message> {
     #[cfg(feature = "screenshot")]
     if std::env::var_os("PLANCIA_SHOW").is_none() {
+        return enabled::capture_soon();
+    }
+    Task::none()
+}
+
+/// Called once when the app starts. `PLANCIA_OPEN=menu:<index>`,
+/// `settings`, `about` or `rail-menu:<context>` opens that part of the
+/// chrome, so a screenshot can show it.
+pub fn boot(_app: &mut crate::app::App) {
+    #[cfg(feature = "screenshot")]
+    if let Ok(what) = std::env::var("PLANCIA_OPEN") {
+        use crate::app::Dialog;
+        match what.split_once(':') {
+            Some(("menu", index)) => _app.menu = index.parse().ok(),
+            Some(("rail-menu", context)) => _app.rail_menu = Some(context.to_string()),
+            _ if what == "settings" => _app.dialog = Some(Dialog::Settings),
+            _ if what == "about" => _app.dialog = Some(Dialog::About),
+            _ => {}
+        }
+    }
+}
+
+/// Called when the kubeconfig has loaded and no cluster is being opened.
+pub fn catalog_loaded() -> Task<Message> {
+    #[cfg(feature = "screenshot")]
+    if std::env::var_os("PLANCIA_SCREENSHOT").is_some() {
         return enabled::capture_soon();
     }
     Task::none()

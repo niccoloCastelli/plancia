@@ -11,19 +11,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fake_apiserver::{Behaviour, FakeApiServer, sample_pod};
+use iced::Size;
 use iced::futures::StreamExt;
-use iced::{Settings, Size};
 use iced_test::selector;
 use iced_test::{Error, Simulator};
-use plancia_core::{Catalog, ClusterSession, ConnectOptions, ConnectionState, ObjKey, SessionError, WatchStatus};
+use plancia_core::{
+    Catalog, ClusterSession, ConnectOptions, ConnectionState, ObjKey, SessionError, Settings, TitleBar, WatchStatus,
+};
+use plancia_ui::chrome;
 use plancia_ui::table::Sort;
-use plancia_ui::{ThemeKind, font, widget};
+use plancia_ui::{ThemeKind, font};
 use serde_json::json;
 use tokio::runtime::Runtime;
 
-use crate::app::{Active, App, Appearance, Message, NamespaceChoice, Namespaces, TabId};
+use crate::app::{Active, App, Appearance, Dialog, Message, NamespaceChoice, Namespaces, TabId, typed_path};
 use crate::browser::{Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
+use crate::shell::star_id;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plancia-core/tests/fixtures").join(name)
@@ -35,8 +39,11 @@ fn app_with(files: &[&str]) -> App {
 }
 
 fn simulator(app: &App) -> Simulator<'_, Message> {
-    let settings =
-        Settings { fonts: font::files().map(Cow::Borrowed).collect(), default_font: font::UI, ..Settings::default() };
+    let settings = iced::Settings {
+        fonts: font::files().map(Cow::Borrowed).collect(),
+        default_font: font::UI,
+        ..iced::Settings::default()
+    };
     Simulator::with_size(settings, Size::new(1200.0, 800.0), app.view())
 }
 
@@ -185,7 +192,8 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     shows(&app, &["Namespaces (3)", "old-project"]);
 
     // Closing the tab drops the session and resets the catalog entry.
-    drive(&mut app, |ui| ui.click(selector::id(widget::tab_close_id("fake"))).map(drop));
+    let _ = app.update(Message::RailMenu(Some("fake".into())));
+    drive(&mut app, |ui| ui.click("Close cluster").map(drop));
     assert!(app.tabs.is_empty());
     assert_eq!(app.active, Active::Catalog);
     assert_eq!(state(&app, "fake"), &ConnectionState::Disconnected);
@@ -368,7 +376,11 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
             ("cluster", vec![Message::SelectSection(id, Section::Cluster)]),
             ("failed", vec![Message::SelectTab(failed)]),
             ("placeholder", vec![Message::SelectSection(failed, Section::Helm)]),
-            ("catalog", vec![Message::ShowCatalog]),
+            ("catalog", vec![Message::ShowCatalog, Message::ToggleFavourite("alpha".into())]),
+            ("menu", vec![Message::Menu(Some(0))]),
+            ("rail-menu", vec![Message::RailMenu(Some("alpha".into()))]),
+            ("settings", vec![Message::ShowDialog(Some(Dialog::Settings))]),
+            ("about", vec![Message::ShowDialog(Some(Dialog::About))]),
         ];
         for (name, messages) in screens {
             for message in messages {
@@ -386,6 +398,301 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The chrome: title bar, menus, dialogs, settings, favourites, the rail.
+// ---------------------------------------------------------------------
+
+fn has(app: &App, id: impl Into<iced::widget::Id>) -> bool {
+    simulator(app).find(selector::id(id)).is_ok()
+}
+
+#[test]
+fn the_title_bar_has_menus_and_window_buttons() {
+    let mut app = app_with(&["first.yaml"]);
+    assert!(app.custom_title_bar, "Plancia draws its own title bar by default");
+    shows(&app, &["File", "View", "Help", "Plancia"]);
+    for id in [chrome::MINIMIZE_ID, chrome::MAXIMIZE_ID, chrome::CLOSE_ID] {
+        assert!(has(&app, id), "{id}");
+    }
+    // The bar shows the window title, which names the open cluster.
+    open(&mut app, "alpha");
+    shows(&app, &["alpha - Plancia"]);
+
+    // With the desktop's title bar there are menus but no window buttons.
+    let settings = Settings { title_bar: TitleBar::System, ..Settings::default() };
+    let (app, _) = App::with_settings(None, settings, None, None);
+    assert!(!app.custom_title_bar);
+    shows(&app, &["File", "View", "Help"]);
+    assert!(!has(&app, chrome::CLOSE_ID));
+}
+
+#[test]
+fn menus_open_and_run_their_rows() {
+    let mut app = app_with(&["first.yaml"]);
+    hides(&app, &["Quit", "About Plancia"]);
+    drive(&mut app, |ui| ui.click("File").map(drop));
+    assert_eq!(app.menu, Some(0));
+    shows(&app, &["Import kubeconfig...", "Reload kubeconfig", "Close cluster", "Settings", "Quit"]);
+
+    // Another title switches menus; Escape closes the open one.
+    drive(&mut app, |ui| ui.click("View").map(drop));
+    assert_eq!(app.menu, Some(1));
+    shows(&app, &["Theme: follow the system", "Theme: light", "Theme: dark"]);
+    hides(&app, &["Quit"]);
+    let _ = app.update(Message::Dismiss);
+    assert_eq!(app.menu, None);
+
+    // A row runs and the menu closes.
+    drive(&mut app, |ui| ui.click("View").map(drop));
+    drive(&mut app, |ui| ui.click("Theme: light").map(drop));
+    assert_eq!((app.appearance, app.theme().kind), (Appearance::Light, ThemeKind::Light));
+    assert_eq!(app.settings.theme, Appearance::Light, "the choice goes into the settings");
+    assert_eq!(app.menu, None);
+
+    // With a cluster on screen, File offers to close it.
+    let id = open(&mut app, "alpha");
+    drive(&mut app, |ui| ui.click("File").map(drop));
+    drive(&mut app, |ui| ui.click("Close alpha").map(drop));
+    assert!(app.tab(id).is_none());
+    assert_eq!(app.active, Active::Catalog);
+
+    // Updates from a cluster do not close a menu someone is reading.
+    drive(&mut app, |ui| ui.click("Help").map(drop));
+    let _ = app.update(Message::Tick);
+    let _ = app.update(Message::SystemDark(true));
+    assert_eq!(app.menu, Some(2));
+}
+
+#[test]
+fn about_shows_version_licence_and_source() {
+    let mut app = app_with(&["first.yaml"]);
+    drive(&mut app, |ui| ui.click("Help").map(drop));
+    drive(&mut app, |ui| ui.click("About Plancia").map(drop));
+    assert_eq!(app.dialog, Some(Dialog::About));
+    shows(
+        &app,
+        &[
+            "About Plancia",
+            env!("CARGO_PKG_VERSION"),
+            "GPL-3.0-only (GNU General Public License, version 3)",
+            "https://github.com/niccoloCastelli/plancia",
+            "Copy source link",
+        ],
+    );
+    drive(&mut app, |ui| ui.click("Close").map(drop));
+    assert_eq!(app.dialog, None);
+
+    // Escape and the cross close a dialog too.
+    let _ = app.update(Message::ShowDialog(Some(Dialog::About)));
+    let _ = app.update(Message::Dismiss);
+    assert_eq!(app.dialog, None);
+    let _ = app.update(Message::ShowDialog(Some(Dialog::Settings)));
+    drive(&mut app, |ui| ui.click(selector::id(chrome::DIALOG_CLOSE_ID)).map(drop));
+    assert_eq!(app.dialog, None);
+}
+
+#[test]
+fn settings_dialog_changes_theme_and_kubeconfig_files() {
+    let mut app = app_with(&["first.yaml"]);
+    drive(&mut app, |ui| ui.click("File").map(drop));
+    drive(&mut app, |ui| ui.click("Settings").map(drop));
+    assert_eq!(app.dialog, Some(Dialog::Settings));
+    shows(&app, &["THEME", "KUBECONFIG FILES", "No kubeconfig files added yet.", "Browse...", "Settings file"]);
+
+    drive(&mut app, |ui| ui.click("Dark").map(drop));
+    assert_eq!((app.appearance, app.settings.theme), (Appearance::Dark, Appearance::Dark));
+    assert_eq!(app.dialog, Some(Dialog::Settings), "the dialog stays open while settings change");
+
+    // Type a path and add it. Nothing typed, nothing to add.
+    drive(&mut app, |ui| ui.click("Add").map(drop));
+    assert!(app.settings.kubeconfigs.is_empty());
+    let path = fixture("closed-port.yaml");
+    let _ = app.update(Message::ImportPathChanged(format!("  {}  ", path.display())));
+    drive(&mut app, |ui| ui.click("Add").map(drop));
+    assert_eq!(app.settings.kubeconfigs, std::slice::from_ref(&path));
+    assert_eq!(app.import_path, "");
+    shows(&app, &[&plancia_core::display_path(&path), "Remove"]);
+    hides(&app, &["No kubeconfig files added yet."]);
+
+    drive(&mut app, |ui| ui.click("Remove").map(drop));
+    assert!(app.settings.kubeconfigs.is_empty());
+    drive(&mut app, |ui| ui.click("Done").map(drop));
+    assert_eq!(app.dialog, None);
+}
+
+#[test]
+fn typed_paths_expand_home_and_become_absolute() {
+    assert_eq!(typed_path("   "), None);
+    assert_eq!(typed_path("/etc/k/config"), Some(PathBuf::from("/etc/k/config")));
+    let home = std::env::home_dir().expect("a home directory");
+    assert_eq!(typed_path("~/.kube/dev.yaml"), Some(home.join(".kube/dev.yaml")));
+    assert_eq!(typed_path("~"), Some(home));
+    assert!(typed_path("relative/config").unwrap().is_absolute());
+}
+
+/// Importing a kubeconfig: the file is remembered by path, its contexts
+/// join the catalog, and both are there again after a restart.
+#[test]
+fn an_imported_kubeconfig_shows_in_clusters_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("plancia/settings.toml");
+    let defaults = [fixture("first.yaml")];
+    let (mut app, _) = App::with_settings(None, Settings::default(), Some(settings_path.clone()), None);
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_sources(&defaults, &app.settings.kubeconfigs)));
+    hides(&app, &["closed"]);
+
+    // The file dialog returns a file (cancelling returns nothing).
+    let imported = fixture("closed-port.yaml");
+    let _ = app.update(Message::ImportPicked(None));
+    assert!(app.settings.kubeconfigs.is_empty());
+    let id = open(&mut app, "alpha");
+    let _ = app.update(Message::ImportPicked(Some(imported.clone())));
+    assert_eq!(app.settings.kubeconfigs, std::slice::from_ref(&imported));
+    assert_eq!(app.active, Active::Catalog, "importing shows the catalog");
+    assert!(app.tab(id).is_some(), "open clusters stay open");
+
+    // What the reload task delivers, and what the save task writes.
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_sources(&defaults, &app.settings.kubeconfigs)));
+    shows(&app, &["alpha", "closed", "https://127.0.0.1:1", &plancia_core::display_path(&imported)]);
+    assert_eq!(state(&app, "alpha"), &ConnectionState::Connecting);
+    app.settings.save(&settings_path).unwrap();
+    let text = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(text.contains("closed-port.yaml"), "{text}");
+    assert!(!text.contains("placeholder-token"), "only the path is saved: {text}");
+
+    // Restart: read the settings, then the kubeconfigs they name.
+    let loaded = Settings::load(&settings_path);
+    assert_eq!(loaded.warning, None);
+    let (mut restarted, _) = App::with_settings(None, loaded.settings, Some(settings_path), None);
+    let _ = restarted.update(Message::CatalogLoaded(Catalog::from_sources(&defaults, &restarted.settings.kubeconfigs)));
+    shows(&restarted, &["alpha", "closed"]);
+
+    // Importing the same file again does not list it twice.
+    let _ = restarted.update(Message::ImportPicked(Some(imported.clone())));
+    assert_eq!(restarted.settings.kubeconfigs, [imported]);
+}
+
+#[test]
+fn a_missing_or_shadowed_import_is_a_visible_warning() {
+    let mut app = app_with(&["first.yaml"]);
+    let gone = fixture("gone.yaml");
+    let _ = app.update(Message::ImportPicked(Some(gone.clone())));
+    let _ = app.update(Message::ImportPicked(Some(fixture("second.yaml"))));
+    let _ =
+        app.update(Message::CatalogLoaded(Catalog::from_sources(&[fixture("first.yaml")], &app.settings.kubeconfigs)));
+    shows(&app, &["alpha", "beta"]);
+    let missing = format!("{} was skipped: the file does not exist", plancia_core::display_path(&gone));
+    let shadowed = format!(
+        "{} was skipped: not shown, because an earlier kubeconfig already has a context of the same name: shared",
+        plancia_core::display_path(&fixture("second.yaml"))
+    );
+    shows(&app, &[&missing, &shadowed]);
+}
+
+#[test]
+fn a_problem_with_the_settings_file_is_shown_and_can_be_dismissed() {
+    let notice = "the settings file /x/settings.toml is not valid (oops), so default settings are used".to_string();
+    let (mut app, _) = App::with_settings(None, Settings::default(), None, Some(notice.clone()));
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&[fixture("first.yaml")])));
+    shows(&app, &[&notice, "Dismiss"]);
+    drive(&mut app, |ui| ui.click("Dismiss").map(drop));
+    hides(&app, &[&notice]);
+
+    let _ = app.update(Message::SettingsSaved(Err("disk full".into())));
+    shows(&app, &["The settings could not be saved: disk full"]);
+    let _ = app.update(Message::SettingsSaved(Ok(())));
+}
+
+#[test]
+fn favourites_are_starred_grouped_and_kept_in_the_rail() {
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    hides(&app, &["FAVOURITES", "OTHER CLUSTERS"]);
+    assert!(app.rail_contexts().is_empty());
+    assert!(!has(&app, chrome::rail_item_id("beta")));
+
+    // Star beta: it moves to its own group and gets an avatar in the rail.
+    drive(&mut app, |ui| ui.click(selector::id(star_id("beta"))).map(drop));
+    assert!(app.is_favourite("beta"));
+    assert!(app.tabs.is_empty(), "starring does not open the cluster");
+    assert_eq!(
+        app.settings.favourites,
+        [plancia_core::Favourite { kubeconfig: fixture("second.yaml"), context: "beta".into() }]
+    );
+    shows(&app, &["FAVOURITES", "OTHER CLUSTERS", "BE"]);
+    assert_eq!(app.rail_contexts(), ["beta"]);
+    {
+        // Favourites come first in the list.
+        let mut ui = simulator(&app);
+        let (beta, alpha) = (ui.find("beta").unwrap(), ui.find("alpha").unwrap());
+        assert!(beta.bounds().y < alpha.bounds().y);
+    }
+
+    // The avatar of a favourite that is not open opens it.
+    drive(&mut app, |ui| ui.click(selector::id(chrome::rail_item_id("beta"))).map(drop));
+    let beta = app.tabs.iter().find(|t| t.context == "beta").expect("opened").id;
+    assert_eq!(app.active, Active::Cluster(beta));
+
+    // Favourites stay in the rail when closed; other clusters leave it.
+    let alpha = open(&mut app, "alpha");
+    assert_eq!(app.rail_contexts(), ["beta", "alpha"]);
+    let _ = app.update(Message::CloseTab(alpha));
+    let _ = app.update(Message::CloseTab(beta));
+    assert_eq!(app.rail_contexts(), ["beta"]);
+
+    // Its menu removes it from the favourites.
+    let _ = app.update(Message::RailMenu(Some("beta".into())));
+    shows(&app, &["Open cluster", "Remove from favourites"]);
+    drive(&mut app, |ui| ui.click("Remove from favourites").map(drop));
+    assert!(!app.is_favourite("beta"));
+    assert!(app.settings.favourites.is_empty());
+    assert_eq!(app.rail_menu, None);
+    let _ = app.update(Message::ShowCatalog);
+    hides(&app, &["FAVOURITES"]);
+}
+
+#[test]
+fn favourites_follow_the_kubeconfig_file_not_just_the_name() {
+    // `shared` is defined by first.yaml here...
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let _ = app.update(Message::ToggleFavourite("shared".into()));
+    assert!(app.is_favourite("shared"));
+    // ...and by second.yaml once the files are read in the other order.
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&[fixture("second.yaml"), fixture("first.yaml")])));
+    assert!(!app.is_favourite("shared"), "another file's `shared` is another cluster");
+    assert!(app.rail_contexts().is_empty());
+    // A context the catalog does not know cannot be starred.
+    let _ = app.update(Message::ToggleFavourite("nope".into()));
+    assert_eq!(app.settings.favourites.len(), 1);
+}
+
+#[test]
+fn the_rail_switches_between_open_clusters() {
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let alpha = open(&mut app, "alpha");
+    let beta = open(&mut app, "beta");
+    assert_eq!(app.rail_contexts(), ["alpha", "beta"]);
+    assert_eq!(app.active, Active::Cluster(beta));
+    // Avatars show initials; the name is in the tooltip and the title bar.
+    shows(&app, &["AL", "BE", "beta - Plancia"]);
+
+    drive(&mut app, |ui| ui.click(selector::id(chrome::rail_item_id("alpha"))).map(drop));
+    assert_eq!(app.active, Active::Cluster(alpha));
+    drive(&mut app, |ui| ui.click(selector::id(chrome::RAIL_HOME_ID)).map(drop));
+    assert_eq!(app.active, Active::Catalog);
+    assert_eq!(app.tabs.len(), 2, "going to the catalog closes nothing");
+
+    // The avatar's menu closes its cluster or stars it.
+    let _ = app.update(Message::RailMenu(Some("alpha".into())));
+    shows(&app, &["Close cluster", "Add to favourites"]);
+    drive(&mut app, |ui| ui.click("Add to favourites").map(drop));
+    assert!(app.is_favourite("alpha"));
+    let _ = app.update(Message::RailMenu(Some("beta".into())));
+    drive(&mut app, |ui| ui.click("Close cluster").map(drop));
+    assert!(app.tab(beta).is_none());
+    assert_eq!(app.rail_contexts(), ["alpha"]);
+    assert_eq!(state(&app, "beta"), &ConnectionState::Disconnected);
 }
 
 // ---------------------------------------------------------------------

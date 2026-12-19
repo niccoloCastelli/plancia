@@ -9,6 +9,7 @@ mod browser_view;
 mod cli;
 mod devtools;
 mod section;
+mod shell;
 mod trace;
 mod view;
 
@@ -47,7 +48,15 @@ fn main() -> ExitCode {
 
 fn gui(open_context: Option<String>) -> iced::Result {
     prefer_vulkan();
-    let app = iced::application(move || App::new(open_context.clone()), App::update, App::view)
+    // The settings decide whether the window has desktop decorations, so
+    // they are read here, before the window exists. It is one small file.
+    let settings_path = plancia_core::settings::default_path();
+    let loaded = settings_path.as_deref().map(plancia_core::Settings::load).unwrap_or_default();
+    let custom_title_bar = loaded.settings.title_bar.is_custom();
+    let boot = move || {
+        App::with_settings(open_context.clone(), loaded.settings.clone(), settings_path.clone(), loaded.warning.clone())
+    };
+    let app = iced::application(boot, App::update, App::view)
         .title(App::title)
         .theme(App::iced_theme)
         .subscription(App::subscription)
@@ -55,6 +64,7 @@ fn gui(open_context: Option<String>) -> iced::Result {
         .window(iced::window::Settings {
             size: iced::Size::new(1200.0, 800.0),
             min_size: Some(iced::Size::new(720.0, 480.0)),
+            decorations: !custom_title_bar,
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
                 application_id: "plancia".into(),

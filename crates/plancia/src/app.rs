@@ -5,16 +5,17 @@
 //! runtime and comes back as a [`Message`]; `update` itself never waits.
 
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::futures::{Stream, StreamExt};
 use iced::task::Handle;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{Id, operation, text_editor};
-use iced::{Subscription, Task};
+use iced::{Subscription, Task, window};
 use plancia_core::{
     ApiCatalog, Catalog, ClusterSession, ConnectOptions, ConnectionState, DynamicObject, NamespaceInfo, ObjKey,
-    PrinterColumn, ResourceKind, ResourceStore, SessionError, StoreOptions, Update, WatchStatus, object,
+    PrinterColumn, ResourceKind, ResourceStore, SessionError, Settings, StoreOptions, Update, WatchStatus, object,
 };
 use plancia_ui::{Theme, ThemeKind, detail};
 
@@ -44,13 +45,28 @@ pub enum Active {
     Cluster(TabId),
 }
 
-/// Light, dark, or whatever the desktop uses.
+/// Light, dark, or whatever the desktop uses. Kept in the settings file.
+pub use plancia_core::ThemeChoice as Appearance;
+
+/// A dialog over the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Appearance {
-    System,
-    Light,
-    Dark,
+pub enum Dialog {
+    Settings,
+    About,
 }
+
+/// What the title bar and the window edges ask of the window.
+#[derive(Debug, Clone, Copy)]
+pub enum WindowCmd {
+    Drag,
+    Minimize,
+    ToggleMaximize,
+    Resize(window::Direction),
+    Close,
+}
+
+/// Where the project lives; shown in the About dialog.
+pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// The choice in the namespace filter of a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +163,38 @@ pub enum Message {
     /// A second passed: ages on screen need refreshing.
     Tick,
     CycleAppearance,
+    SetAppearance(Appearance),
     SystemDark(bool),
+    /// Open the title-bar menu at this index, or close the open one.
+    Menu(Option<usize>),
+    /// The pointer moved onto a menu title.
+    MenuHover(usize),
+    /// Open the pop-up menu of this context's avatar in the rail, or close it.
+    RailMenu(Option<String>),
+    ShowDialog(Option<Dialog>),
+    /// Escape: close whatever floats above the window.
+    Dismiss,
+    /// Ask for a kubeconfig file with the desktop's file dialog.
+    ImportKubeconfig,
+    /// The file dialog closed, with the file picked or nothing.
+    ImportPicked(Option<PathBuf>),
+    /// The path typed into the settings dialog changed.
+    ImportPathChanged(String),
+    /// Add the typed path.
+    ImportPathSubmit,
+    /// Forget a kubeconfig file added earlier.
+    RemoveKubeconfig(PathBuf),
+    /// Mark or unmark this context as a favourite.
+    ToggleFavourite(String),
+    /// The settings file was written, or why it could not be.
+    SettingsSaved(Result<(), String>),
+    DismissNotice,
+    CopyRepository,
+    Window(WindowCmd),
+    /// The window changed size: ask whether it is maximised now.
+    WindowResized,
+    Maximized(bool),
+    Quit,
     /// A frame was drawn (only subscribed to while tracing startup).
     Frame,
     #[cfg(feature = "screenshot")]
@@ -161,6 +208,23 @@ pub struct App {
     pub tabs: Vec<ClusterTab>,
     pub active: Active,
     pub appearance: Appearance,
+    /// What is kept in the settings file. `appearance` is copied into it
+    /// when it is saved.
+    pub settings: Settings,
+    /// Where the settings are saved; `None` keeps them in memory only.
+    settings_path: Option<PathBuf>,
+    /// A problem with the settings file, shown on the catalog page.
+    pub notice: Option<String>,
+    /// The open title-bar menu.
+    pub menu: Option<usize>,
+    /// The context whose rail menu is open.
+    pub rail_menu: Option<String>,
+    pub dialog: Option<Dialog>,
+    /// The path being typed in the settings dialog.
+    pub import_path: String,
+    /// Whether the app draws its own title bar (no desktop decorations).
+    pub custom_title_bar: bool,
+    pub maximized: bool,
     system_dark: bool,
     iced_theme: iced::Theme,
     next_tab: u64,
@@ -194,15 +258,38 @@ fn feed(feed: &Feed) -> impl Stream<Item = Message> + use<> {
 }
 
 impl App {
-    /// The app at startup, and the tasks that load the kubeconfig and ask
-    /// the desktop for its light or dark preference.
+    /// The app at startup with default settings that are not saved
+    /// anywhere, and the tasks that load the kubeconfig and ask the desktop
+    /// for its light or dark preference.
+    #[cfg(test)]
     pub fn new(open_context: Option<String>) -> (Self, Task<Message>) {
-        let app = Self {
+        Self::with_settings(open_context, Settings::default(), None, None)
+    }
+
+    /// The app at startup with the settings read from `settings_path`,
+    /// where later changes are saved. `notice` is a problem met while
+    /// reading them.
+    pub fn with_settings(
+        open_context: Option<String>,
+        settings: Settings,
+        settings_path: Option<PathBuf>,
+        notice: Option<String>,
+    ) -> (Self, Task<Message>) {
+        let mut app = Self {
             catalog: Catalog::default(),
             catalog_loaded: false,
             tabs: Vec::new(),
             active: Active::Catalog,
-            appearance: Appearance::System,
+            appearance: settings.theme,
+            custom_title_bar: settings.title_bar.is_custom(),
+            settings,
+            settings_path,
+            notice,
+            menu: None,
+            rail_menu: None,
+            dialog: None,
+            import_path: String::new(),
+            maximized: false,
             system_dark: true,
             iced_theme: Theme::dark().iced_theme(),
             next_tab: 0,
@@ -211,8 +298,11 @@ impl App {
             first_frame_seen: false,
             now: object::now(),
         };
+        app.iced_theme = app.theme().iced_theme();
+        devtools::boot(&mut app);
         let system = iced::system::theme().map(|mode| Message::SystemDark(mode != iced::theme::Mode::Light));
-        (app, Task::batch([load_catalog(), system]))
+        let load = app.load_catalog();
+        (app, Task::batch([load, system]))
     }
 
     pub fn title(&self) -> String {
@@ -249,6 +339,24 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs =
             vec![iced::system::theme_changes().map(|mode| Message::SystemDark(mode != iced::theme::Mode::Light))];
+        subs.push(iced::event::listen_with(|event, status, _window| match event {
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                use iced::keyboard::Key;
+                use iced::keyboard::key::Named;
+                match key.as_ref() {
+                    Key::Named(Named::Escape) => Some(Message::Dismiss),
+                    Key::Character("q") if modifiers.command() => Some(Message::Quit),
+                    Key::Character(",") if modifiers.command() && status == iced::event::Status::Ignored => {
+                        Some(Message::ShowDialog(Some(Dialog::Settings)))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }));
+        if self.custom_title_bar {
+            subs.push(window::resize_events().map(|_| Message::WindowResized));
+        }
         if trace::enabled() && !self.first_frame_seen {
             subs.push(iced::window::frames().map(|_| Message::Frame));
         }
@@ -266,6 +374,35 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Anything that is not about a menu closes the menus: a row was
+        // chosen, or something else happened and the menu is stale.
+        if matches!(message, Message::Dismiss) && self.menu.is_none() && self.rail_menu.is_none() {
+            self.dialog = None;
+        }
+        match &message {
+            Message::Menu(_) | Message::MenuHover(_) | Message::RailMenu(_) => {}
+            // Background traffic leaves an open menu alone.
+            Message::Resources(..)
+            | Message::Tick
+            | Message::Frame
+            | Message::SystemDark(_)
+            | Message::Scrolled(..)
+            | Message::Connected(..)
+            | Message::NamespacesLoaded(..)
+            | Message::ApiLoaded(..)
+            | Message::ColumnsLoaded(..)
+            | Message::Fetched(..)
+            | Message::CatalogLoaded(_)
+            | Message::SettingsSaved(_)
+            | Message::WindowResized
+            | Message::Maximized(_) => {}
+            #[cfg(feature = "screenshot")]
+            Message::Dev(_) => {}
+            _ => {
+                self.menu = None;
+                self.rail_menu = None;
+            }
+        }
         match message {
             Message::CatalogLoaded(mut catalog) => {
                 for tab in &self.tabs {
@@ -276,10 +413,10 @@ impl App {
                 trace::mark("kubeconfig loaded");
                 match self.open_on_load.take() {
                     Some(context) => self.open(context),
-                    None => Task::none(),
+                    None => devtools::catalog_loaded(),
                 }
             }
-            Message::ReloadCatalog => load_catalog(),
+            Message::ReloadCatalog => self.load_catalog(),
             Message::Open(context) => self.open(context),
             Message::ShowCatalog => {
                 self.active = Active::Catalog;
@@ -444,14 +581,103 @@ impl App {
                 devtools::settled()
             }
             Message::CycleAppearance => {
-                self.appearance = match self.appearance {
+                let next = match self.appearance {
                     Appearance::System => Appearance::Light,
                     Appearance::Light => Appearance::Dark,
                     Appearance::Dark => Appearance::System,
                 };
-                self.iced_theme = self.theme().iced_theme();
+                self.set_appearance(next)
+            }
+            Message::SetAppearance(appearance) => self.set_appearance(appearance),
+            Message::Menu(open) => {
+                self.rail_menu = None;
+                self.menu = if self.menu == open { None } else { open };
                 Task::none()
             }
+            Message::MenuHover(index) => {
+                if self.menu.is_some() {
+                    self.menu = Some(index);
+                }
+                Task::none()
+            }
+            Message::RailMenu(context) => {
+                self.menu = None;
+                self.rail_menu = context;
+                Task::none()
+            }
+            Message::ShowDialog(dialog) => {
+                self.dialog = dialog;
+                self.import_path.clear();
+                Task::none()
+            }
+            Message::Dismiss => {
+                // The menus were closed above; without one, close the dialog.
+                Task::none()
+            }
+            Message::ImportKubeconfig => Task::perform(
+                async {
+                    let mut dialog = rfd::AsyncFileDialog::new()
+                        .set_title("Import kubeconfig")
+                        .add_filter("Kubeconfig", &["yaml", "yml", "conf", "config", "kubeconfig"])
+                        .add_filter("All files", &["*"]);
+                    if let Some(home) = std::env::home_dir() {
+                        let kube = home.join(".kube");
+                        dialog = dialog.set_directory(if kube.is_dir() { kube } else { home });
+                    }
+                    dialog.pick_file().await.map(|file| file.path().to_path_buf())
+                },
+                Message::ImportPicked,
+            ),
+            Message::ImportPicked(None) => Task::none(),
+            Message::ImportPicked(Some(path)) => self.add_kubeconfig(path),
+            Message::ImportPathChanged(path) => {
+                self.import_path = path;
+                Task::none()
+            }
+            Message::ImportPathSubmit => match typed_path(&self.import_path) {
+                Some(path) => {
+                    self.import_path.clear();
+                    self.add_kubeconfig(path)
+                }
+                None => Task::none(),
+            },
+            Message::RemoveKubeconfig(path) => {
+                if self.settings.remove_kubeconfig(&path) {
+                    Task::batch([self.save_settings(), self.load_catalog()])
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ToggleFavourite(context) => {
+                let Some(entry) = self.catalog.get(&context) else { return Task::none() };
+                let source = entry.source.clone();
+                self.settings.toggle_favourite(&source, &context);
+                self.save_settings()
+            }
+            Message::SettingsSaved(result) => {
+                if let Err(error) = result {
+                    self.notice = Some(format!("The settings could not be saved: {error}"));
+                }
+                Task::none()
+            }
+            Message::DismissNotice => {
+                self.notice = None;
+                Task::none()
+            }
+            Message::CopyRepository => iced::clipboard::write(REPOSITORY.to_string()),
+            Message::Window(command) => window::latest().and_then(move |id| match command {
+                WindowCmd::Drag => window::drag(id),
+                WindowCmd::Minimize => window::minimize(id, true),
+                WindowCmd::ToggleMaximize => window::toggle_maximize(id),
+                WindowCmd::Resize(direction) => window::drag_resize(id, direction),
+                WindowCmd::Close => window::close(id),
+            }),
+            Message::WindowResized => window::latest().and_then(window::is_maximized).map(Message::Maximized),
+            Message::Maximized(maximized) => {
+                self.maximized = maximized;
+                Task::none()
+            }
+            Message::Quit => iced::exit(),
             Message::SystemDark(dark) => {
                 self.system_dark = dark;
                 self.iced_theme = self.theme().iced_theme();
@@ -492,6 +718,78 @@ impl App {
         });
         self.active = Active::Cluster(id);
         self.connect(id)
+    }
+
+    fn set_appearance(&mut self, appearance: Appearance) -> Task<Message> {
+        if self.appearance == appearance {
+            return Task::none();
+        }
+        self.appearance = appearance;
+        self.iced_theme = self.theme().iced_theme();
+        self.save_settings()
+    }
+
+    /// Remember a kubeconfig file and show its contexts.
+    fn add_kubeconfig(&mut self, path: PathBuf) -> Task<Message> {
+        self.active = Active::Catalog;
+        if self.settings.add_kubeconfig(path) {
+            Task::batch([self.save_settings(), self.load_catalog()])
+        } else {
+            // Already in the list: read it again, in case it changed.
+            self.load_catalog()
+        }
+    }
+
+    /// Write the settings file on a blocking thread.
+    fn save_settings(&mut self) -> Task<Message> {
+        self.settings.theme = self.appearance;
+        let Some(path) = self.settings_path.clone() else { return Task::none() };
+        let settings = self.settings.clone();
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || settings.save(&path)).await {
+                    Ok(result) => result.map_err(|err| err.to_string()),
+                    Err(err) => Err(err.to_string()),
+                }
+            },
+            Message::SettingsSaved,
+        )
+    }
+
+    /// Read the kubeconfig files, default and added, on a blocking thread.
+    fn load_catalog(&self) -> Task<Message> {
+        let extras = self.settings.kubeconfigs.clone();
+        Task::perform(
+            async move { tokio::task::spawn_blocking(move || Catalog::load_with_extras(&extras)).await.unwrap_or_default() },
+            Message::CatalogLoaded,
+        )
+    }
+
+    pub fn settings_path(&self) -> Option<PathBuf> {
+        self.settings_path.clone()
+    }
+
+    /// Whether this context is a favourite, by the file that defines it.
+    pub fn is_favourite(&self, context: &str) -> bool {
+        self.catalog.get(context).is_some_and(|entry| self.settings.is_favourite(&entry.source, context))
+    }
+
+    /// The clusters of the rail, in order: the favourites the catalog
+    /// knows, then the other open clusters.
+    pub fn rail_contexts(&self) -> Vec<&str> {
+        let mut contexts: Vec<&str> = self
+            .catalog
+            .entries()
+            .iter()
+            .filter(|entry| self.settings.is_favourite(&entry.source, &entry.context))
+            .map(|entry| entry.context.as_str())
+            .collect();
+        for tab in &self.tabs {
+            if !contexts.contains(&tab.context.as_str()) {
+                contexts.push(&tab.context);
+            }
+        }
+        contexts
     }
 
     /// Close a tab: its session is dropped, requests in flight are aborted
@@ -589,12 +887,19 @@ impl App {
     }
 }
 
-/// Read the kubeconfig files on a blocking thread.
-fn load_catalog() -> Task<Message> {
-    Task::perform(
-        async { tokio::task::spawn_blocking(Catalog::load).await.unwrap_or_default() },
-        Message::CatalogLoaded,
-    )
+/// The path typed by a person: `~` is their home, and a relative path is
+/// taken from the working directory. `None` for nothing typed.
+pub fn typed_path(text: &str) -> Option<PathBuf> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let path = match (text.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ if text == "~" => std::env::home_dir()?,
+        _ => PathBuf::from(text),
+    };
+    Some(std::path::absolute(&path).unwrap_or(path))
 }
 
 #[cfg(test)]

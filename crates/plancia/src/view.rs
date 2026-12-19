@@ -3,17 +3,18 @@
 //! here is mapping `plancia-core` data onto them.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{Space, button, column, container, row, scrollable, stack, text};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::{ClusterEntry, ConnectionState, NamespacePhase, display_path};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::typography::*;
-use plancia_ui::widget::{self, Field, NavItem, Tab};
-use plancia_ui::{ColorToken as T, Icon, Status, Theme, font};
+use plancia_ui::widget::{self, Field, NavItem};
+use plancia_ui::{ColorToken as T, Icon, Status, Theme, chrome, font};
 
-use crate::app::{Active, App, Appearance, ClusterTab, Message, Namespaces};
+use crate::app::{App, ClusterTab, Message, Namespaces};
 use crate::section::Section;
+use crate::shell::star_id;
 
 /// The connection state in the shared status vocabulary.
 pub fn connection_status(state: &ConnectionState) -> (Status, &'static str) {
@@ -54,36 +55,13 @@ impl App {
             Some(tab) => self.cluster_view(tab),
             None => self.catalog_view(),
         };
-        container(column![self.tab_strip(), body])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(style::app_bg(t))
-            .into()
-    }
-
-    fn tab_strip(&self) -> Element<'_, Message> {
-        let t = self.theme();
-        let home = Tab {
-            label: "Clusters".to_string(),
-            status: None,
-            active: self.active == Active::Catalog,
-            on_select: Message::ShowCatalog,
-            on_close: None,
-        };
-        let clusters = self.tabs.iter().map(|tab| Tab {
-            label: tab.context.clone(),
-            status: Some(connection_status(&tab.state).0),
-            active: self.active == Active::Cluster(tab.id),
-            on_select: Message::SelectTab(tab.id),
-            on_close: Some(Message::CloseTab(tab.id)),
-        });
-        let (glyph, tip) = match self.appearance {
-            Appearance::System => (Icon::Monitor, "Theme: follows the system"),
-            Appearance::Light => (Icon::Sun, "Theme: light"),
-            Appearance::Dark => (Icon::Moon, "Theme: dark"),
-        };
-        let appearance = widget::icon_button(t, glyph, tip, Some(Message::CycleAppearance));
-        widget::tab_bar(t, std::iter::once(home).chain(clusters), Some(appearance))
+        let page = column![self.title_bar(), row![self.rail(), widget::divider_v(t), body].height(Length::Fill)];
+        let base = container(page).width(Length::Fill).height(Length::Fill).style(style::app_bg(t));
+        let overlays = self.overlays();
+        if overlays.is_empty() {
+            return base.into();
+        }
+        stack(std::iter::once(base.into()).chain(overlays)).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn catalog_view(&self) -> Element<'_, Message> {
@@ -98,12 +76,14 @@ impl App {
         };
         let header = row![
             column![widget::title(t, "Clusters"), widget::muted(t, subtitle)].spacing(SPACE_1).width(Length::Fill),
+            widget::text_button(t, "Import kubeconfig...", Btn::Secondary, Some(Message::ImportKubeconfig)),
             widget::text_button(t, "Reload kubeconfig", Btn::Secondary, Some(Message::ReloadCatalog)),
         ]
-        .spacing(SPACE_4)
+        .spacing(SPACE_2)
         .align_y(Alignment::Center);
 
         let mut page = column![header].spacing(SPACE_4).padding(SPACE_5);
+        page = page.push(self.notice());
         for warning in self.catalog.warnings() {
             let message = format!("{} was skipped: {}", display_path(&warning.path), warning.message);
             page = page.push(widget::banner(t, Banner::Warning, message, None));
@@ -116,26 +96,40 @@ impl App {
             let searched: Vec<String> = self.catalog.searched().iter().map(|p| display_path(p)).collect();
             let detail = format!(
                 "Plancia lists the contexts of your kubeconfig. It looked in: {}. \
-                 Set KUBECONFIG or create that file, then reload.",
+                 Import a kubeconfig file from the File menu, or set KUBECONFIG and reload.",
                 searched.join(", ")
             );
             return page.push(widget::placeholder(t, "No clusters yet", detail)).into();
         }
 
-        let mut head = row![].spacing(SPACE_3).padding(Padding::from([0.0, SPACE_3]));
+        let mut head = row![Space::new().width(ICON_BUTTON)].spacing(SPACE_3).padding(Padding::from([0.0, SPACE_3]));
         for (label, portion) in CATALOG_COLUMNS {
             head = head.push(cell(widget::eyebrow(t, label), Length::FillPortion(portion)));
         }
         head = head.push(cell(widget::eyebrow(t, "Status"), Length::Fixed(STATUS_COLUMN)));
 
+        // Favourites first, in their own group; the rest below.
+        let (favourites, others): (Vec<&ClusterEntry>, Vec<&ClusterEntry>) =
+            self.catalog.entries().iter().partition(|e| self.settings.is_favourite(&e.source, &e.context));
         let mut table = column![head, widget::divider_h(t)].spacing(SPACE_1);
-        for entry in self.catalog.entries() {
-            table = table.push(self.catalog_row(entry));
+        let grouped = !favourites.is_empty();
+        if grouped {
+            table = table.push(container(widget::eyebrow(t, "Favourites")).padding(Padding::from([SPACE_2, SPACE_3])));
+        }
+        for entry in favourites {
+            table = table.push(self.catalog_row(entry, true));
+        }
+        if grouped && !others.is_empty() {
+            table =
+                table.push(container(widget::eyebrow(t, "Other clusters")).padding(Padding::from([SPACE_2, SPACE_3])));
+        }
+        for entry in others {
+            table = table.push(self.catalog_row(entry, false));
         }
         page.push(scrollable(table).height(Length::Fill).style(style::scroll(t))).into()
     }
 
-    fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry) -> Element<'a, Message> {
+    fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry, favourite: bool) -> Element<'a, Message> {
         let t = self.theme();
         let mut name = row![text(entry.context.clone()).size(UI).font(font::UI_SEMIBOLD).wrapping(Wrapping::None)]
             .spacing(SPACE_2)
@@ -162,12 +156,19 @@ impl App {
         ]
         .spacing(SPACE_3)
         .align_y(Alignment::Center);
-        button(container(cells).center_y(Length::Fill).padding(Padding::from([0.0, SPACE_3])))
+        let open = button(container(cells).center_y(Length::Fill).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
             .width(Length::Fill)
             .height(ROW_HEIGHT + SPACE_2)
             .padding(0)
             .style(style::row_button(t))
-            .on_press(Message::Open(entry.context.clone()))
+            .on_press(Message::Open(entry.context.clone()));
+        // The star sits beside the row, not in it: a button inside a
+        // button would open the cluster as well.
+        let star = chrome::star(t, star_id(&entry.context), favourite, Message::ToggleFavourite(entry.context.clone()));
+        row![star, open]
+            .spacing(SPACE_3)
+            .padding(Padding { left: SPACE_3, ..Padding::ZERO })
+            .align_y(Alignment::Center)
             .into()
     }
 

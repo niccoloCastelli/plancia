@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "plancia"
@@ -23,6 +24,7 @@ plancia-argocd.workspace = true
 plancia-automation.workspace = true
 iced.workspace = true
 tokio.workspace = true
+rfd.workspace = true
 png = { workspace = true, optional = true }
 
 [dev-dependencies]
