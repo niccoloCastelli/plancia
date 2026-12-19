@@ -11,12 +11,26 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 ## Status
 
-Milestone **M0, Foundation**, is done: the app opens, lists the contexts of
-your kubeconfig, connects to the one you choose and shows its Kubernetes
-version and namespaces. Several clusters can be open at once, each in its own
-tab. The other sidebar sections are placeholders that name the milestone
-that brings them. Plancia does not change anything in a cluster yet: M0 only
-reads the server version and the namespace list.
+Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
+
+- The app lists the contexts of your kubeconfig, connects to the ones you
+  open, each in its own tab, and shows the cluster's version and namespaces.
+- Every kind the cluster serves, built in or custom, can be browsed live:
+  the sidebar sections (Nodes, Workloads, Config, Network, Storage,
+  Namespaces, Access Control, Custom Resources) list their kinds, and the
+  chosen one shows as a table that follows the cluster through a watch.
+- Lists have a namespace filter, a text filter and sortable columns. Custom
+  resources show the printer columns their definition declares.
+- Selecting a row opens a read-only detail panel: properties, labels,
+  annotations, conditions and the YAML. Secret values are not shown.
+- Only what is on screen is watched. A watch stops 30 seconds after its
+  list was left, and changes reach the window in batches, at most one
+  every 100 ms.
+
+Plancia does not change anything in a cluster yet: it only gets, lists and
+watches. Events, Helm, Argo CD and Automations are placeholders that name
+the milestone that brings them. Measurements taken at M1 are in
+[docs/spec.md](docs/spec.md#measurements).
 
 ## Build and run
 
@@ -40,7 +54,9 @@ define a context wins. Exec plugins and OIDC logins are honoured.
 
 `--check` lists the contexts, connects to one (the current context unless
 `--context` names another), prints the server version and the namespaces, and
-exits. It only reads.
+exits. With `--kinds` it also lists every kind the cluster serves, and with
+`--get KIND` the objects of one kind, through the same engine the window
+uses; `--watch SECONDS` then prints their changes. It only reads.
 
 ```bash
 cargo run --release -- --check
@@ -50,12 +66,16 @@ cargo run --release -- --check
 cargo run --release -- --check --list
 ```
 
+```bash
+cargo run --release -- --check --context my-context --get pods --namespace default --watch 10
+```
+
 ## Workspace
 
 | Crate | Depends on | Holds |
 |---|---|---|
-| `plancia-core` | kube, k8s-openapi | Kubeconfig loading, cluster catalog, sessions. No GUI code |
-| `plancia-ui` | iced | Theme and reusable widgets. No Kubernetes types |
+| `plancia-core` | kube, k8s-openapi | Kubeconfig loading, cluster catalog, sessions, API discovery, the resource store, list views as data. No GUI code |
+| `plancia-ui` | iced | Theme and reusable widgets, among them the virtualised resource table and the detail panel. No Kubernetes types |
 | `plancia-helm`, `plancia-argocd`, `plancia-automation` | plancia-core | Stubs for milestones M5, M6 and M7 |
 | `plancia` | all of the above | The application; the only place core and UI meet |
 
@@ -74,10 +94,18 @@ cargo test --workspace
 ```
 
 The tests need no cluster: kubeconfigs are synthetic fixtures, the connected
-path runs against a small fake API server on a local port, and the UI tests
-use iced's headless simulator. The UI tests also write pictures of each
-screen to `target/snapshots/`. Set `ICED_TEST_BACKEND=tiny-skia` to run them
-without a GPU.
+path runs against a small fake API server on a local port (discovery, get,
+list and watch of a few kinds, one of them custom), and the UI tests use
+iced's headless simulator. The UI tests also write pictures of each screen
+to `target/snapshots/`. Set `ICED_TEST_BACKEND=tiny-skia` to run them without
+a GPU.
+
+The same fake server runs on its own, filled with pods, for trying the app
+without a cluster or with a very long list. It prints the kubeconfig to use:
+
+```bash
+cargo run --release -p plancia-core --example fake_cluster -- --pods 5000 --churn 50
+```
 
 Develop widgets without a cluster in the gallery:
 
@@ -86,9 +114,11 @@ cargo run -p plancia-ui --example gallery
 ```
 
 `PLANCIA_TRACE=1` prints startup timings (first frame, connected, namespaces
-loaded) to stderr. Building with `--features screenshot` and setting
-`PLANCIA_SCREENSHOT=file.png` saves a picture of the window once the first
-cluster tab has loaded, then exits.
+loaded, API discovered, list live) to stderr. Building with
+`--features screenshot` adds scripted checks on a real display, described at
+the top of `crates/plancia/src/devtools.rs`: open a list, filter, sort and
+select in it, scroll it while timing the frames, and save a picture of the
+window.
 
 ## Licence
 

@@ -216,7 +216,42 @@ Development runs in ten milestones, each ending in something usable and each wit
 | M8 Prometheus | Prometheus endpoint per cluster in settings, auto-detection of an in-cluster Prometheus through a port-forward, history charts for cluster, node, workload and pod from Prometheus queries, fallback to in-memory samples | With Prometheus configured, the cluster page and pod details show at least 24 hours of CPU and memory history |
 | M9 Release 1.0 | Settings, keyboard shortcuts, command palette polish, performance budget checks in CI, packaging for Linux and then macOS, user documentation | The performance targets hold on a real cluster and an installable package exists |
 
-Testing follows the crate split. `plancia-core` is tested against a local kind or k3d cluster in CI. `plancia-ui` uses the headless testing that iced 0.14 provides. Startup time and memory are measured from M1 onward so regressions show early.
+### Status
+
+M0 and M1 are done (19 December 2026). M2 is next.
+
+### Decisions made in M1
+
+- **Columns.** A kind's list is a description in `plancia-core` (`ListView`): its columns and how each cell is read from the object. About 25 built-in kinds have specific columns; custom resources use the printer columns of their CustomResourceDefinition, read once per kind when it is first opened; every other kind shows name, namespace and age. M2 extends these descriptions with child relations and detail sections.
+- **Metadata-only watches.** A list whose columns only read metadata is watched as metadata only. The detail panel then reads the whole object when a row is selected, and again when that object changes.
+- **First list.** Watches list with resource version 0, so the API server answers from its watch cache in one response. This is what makes a list of thousands quick; the watch that follows brings it up to date.
+- **Namespace filter.** One namespace or all of them, asked of the server. Choosing several namespaces at once is left for later.
+- **Reaching every kind.** Custom Resources lists the custom kinds by API group and, last, the built-in kinds no other section lists (Events, Endpoints and the like), so any kind the cluster serves can be opened.
+- **Grace period.** A watch stops 30 seconds after the last list using it was left.
+- **Discovery.** Aggregated discovery only (two requests), with a fallback to one request per group version that is untested, since every Kubernetes version k8s-openapi 0.29 covers has aggregated discovery.
+- **Secrets.** The YAML view replaces Secret values with `(hidden)`. Revealing them is an M3 action.
+- **Table.** Sorting, one selected row and virtualised rows are in. The column chooser and multi-select of the component table are not; they come with the operations that need them (M3).
+- **Detail panel.** Summary, labels, annotations, conditions and YAML. Related resources and the object's events come with M2 and M3.
+
+### Measurements
+
+Taken at M1 on the development machine (release build, 1200 by 800 window at scale 1.5, 60 Hz display). The cluster is a three-node k3s 1.36 with 131 pods and 130 kinds; the 5,000 pod figures use the `fake_cluster` example on the same machine, with 50 pods changing every second.
+
+| Measure | Result | Target for 1.0 |
+| --- | --- | --- |
+| Window visible | 123 to 133 ms after start | under 300 ms |
+| First resource list (131 pods), from start | 495 to 548 ms | under 1.5 s |
+| API discovery, 130 kinds | 136 to 166 ms | |
+| A list of any of the 130 kinds, from subscribing | 113 ms mean, 351 ms at most | |
+| 5,000 pods listed, from subscribing | about 450 ms | |
+| Scrolling 5,000 live pods, 96 px per frame | 59.8 fps; frame interval p50 16.7 ms, p99 18.0 ms, one frame of 48 ms in 600 | smooth |
+| Scrolling 5,000 live pods, 800 px per frame | 59.7 fps; p99 17.8 ms, one frame of 57 ms in 600 | smooth |
+| Memory, 131 pods on screen | 112 MB resident | under 150 MB |
+| Memory, 5,000 pods on screen | 268 MB resident | |
+
+Memory with very long lists is the open point: whole objects are kept as JSON trees, which costs about 30 kB per pod. Options for later are a metadata-only pod list with the status columns read from a slimmer projection, or dropping fields the views never read.
+
+Testing follows the crate split. `plancia-core` is tested against a fake API server in the test suite (no cluster needed); a kind or k3d cluster in CI is still to be added. `plancia-ui` uses the headless testing that iced 0.14 provides. Startup time and memory are measured from M1 onward so regressions show early.
 
 ## Risks and open questions
 
