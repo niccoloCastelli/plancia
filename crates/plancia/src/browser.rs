@@ -192,7 +192,8 @@ fn table_columns(view: &ListView) -> Vec<Column> {
                 Size::Large => ColumnWidth::Fill(3),
                 Size::Fill => ColumnWidth::Fill(4),
             };
-            Column::new(column.title.clone(), width)
+            let table_column = Column::new(column.title.clone(), width);
+            if column.numeric { table_column.right() } else { table_column }
         })
         .collect()
 }
@@ -384,6 +385,9 @@ pub struct Browser {
     pub picker: picker::State,
     /// The names the picker offers, taken when it opens.
     pub namespace_names: Vec<String>,
+    /// The table has the keyboard: the last thing used was a row, not the
+    /// filter field, the drawer or the picker.
+    pub table_focused: bool,
     /// What was copied last and when (Unix seconds), to say so for a moment.
     pub copied: Option<(String, i64)>,
     /// The text filter, as typed.
@@ -406,6 +410,7 @@ impl Default for Browser {
             namespaces: BTreeSet::new(),
             picker: picker::State::default(),
             namespace_names: Vec::new(),
+            table_focused: true,
             copied: None,
             filter: String::new(),
             list: None,
@@ -520,6 +525,11 @@ impl Browser {
     /// Something the user did. `names` are the cluster's namespaces, for
     /// the picker; `now` is the time in Unix seconds.
     pub fn act(&mut self, section: Section, action: Action, names: Vec<String>, now: i64) -> Effect {
+        // Copying a cell is done from the table; everything else here is
+        // the picker or the drawer taking the keyboard.
+        if !matches!(action, Action::CopyCell(..) | Action::Key(_) | Action::YamlScrolled(_)) {
+            self.table_focused = false;
+        }
         match action {
             Action::Namespaces(event) => {
                 let opening = event == picker::Event::Open && !self.picker.open;
@@ -616,6 +626,7 @@ impl Browser {
     }
 
     pub fn set_filter(&mut self, filter: String) {
+        self.table_focused = false;
         if let Some(list) = &mut self.list {
             list.filter = filter.trim().to_lowercase();
             list.reorder();
@@ -639,6 +650,7 @@ impl Browser {
         let Some(row) = list.row(position) else { return Effect::None };
         let (key, object) = (row.key.clone(), row.object.clone());
         list.selected = Some(key.clone());
+        self.table_focused = true;
         let tab = self.detail.as_ref().map_or(DetailTab::Summary, |d| d.tab);
         let mut detail = Detail::new(key.clone(), tab);
         let effect = if list.view.metadata_only {
@@ -655,6 +667,7 @@ impl Browser {
 
     pub fn close_detail(&mut self) {
         self.detail = None;
+        self.table_focused = true;
         if let Some(list) = &mut self.list {
             list.selected = None;
         }

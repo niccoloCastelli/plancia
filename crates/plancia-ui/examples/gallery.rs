@@ -131,8 +131,8 @@ impl Default for Gallery {
                 Column::new("Name", ColumnWidth::Fill(3)),
                 Column::new("Namespace", ColumnWidth::Fill(2)),
                 Column::new("Status", ColumnWidth::Fill(2)),
-                Column::new("Restarts", ColumnWidth::Fixed(76.0)),
-                Column::new("Age", ColumnWidth::Fixed(76.0)),
+                Column::new("Restarts", ColumnWidth::Fixed(76.0)).right(),
+                Column::new("Age", ColumnWidth::Fixed(76.0)).right(),
             ],
             sort: None,
             selected: None,
@@ -537,10 +537,10 @@ impl Gallery {
             };
             vec![
                 Cell::Text(Cow::Owned(format!("web-{row:05}"))),
-                Cell::Text(Cow::Borrowed(NAMESPACES[1 + row % 3])),
+                Cell::Secondary(Cow::Borrowed(NAMESPACES[1 + row % 3])),
                 status,
-                Cell::Text(Cow::Owned((row % 4).to_string())),
-                Cell::Muted(Cow::Owned(format!("{}d", 1 + row % 40))),
+                Cell::Number(Cow::Owned((row % 4).to_string())),
+                Cell::Number(Cow::Owned(format!("{}d", 1 + row % 40))),
             ]
         })
         .offset(self.offset)
@@ -650,8 +650,11 @@ impl Gallery {
             widget::chip(t, "current"),
         ]
         .spacing(SPACE_2);
+        // In tables and panels a status is a mark and a word, no pill.
+        let marks = row(Status::ALL.map(|s| plancia_ui::status::status(t, s, s.label()))).spacing(SPACE_4);
         column![
             widget::card(t, widget::heading(t, "Status vocabulary"), generic),
+            widget::card(t, widget::heading(t, "Status marks"), marks),
             widget::card(t, widget::heading(t, "With specific labels"), specific),
         ]
         .spacing(SPACE_4)

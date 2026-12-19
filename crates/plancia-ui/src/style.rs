@@ -691,3 +691,54 @@ pub fn tag_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> but
         }
     }
 }
+
+/// The fill of a selected row of the resource table: stronger while the
+/// table has the keyboard, quieter while something else has it.
+pub const TABLE_SELECTED: T = T::AccentSoft;
+pub const TABLE_SELECTED_INACTIVE: T = T::RowHover;
+
+/// How a row of the resource table stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowState {
+    pub selected: bool,
+    /// The table has the keyboard focus.
+    pub focused: bool,
+}
+
+/// The fill of a row of the resource table. Selection wins over hover;
+/// the accent line on the left of a selected row is [`table_row_line`].
+pub fn table_row_in(theme: &Theme, state: RowState) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = match (state.selected, state.focused) {
+            (true, true) => Some(theme.color(TABLE_SELECTED)),
+            (true, false) => Some(theme.color(TABLE_SELECTED_INACTIVE)),
+            (false, _) => hovered.then(|| theme.color(T::RowHover)),
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: theme.color(T::Text),
+            border: border::rounded(RADIUS_SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The 2 px line on the left edge of a selected row while the table has
+/// the keyboard.
+pub fn table_row_line(theme: &Theme, state: RowState) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: (state.selected && state.focused).then(|| theme.color(T::Accent).into()),
+        ..Default::default()
+    }
+}
+
+/// The ground of the header of the resource table.
+pub fn table_head(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::BgSubtle).into()),
+        text_color: Some(theme.color(T::TextMuted)),
+        ..Default::default()
+    }
+}

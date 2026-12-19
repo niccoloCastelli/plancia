@@ -1,25 +1,35 @@
 //! The resource table: a list of any length with a fixed header, sortable
-//! columns and one selected row. Each row ends in a hairline; the hovered
-//! and the selected row are filled. The look comes from
-//! [`style::table_row`] and [`style::divider`], so it is set in one place.
+//! columns and selected rows. Each row ends in a hairline; the hovered
+//! and the selected rows are filled, and a selected row carries an accent
+//! line while the table has the keyboard. The look comes from
+//! [`style::table_row_in`], [`style::table_head`] and [`style::divider`],
+//! so it is set in one place.
 //!
 //! Rows are virtualised: only the ones in view (plus a few above and
 //! below) are built, between two spacers that stand in for the rest, so a
 //! list of thousands costs the same to draw as a list of fifty. The table
 //! keeps no state: the application holds the scroll offset it reports and
 //! hands it back on the next `view`.
+//!
+//! Text in a cell never wraps. iced cannot cut text with an ellipsis, so
+//! the table works out the width of each column, cuts what will not fit
+//! by an estimate of the font's character width, and shows the whole text
+//! in a tooltip.
 
 use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Id, Space, button, column, container, mouse_area, responsive, row, scrollable, text};
+use iced::widget::{
+    Id, Space, button, column, container, hover, mouse_area, responsive, row, scrollable, text, tooltip,
+};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::icon::Icon;
 use crate::space::*;
-use crate::status::Status;
+use crate::status::{self, Status};
+use crate::style::RowState;
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
 use crate::{font, style, widget};
@@ -27,6 +37,13 @@ use crate::{font, style, widget};
 /// Rows built above and below the visible ones, so a fast scroll does not
 /// show a gap before the next `view`.
 const OVERSCAN: usize = 6;
+/// The narrowest a column that shares the free width is drawn.
+const MIN_FILL: f32 = 48.0;
+/// The mean advance of a character of the UI font, as a share of its
+/// size, a little on the wide side so that cut text never overflows.
+const UI_ADVANCE: f32 = 0.56;
+/// The advance of a character of the monospace font.
+const MONO_ADVANCE: f32 = 0.6;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ColumnWidth {
@@ -36,24 +53,30 @@ pub enum ColumnWidth {
     Fill(u16),
 }
 
-impl From<ColumnWidth> for Length {
-    fn from(width: ColumnWidth) -> Self {
-        match width {
-            ColumnWidth::Fixed(pixels) => Length::Fixed(pixels),
-            ColumnWidth::Fill(portion) => Length::FillPortion(portion),
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    /// For numbers: the header and the cells end at the column's right.
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub title: String,
     pub width: ColumnWidth,
+    pub align: Align,
 }
 
 impl Column {
     pub fn new(title: impl Into<String>, width: ColumnWidth) -> Self {
-        Self { title: title.into(), width }
+        Self { title: title.into(), width, align: Align::Left }
+    }
+
+    /// A column of numbers: right-aligned, header too.
+    pub fn right(mut self) -> Self {
+        self.align = Align::Right;
+        self
     }
 }
 
@@ -62,11 +85,13 @@ impl Column {
 pub enum Cell<'a> {
     Empty,
     Text(Cow<'a, str>),
-    /// Secondary text, e.g. an age.
-    Muted(Cow<'a, str>),
-    /// Monospace text, e.g. a name.
+    /// Secondary text, e.g. a namespace.
+    Secondary(Cow<'a, str>),
+    /// Monospace text, e.g. an image or a version.
     Mono(Cow<'a, str>),
-    /// A status dot and its label.
+    /// A number or an age: figures of equal width, for right-aligned columns.
+    Number(Cow<'a, str>),
+    /// A status mark and its word.
     Status(Status, Cow<'a, str>),
 }
 
@@ -100,6 +125,33 @@ pub fn visible_rows(offset: f32, height: f32, rows: usize) -> Range<usize> {
     first.saturating_sub(OVERSCAN).min(rows)..(first + count + OVERSCAN).min(rows)
 }
 
+/// The width of each column, in pixels, in a table `total` pixels wide:
+/// fixed columns as given, the rest shared out by portion.
+pub fn column_widths(columns: &[Column], total: f32) -> Vec<f32> {
+    let gaps = columns.len().saturating_sub(1) as f32 * SPACE_3;
+    let fixed: f32 = columns.iter().map(|c| if let ColumnWidth::Fixed(w) = c.width { w } else { 0.0 }).sum();
+    let portions: u32 = columns.iter().map(|c| if let ColumnWidth::Fill(p) = c.width { p as u32 } else { 0 }).sum();
+    let share = ((total - 2.0 * SPACE_3 - gaps - fixed) / portions.max(1) as f32).max(0.0);
+    columns
+        .iter()
+        .map(|c| match c.width {
+            ColumnWidth::Fixed(width) => width,
+            ColumnWidth::Fill(portion) => (portion as f32 * share).max(MIN_FILL),
+        })
+        .collect()
+}
+
+/// `value` as it fits in `width` pixels at `advance` pixels a character:
+/// whole, or cut and ended with an ellipsis. The flag says it was cut.
+pub fn fit(value: Cow<'_, str>, width: f32, advance: f32) -> (Cow<'_, str>, bool) {
+    let room = (width / advance).floor().max(1.0) as usize;
+    if value.chars().count() <= room {
+        return (value, false);
+    }
+    let kept: String = value.chars().take(room.saturating_sub(1)).collect();
+    (Cow::Owned(format!("{}\u{2026}", kept.trim_end())), true)
+}
+
 /// A table. Build it with [`Table::new`], then [`Table::view`].
 pub struct Table<'a, M> {
     theme: &'a Theme,
@@ -108,7 +160,8 @@ pub struct Table<'a, M> {
     cells: Box<dyn Fn(usize) -> Vec<Cell<'a>> + 'a>,
     offset: f32,
     sort: Option<Sort>,
-    selected: Option<usize>,
+    selected: Box<dyn Fn(usize) -> bool + 'a>,
+    focused: bool,
     id: Option<Id>,
     on_sort: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_select: Option<Box<dyn Fn(usize) -> M + 'a>>,
@@ -132,7 +185,8 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             cells: Box::new(cells),
             offset: 0.0,
             sort: None,
-            selected: None,
+            selected: Box::new(|_| false),
+            focused: true,
             id: None,
             on_sort: None,
             on_select: None,
@@ -153,8 +207,22 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
         self
     }
 
+    /// The one selected row, if any.
     pub fn selected(mut self, row: Option<usize>) -> Self {
-        self.selected = row;
+        self.selected = Box::new(move |index| row == Some(index));
+        self
+    }
+
+    /// Which rows are selected; asked only for the rows in view.
+    pub fn selection(mut self, selected: impl Fn(usize) -> bool + 'a) -> Self {
+        self.selected = Box::new(selected);
+        self
+    }
+
+    /// Whether the table has the keyboard focus. Without it selected rows
+    /// are filled more quietly and lose their accent line.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -192,38 +260,81 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
     }
 
     pub fn view(self) -> Element<'a, M> {
-        let Table { theme, columns, rows, cells, offset, sort, selected, id, on_sort, on_select, on_scroll, on_copy } =
-            self;
+        let Table {
+            theme,
+            columns,
+            rows,
+            cells,
+            offset,
+            sort,
+            selected,
+            focused,
+            id,
+            on_sort,
+            on_select,
+            on_scroll,
+            on_copy,
+        } = self;
         let padding = Padding::from([0.0, SPACE_3]);
 
-        let mut header = row![].spacing(SPACE_3).padding(padding).height(TABLE_HEADER_HEIGHT);
-        for (index, column) in columns.iter().enumerate() {
-            let sorted = sort.filter(|s| s.column == index);
-            let mut label =
-                row![text(column.title.to_uppercase()).size(EYEBROW).font(font::UI_SEMIBOLD).wrapping(Wrapping::None)]
-                    .spacing(SPACE_1)
-                    .align_y(Alignment::Center);
-            if let Some(sorted) = sorted {
-                let arrow = if sorted.descending { Icon::ArrowDown } else { Icon::ArrowUp };
-                label = label.push(widget::icon(theme, arrow, 12.0, T::Text));
-            }
-            let title = button(container(label).center_y(Length::Fill))
-                .padding(0)
-                .height(Length::Fill)
-                .style(style::table_header(theme, sorted.is_some()))
-                .on_press_maybe(on_sort.as_ref().map(|f| f(index)));
-            header = header.push(container(title).width(column.width).clip(true));
-        }
+        responsive(move |size| {
+            let widths = column_widths(columns, size.width);
 
-        let body = responsive(move |size| {
-            let range = visible_rows(offset, size.height, rows);
+            // The header stays in place above the scrolling rows.
+            let mut header = row![].spacing(SPACE_3).padding(padding).height(TABLE_HEADER_HEIGHT);
+            for (index, (column, width)) in columns.iter().zip(&widths).enumerate() {
+                let sorted = sort.filter(|s| s.column == index);
+                let title =
+                    text(column.title.to_uppercase()).size(EYEBROW).font(font::UI_SEMIBOLD).wrapping(Wrapping::None);
+                let mut label = row![title].spacing(SPACE_1).align_y(Alignment::Center);
+                if let Some(sorted) = sorted {
+                    let arrow = if sorted.descending { Icon::ArrowDown } else { Icon::ArrowUp };
+                    label = label.push(widget::icon(theme, arrow, ICON_XS, T::Text));
+                }
+                let on_press = on_sort.as_ref().map(|f| f(index));
+                let sortable = on_press.is_some();
+                let label = container(label).center_y(Length::Fill).width(Length::Fill);
+                let label = match column.align {
+                    Align::Left => label,
+                    Align::Right => label.align_right(Length::Fill),
+                };
+                let title: Element<'a, M> = button(label)
+                    .padding(0)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(style::table_header(theme, sorted.is_some()))
+                    .on_press_maybe(on_press)
+                    .into();
+                // An unsorted column that can be sorted says so on hover.
+                let title = if sortable && sorted.is_none() {
+                    let hint = container(widget::icon(theme, Icon::ArrowUpDown, ICON_XS, T::TextMuted))
+                        .center_y(Length::Fill)
+                        .width(Length::Fill);
+                    let hint = match column.align {
+                        Align::Left => hint.align_right(Length::Fill),
+                        Align::Right => hint.align_left(Length::Fill),
+                    };
+                    hover(title, hint)
+                } else {
+                    title
+                };
+                header = header.push(container(title).width(*width).clip(true));
+            }
+            let header = container(header).width(Length::Fill).style(style::table_head(theme));
+
+            let range = visible_rows(offset, size.height - TABLE_HEADER_HEIGHT - BORDER_WIDTH, rows);
             let above = range.start as f32 * ROW_HEIGHT;
             let below = (rows - range.end) as f32 * ROW_HEIGHT;
             let mut list = column![Space::new().height(above)];
             for index in range {
+                let state = RowState { selected: selected(index), focused };
                 let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
-                for (at, (column, cell)) in columns.iter().zip(cells(index)).enumerate() {
-                    let cell = container(cell_view(theme, cell)).width(column.width).clip(true);
+                for (at, ((column, width), cell)) in columns.iter().zip(&widths).zip(cells(index)).enumerate() {
+                    let cell = container(cell_view(theme, cell, *width)).width(*width).clip(true);
+                    let cell = match column.align {
+                        Align::Left => cell,
+                        Align::Right => cell.align_right(*width),
+                    };
                     line = match &on_copy {
                         Some(on_copy) => line.push(mouse_area(cell).on_right_press(on_copy(index, at))),
                         None => line.push(cell),
@@ -234,9 +345,13 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     .width(Length::Fill)
                     .height(ROW_HEIGHT - BORDER_WIDTH)
                     .padding(0)
-                    .style(style::table_row(theme, selected == Some(index)))
+                    .style(style::table_row_in(theme, state))
                     .on_press_maybe(on_select.as_ref().map(|f| f(index)));
-                list = list.push(column![fill, widget::divider_h(theme)]);
+                let accent = container(Space::new())
+                    .width(2)
+                    .height(ROW_HEIGHT - BORDER_WIDTH)
+                    .style(style::table_row_line(theme, state));
+                list = list.push(column![iced::widget::stack![fill, accent], widget::divider_h(theme)]);
             }
             list = list.push(Space::new().height(below));
             let mut body = scrollable(list).width(Length::Fill).height(Length::Fill).style(style::scroll(theme));
@@ -246,23 +361,57 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             if let Some(on_scroll) = on_scroll.clone() {
                 body = body.on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y));
             }
-            body.into()
-        });
-
-        column![header, widget::divider_h(theme), body].width(Length::Fill).height(Length::Fill).into()
+            column![header, widget::divider_h(theme), body].width(Length::Fill).height(Length::Fill).into()
+        })
+        .into()
     }
 }
 
-fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>) -> Element<'a, M> {
+/// A cell `width` pixels wide. Text that does not fit is cut, and the
+/// whole of it shows in a tooltip.
+fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>, width: f32) -> Element<'a, M> {
     let plain = |value: Cow<'a, str>, token: T| text(value).size(UI).color(theme.color(token)).wrapping(Wrapping::None);
-    match cell {
-        Cell::Empty => Space::new().into(),
-        Cell::Text(value) => plain(value, T::Text).into(),
-        Cell::Muted(value) => plain(value, T::TextSecondary).into(),
-        Cell::Mono(value) => plain(value, T::Text).size(MONO).font(font::MONO).into(),
-        Cell::Status(status, label) => {
-            row![widget::status_dot(theme, status), plain(label, T::Text)].spacing(6).align_y(Alignment::Center).into()
+    let (shown, whole): (Element<'a, M>, Option<String>) = match cell {
+        Cell::Empty => (Space::new().into(), None),
+        Cell::Text(value) | Cell::Secondary(value) if value.is_empty() => {
+            let _ = value;
+            (Space::new().into(), None)
         }
+        Cell::Text(value) => {
+            let whole = value.to_string();
+            let (value, cut) = fit(value, width, UI * UI_ADVANCE);
+            (plain(value, T::Text).into(), cut.then_some(whole))
+        }
+        Cell::Secondary(value) => {
+            let whole = value.to_string();
+            let (value, cut) = fit(value, width, UI * UI_ADVANCE);
+            (plain(value, T::TextSecondary).into(), cut.then_some(whole))
+        }
+        Cell::Mono(value) => {
+            let whole = value.to_string();
+            let (value, cut) = fit(value, width, MONO * MONO_ADVANCE);
+            (plain(value, T::Text).size(MONO).font(font::MONO).into(), cut.then_some(whole))
+        }
+        // Figures of one width, so the digits of a column line up.
+        Cell::Number(value) => (plain(value, T::TextSecondary).size(MONO).font(font::MONO).into(), None),
+        Cell::Status(state, word) => {
+            let whole = word.to_string();
+            let (word, cut) = fit(word, width - STATUS_DOT - 6.0, UI * UI_ADVANCE);
+            (status::status(theme, state, word), cut.then_some(whole))
+        }
+    };
+    match whole {
+        Some(whole) => tooltip(
+            shown,
+            container(text(whole).size(UI_SMALL))
+                .padding(Padding::from([SPACE_1, SPACE_2]))
+                .max_width(480)
+                .style(style::popover(theme, RADIUS_SM)),
+            tooltip::Position::Bottom,
+        )
+        .delay(std::time::Duration::from_millis(500))
+        .into(),
+        None => shown,
     }
 }
 
@@ -282,6 +431,28 @@ mod tests {
         assert_eq!(visible_rows(5000.0, 640.0, 10), 0..10);
         assert_eq!(visible_rows(0.0, 640.0, 0), 0..0);
         assert_eq!(visible_rows(-5.0, 0.0, 3), 0..3);
+    }
+
+    #[test]
+    fn columns_share_the_width_and_text_is_cut_to_fit() {
+        let columns = [
+            Column::new("Name", ColumnWidth::Fill(3)),
+            Column::new("Namespace", ColumnWidth::Fill(1)),
+            Column::new("Restarts", ColumnWidth::Fixed(76.0)).right(),
+        ];
+        // 1000 px: 24 of padding, 24 of gaps, 76 fixed, 876 shared 3 to 1.
+        assert_eq!(column_widths(&columns, 1000.0), [657.0, 219.0, 76.0]);
+        // Too narrow for everything: shared columns keep a minimum.
+        assert_eq!(column_widths(&columns, 100.0), [MIN_FILL, MIN_FILL, 76.0]);
+        assert_eq!(columns[2].align, Align::Right);
+
+        let (whole, cut) = fit(Cow::Borrowed("web-1"), 100.0, 7.0);
+        assert_eq!((whole.as_ref(), cut), ("web-1", false));
+        let (shown, cut) = fit(Cow::Borrowed("argocd-application-controller-0"), 70.0, 7.0);
+        assert_eq!((shown.as_ref(), cut), ("argocd-ap\u{2026}", true));
+        assert_eq!(shown.chars().count(), 10, "ten characters fit in 70 px at 7 px each");
+        let (shown, cut) = fit(Cow::Borrowed("abc"), 1.0, 7.0);
+        assert_eq!((shown.as_ref(), cut), ("\u{2026}", true));
     }
 
     #[test]

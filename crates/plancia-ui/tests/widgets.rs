@@ -338,7 +338,7 @@ fn table_reports_sorting_and_selection() {
 fn a_table_without_handlers_is_inert() -> Result<(), Error> {
     let columns = [Column::new("Name", ColumnWidth::Fill(1)), Column::new("Age", ColumnWidth::Fixed(80.0))];
     let table: Element<'_, ()> = Table::new(Theme::light(), &columns, 3, |row| {
-        vec![Cell::Mono(format!("row-{row}").into()), if row == 1 { Cell::Empty } else { Cell::Muted("3d".into()) }]
+        vec![Cell::Mono(format!("row-{row}").into()), if row == 1 { Cell::Empty } else { Cell::Secondary("3d".into()) }]
     })
     .view();
     let mut ui = simulator(table);

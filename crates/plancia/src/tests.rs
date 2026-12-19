@@ -926,7 +926,11 @@ fn a_built_in_kind_is_browsed_live() {
 
     // The text filter narrows the list as typed.
     let _ = app.update(Message::SetFilter(id, "ImagePull".into()));
-    shows(&app, &["1 of 40 pods", "ImagePullBackOff", &pod_name(0)]);
+    shows(&app, &["1 of 40 pods", &pod_name(0)]);
+    // The status column is too narrow for the word at this size: it is
+    // cut in the cell, and whole in the row.
+    let status = &list(&app, id).row(0).unwrap().cells[3];
+    assert!(matches!(status, plancia_core::CellValue::Status { label, .. } if label == "ImagePullBackOff"));
     hides(&app, &["aaa-new"]);
     let _ = app.update(Message::SetFilter(id, "no such thing".into()));
     shows(&app, &["0 of 40 pods", "Nothing matches"]);

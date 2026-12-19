@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack, text};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::object::age;
+use plancia_core::view::Source;
 use plancia_core::{ApiCatalog, CellValue, Level, WatchStatus};
 use plancia_ui::detail::{self, ConditionRow};
 use plancia_ui::space::*;
@@ -56,15 +57,27 @@ fn cells(list: &List, position: usize, now: i64) -> Vec<Cell<'_>> {
     let Some(row) = list.row(position) else { return Vec::new() };
     row.cells
         .iter()
-        .map(|cell| match cell {
+        .zip(&list.view.columns)
+        .map(|(cell, column)| match cell {
             CellValue::Empty => Cell::Empty,
+            CellValue::Text(value) if matches!(column.source, Source::Namespace) => {
+                Cell::Secondary(Cow::Borrowed(value.as_str()))
+            }
+            CellValue::Text(value) if column.numeric => Cell::Number(Cow::Borrowed(value.as_str())),
+            // Addresses and versions read best in figures of one width.
+            CellValue::Text(value) if MONO_COLUMNS.contains(&column.title.as_str()) => {
+                Cell::Mono(Cow::Borrowed(value.as_str()))
+            }
             CellValue::Text(value) => Cell::Text(Cow::Borrowed(value.as_str())),
-            CellValue::Number(number) => Cell::Text(Cow::Owned(number.to_string())),
-            CellValue::Time(at) => Cell::Muted(Cow::Owned(age(now - at))),
+            CellValue::Number(number) => Cell::Number(Cow::Owned(number.to_string())),
+            CellValue::Time(at) => Cell::Number(Cow::Owned(age(now - at))),
             CellValue::Status { label, level } => Cell::Status(status_of(*level), Cow::Borrowed(label.as_str())),
         })
         .collect()
 }
+
+/// The columns whose text is an address, a version or an image.
+const MONO_COLUMNS: [&str; 6] = ["IP", "Cluster IP", "Internal IP", "Version", "Image", "Images"];
 
 impl App {
     /// The page of a section that browses resources.
@@ -217,6 +230,7 @@ impl App {
                 .offset(list.offset)
                 .sort(list.sort)
                 .selected(list.selected_position())
+                .focused(tab.browser.table_focused)
                 .id(table_id())
                 .on_sort(move |column| Message::SortBy(id, column))
                 .on_select(move |position| Message::SelectRow(id, position))

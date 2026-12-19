@@ -110,11 +110,31 @@ pub struct ColumnDef {
     pub title: String,
     pub size: Size,
     pub source: Source,
+    /// The column holds numbers or ages: a table sets it flush right.
+    pub numeric: bool,
 }
+
+/// The built-in columns that hold a plain number.
+const NUMERIC_TITLES: [&str; 12] = [
+    "Restarts",
+    "Up to date",
+    "Available",
+    "Desired",
+    "Current",
+    "Min",
+    "Max",
+    "Replicas",
+    "Min available",
+    "Max unavailable",
+    "Allowed disruptions",
+    "Endpoints",
+];
 
 impl ColumnDef {
     fn new(title: &str, size: Size, source: Source) -> Self {
-        Self { title: title.to_string(), size, source }
+        let numeric = matches!(source, Source::Age | Source::Field(_, Format::Count | Format::Time))
+            || NUMERIC_TITLES.contains(&title);
+        Self { title: title.to_string(), size, source, numeric }
     }
 
     fn field(title: &str, size: Size, path: &[&str]) -> Self {
@@ -196,7 +216,9 @@ impl ListView {
                         ["metadata", ..] => Source::Meta(Path(path.0[1..].to_vec()), format),
                         _ => Source::Field(path, format),
                     };
-                    columns.push(ColumnDef::new(&column.name, size, source));
+                    let mut def = ColumnDef::new(&column.name, size, source);
+                    def.numeric = matches!(column.kind.as_str(), "integer" | "number" | "date");
+                    columns.push(def);
                 }
             }
         }
@@ -719,6 +741,8 @@ mod tests {
         assert!(!view.metadata_only);
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["Name", "Namespace", "Ready", "Status", "Restarts", "Node", "IP", "Age"]);
+        let numeric: Vec<&str> = view.columns.iter().filter(|c| c.numeric).map(|c| c.title.as_str()).collect();
+        assert_eq!(numeric, ["Restarts", "Age"]);
 
         let mut pod = pod(json!({
             "phase": "Running", "podIP": "10.0.0.7",
@@ -772,6 +796,8 @@ mod tests {
         assert!(!view.metadata_only);
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["Name", "Namespace", "Size", "Ready", "Team", "Synced", "Age"]);
+        let numeric: Vec<&str> = view.columns.iter().filter(|c| c.numeric).map(|c| c.title.as_str()).collect();
+        assert_eq!(numeric, ["Size", "Synced", "Age"], "integer and date printer columns");
 
         let widget = object(json!({
             "metadata": {"name": "w", "namespace": "n", "labels": {"team": "blue"},
