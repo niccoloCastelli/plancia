@@ -214,3 +214,22 @@ fn open_sidebar_groups_are_remembered() {
     std::fs::write(&path, "theme = \"dark\"\n").unwrap();
     assert_eq!(Settings::load(&path).settings.sidebar_open, ["workloads"]);
 }
+
+#[test]
+fn sidebar_width_and_collapse_are_remembered() {
+    let mut settings = Settings::default();
+    assert_eq!((settings.sidebar_width, settings.sidebar_collapsed), (208, false));
+    settings.sidebar_width = 300;
+    settings.sidebar_collapsed = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("sidebar-width = 300") && text.contains("sidebar-collapsed = true"), "{text}");
+    let loaded = Settings::load(&path).settings;
+    assert_eq!((loaded.sidebar_width, loaded.sidebar_collapsed), (300, true));
+    // A file from before these settings existed gets the defaults.
+    std::fs::write(&path, "theme = \"light\"\n").unwrap();
+    let old = Settings::load(&path).settings;
+    assert_eq!((old.sidebar_width, old.sidebar_collapsed), (208, false));
+}

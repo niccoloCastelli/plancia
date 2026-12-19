@@ -66,6 +66,12 @@ pub struct Settings {
     /// `config`, ...). The same for every cluster.
     #[serde(rename = "sidebar-open")]
     pub sidebar_open: Vec<String>,
+    /// The width of the sidebar in pixels, as it was last dragged.
+    #[serde(rename = "sidebar-width")]
+    pub sidebar_width: u16,
+    /// Whether the sidebar is collapsed to icons.
+    #[serde(rename = "sidebar-collapsed")]
+    pub sidebar_collapsed: bool,
     /// Kubeconfig files added in the app, read after the default ones.
     pub kubeconfigs: Vec<PathBuf>,
     pub favourites: Vec<Favourite>,
@@ -78,6 +84,8 @@ impl Default for Settings {
             title_bar: TitleBar::default(),
             // A first start shows where the everyday kinds are.
             sidebar_open: vec!["workloads".to_string()],
+            sidebar_width: 208,
+            sidebar_collapsed: false,
             kubeconfigs: Vec::new(),
             favourites: Vec::new(),
         }
