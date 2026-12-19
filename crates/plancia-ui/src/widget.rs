@@ -35,7 +35,7 @@ pub fn status_badge<'a, M: 'a>(theme: &'a Theme, status: Status, label: impl Int
 
 /// A small chip for a short tag, e.g. "current".
 pub fn chip<'a, M: 'a>(theme: &'a Theme, label: impl Into<String>) -> Element<'a, M> {
-    container(text(label.into()).size(EYEBROW).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
+    container(text(label.into()).size(TABLE_HEADER).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
         .padding(Padding::from([1.0, 6.0]))
         .style(style::chip(theme))
         .into()
@@ -71,12 +71,6 @@ pub fn table_header<'a, M: 'a>(theme: &'a Theme, label: &str) -> Element<'a, M> 
         .color(theme.color(T::TextMuted))
         .wrapping(Wrapping::None)
         .into()
-}
-
-/// Deprecated: the eyebrow style is gone. Use [`label`] for captions and
-/// section titles, [`table_header`] for table column headers.
-pub fn eyebrow<'a, M: 'a>(theme: &'a Theme, label: &str) -> Element<'a, M> {
-    text(label.to_uppercase()).size(EYEBROW).font(font::UI_SEMIBOLD).color(theme.color(T::TextMuted)).into()
 }
 
 /// Secondary text.

@@ -11,8 +11,6 @@ pub const SPACE_7: f32 = 48.0;
 pub const RADIUS_SM: f32 = 4.0;
 /// Controls, cards, menus, tiles.
 pub const RADIUS_MD: f32 = 6.0;
-/// Deprecated: there is no large radius any more; cards use [`RADIUS_MD`].
-pub const RADIUS_LG: f32 = RADIUS_MD;
 pub const RADIUS_FULL: f32 = 9999.0;
 
 pub const BORDER_WIDTH: f32 = 1.0;
@@ -27,16 +25,14 @@ pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
 /// Width of a side panel, e.g. the detail of a selected row.
 pub const SIDE_PANEL_WIDTH: f32 = 460.0;
 
-/// Height of the title bar with the menus.
-pub const TITLE_BAR_HEIGHT: f32 = 32.0;
+/// Deprecated: use [`TITLE_BAR`].
+pub const TITLE_BAR_HEIGHT: f32 = TITLE_BAR;
 /// Width of a minimise, maximise or close button in the title bar.
 pub const WINDOW_BUTTON_WIDTH: f32 = 44.0;
 pub const MENU_ITEM_HEIGHT: f32 = 28.0;
 pub const MENU_WIDTH: f32 = 248.0;
 /// Width of the cluster bar at the far left.
 pub const CLUSTER_BAR_WIDTH: f32 = 48.0;
-/// Deprecated: use [`CLUSTER_BAR_WIDTH`].
-pub const RAIL_WIDTH: f32 = CLUSTER_BAR_WIDTH;
 /// Side of a cluster tile in the cluster bar, and the gap between tiles.
 pub const CLUSTER_TILE: f32 = 32.0;
 pub const CLUSTER_TILE_GAP: f32 = 6.0;
@@ -60,8 +56,6 @@ pub const DISABLED_ALPHA: f32 = 0.45;
 pub const TITLE_BAR: f32 = 34.0;
 /// Width of a scrollbar.
 pub const SCROLLBAR_WIDTH: f32 = 8.0;
-/// Side of a cluster avatar in the rail.
-pub const AVATAR: f32 = 36.0;
 /// Small glyphs: window buttons, check marks, dialog close.
 pub const ICON_SM: f32 = 14.0;
 /// Glyphs in buttons and toggles.
@@ -72,12 +66,8 @@ pub const ICON_LG: f32 = 18.0;
 pub const ICON_BUTTON: f32 = 28.0;
 /// A status dot on the corner of an avatar, ring included.
 pub const BADGE_DOT: f32 = 12.0;
-/// Width of the marker beside the active rail item.
-pub const RAIL_MARKER: f32 = 3.0;
 /// The glyph of the catalog button in the cluster rail.
 pub const RAIL_ICON: f32 = 20.0;
-/// Opacity of an avatar that stands for a cluster that is not open.
-pub const DIM_ALPHA: f32 = 0.45;
 /// Accordion navigation: the left padding of a group row, of a top-level
 /// item (its icon under the group icons) and of an item inside a group
 /// (its icon under the group name); the gap between chevron, icon and

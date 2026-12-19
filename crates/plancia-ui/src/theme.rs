@@ -111,19 +111,6 @@ color_tokens! {
     SyntaxKey => "syntax-key",
 }
 
-/// Names from before design review 1, kept so code that still uses them
-/// compiles. Each maps to the nearest current token. Do not use them in new
-/// code; they go away once nothing refers to them.
-#[allow(non_upper_case_globals)]
-impl ColorToken {
-    /// Deprecated: use [`ColorToken::Warning`].
-    pub const WarningText: ColorToken = ColorToken::Warning;
-    /// Deprecated: use [`ColorToken::WarningSoft`].
-    pub const WarningBg: ColorToken = ColorToken::WarningSoft;
-    /// Deprecated: use [`ColorToken::DangerFill`] (and [`ColorToken::OnDanger`] for its label).
-    pub const DangerHover: ColorToken = ColorToken::DangerFill;
-}
-
 const TOKENS: usize = ColorToken::ALL.len();
 
 /// A set of colours for every [`ColorToken`].
@@ -285,29 +272,6 @@ impl Theme {
     }
 }
 
-/// Background colours for avatars (the cluster rail). The same in both
-/// themes, each dark enough for [`AVATAR_TEXT`] at 4.5:1.
-pub const AVATAR_COLORS: [Color; 8] = [
-    hex(0x2F6FAE),
-    hex(0x3F7D4E),
-    hex(0xB8431F),
-    hex(0x7A4FB5),
-    hex(0xB42335),
-    hex(0x1F7A7A),
-    hex(0x8A5A00),
-    hex(0x5B5F97),
-];
-
-/// The colour of initials on an avatar.
-pub const AVATAR_TEXT: Color = hex(0xFFFFFF);
-
-/// The avatar colour for a name: the same name always gets the same one.
-pub fn avatar_color(name: &str) -> Color {
-    // FNV-1a: stable across runs and platforms, unlike the std hasher.
-    let hash = name.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    AVATAR_COLORS[(hash % AVATAR_COLORS.len() as u64) as usize]
-}
-
 /// WCAG 2 relative luminance (alpha ignored).
 pub fn luminance(color: Color) -> f32 {
     fn channel(c: f32) -> f32 {
@@ -411,27 +375,6 @@ mod tests {
                 assert_eq!(theme.color(token).a, 1.0, "{}", token.name());
             }
         }
-    }
-
-    #[test]
-    fn old_names_map_to_their_successors() {
-        assert_eq!(ColorToken::WarningText, ColorToken::Warning);
-        assert_eq!(ColorToken::WarningBg, ColorToken::WarningSoft);
-        assert_eq!(ColorToken::DangerHover, ColorToken::DangerFill);
-    }
-
-    #[test]
-    fn avatar_colours_are_stable_and_readable() {
-        for color in AVATAR_COLORS {
-            assert!(contrast(AVATAR_TEXT, color) >= 4.5, "{color:?}");
-        }
-        assert_eq!(avatar_color("magma-dev"), avatar_color("magma-dev"));
-        let distinct: std::collections::HashSet<String> =
-            ["alpha", "beta", "gamma", "delta", "staging", "production", "lab", "dev"]
-                .iter()
-                .map(|n| format!("{:?}", avatar_color(n)))
-                .collect();
-        assert!(distinct.len() >= 4, "names should spread over the palette: {}", distinct.len());
     }
 
     #[test]

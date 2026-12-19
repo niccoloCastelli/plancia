@@ -14,8 +14,5 @@ pub const LABEL: f32 = 12.0;
 /// Table column headers only: semibold, uppercase, `text-muted`
 /// (`widget::table_header`).
 pub const TABLE_HEADER: f32 = 11.0;
-/// Deprecated: the eyebrow style is gone. Use [`LABEL`] for captions and
-/// section titles and [`TABLE_HEADER`] for table column headers.
-pub const EYEBROW: f32 = TABLE_HEADER;
 /// Monospace values (versions, URLs, names).
 pub const MONO: f32 = 12.0;
