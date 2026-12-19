@@ -25,8 +25,6 @@ pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
 /// Width of a side panel, e.g. the detail of a selected row.
 pub const SIDE_PANEL_WIDTH: f32 = 460.0;
 
-/// Deprecated: use [`TITLE_BAR`].
-pub const TITLE_BAR_HEIGHT: f32 = TITLE_BAR;
 /// Width of a minimise, maximise or close button in the title bar.
 pub const WINDOW_BUTTON_WIDTH: f32 = 44.0;
 pub const MENU_ITEM_HEIGHT: f32 = 28.0;

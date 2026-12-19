@@ -1857,3 +1857,95 @@ fn the_table_and_the_side_panel_share_the_shells_focus() {
     assert!(app.tab(id).unwrap().browser.detail.is_none());
     assert!(app.shows_ring(TABLE));
 }
+
+#[test]
+fn the_resource_view_leaves_the_shells_shortcuts_alone() {
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key, Modifiers};
+
+    use crate::keys::{self, Command};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let press = |app: &mut App, key: Key, modifiers: Modifiers| {
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(key, modifiers, false)));
+    };
+    let character = |c: &str| Key::Character(c.into());
+    let ctrl = Modifiers::CTRL;
+    let none = Modifiers::empty();
+    // Every shortcut the shell acts on.
+    let mut shortcuts: Vec<(Key, Modifiers)> = (1..=9).map(|n| (character(&n.to_string()), ctrl)).collect();
+    shortcuts.extend([
+        (Key::Named(Named::Tab), ctrl),
+        (character("b"), ctrl),
+        (character(","), ctrl),
+        (character("q"), ctrl),
+        (character("/"), ctrl),
+        (character("k"), ctrl),
+        (Key::Named(Named::F6), none),
+        (Key::Named(Named::F6), Modifiers::SHIFT),
+        (Key::Named(Named::Tab), none),
+        (Key::Named(Named::Tab), Modifiers::SHIFT),
+    ]);
+    let free = |app: &App, state: &str, with_plain: bool| {
+        for (key, modifiers) in &shortcuts {
+            if !with_plain && !modifiers.command() {
+                continue;
+            }
+            assert!(keys::command_of(key, *modifiers).is_some(), "{key:?} is in the registry");
+            let taken = app.tab(id).unwrap().browser.takes_key(key, *modifiers, false);
+            assert!(!taken, "{state}: the resource view took {modifiers:?} {key:?}");
+        }
+    };
+    // What the shell does with some of them, to see they arrive. Ctrl+,
+    // and Ctrl+Q do not pass through the shell's key handler at all.
+    let acts = |app: &mut App, state: &str| {
+        let collapsed = app.settings.sidebar_collapsed;
+        press(app, character("b"), ctrl);
+        assert_ne!(app.settings.sidebar_collapsed, collapsed, "{state}: Ctrl+B");
+        press(app, character("b"), ctrl);
+        press(app, character("/"), ctrl);
+        assert!(app.shell.shortcuts, "{state}: Ctrl+/");
+        press(app, Key::Named(Named::Escape), none);
+        assert!(!app.shell.shortcuts);
+    };
+    let moves = |app: &mut App, state: &str| {
+        for key in [Named::Tab, Named::F6] {
+            let before = app.shell.focus.current();
+            press(app, Key::Named(key), none);
+            assert_ne!(app.shell.focus.current(), before, "{state}: {key:?} moves to the next part");
+            press(app, Key::Named(key), Modifiers::SHIFT);
+            assert_eq!(app.shell.focus.current(), before, "{state}: Shift+{key:?} moves back");
+        }
+    };
+
+    // The list alone.
+    free(&app, "list", true);
+    acts(&mut app, "list");
+    moves(&mut app, "list");
+
+    // A row selected and the side panel on its YAML, where the view has
+    // shortcuts and Escape of its own.
+    let _ = app.update(Message::SelectRow(id, 0));
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+    assert!(app.tab(id).unwrap().browser.detail.is_some());
+    free(&app, "side panel", true);
+    acts(&mut app, "side panel");
+    moves(&mut app, "side panel");
+    assert!(app.tab(id).unwrap().browser.detail.is_some(), "the shell's Escape presses left the panel open");
+
+    // A pop-up of the view has the plain keys, as a menu of the shell
+    // does; the shortcuts with Ctrl still reach the shell.
+    press(&mut app, character("N"), ctrl | Modifiers::SHIFT);
+    assert!(app.tab(id).unwrap().browser.picker.open);
+    free(&app, "namespace list", false);
+    acts(&mut app, "namespace list");
+    let before = app.shell.focus.current();
+    press(&mut app, Key::Named(Named::Tab), none);
+    assert_eq!(app.shell.focus.current(), before, "Tab stays in the pop-up");
+
+    // The reserved ones are the view's.
+    assert!(keys::is_reserved(Command::NamespaceChecklist) && keys::is_reserved(Command::FoldYaml));
+}

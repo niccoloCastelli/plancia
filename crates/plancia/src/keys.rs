@@ -38,6 +38,10 @@ pub enum Command {
     Palette,
     /// Reserved: the filter field belongs to the resource views.
     FocusFilter,
+    /// Reserved: the YAML view folds the block at the caret.
+    FoldYaml,
+    /// Reserved: the YAML view unfolds the block at the caret.
+    UnfoldYaml,
 }
 
 /// One row of the registry.
@@ -77,6 +81,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     reserved(Command::Palette, "Ctrl+K", "Command palette (coming later)"),
     shortcut(Command::ShortcutsHelp, "Ctrl+/", "Show this list of keyboard shortcuts"),
     reserved(Command::FocusFilter, "Ctrl+F", "Filter the list (also /)"),
+    reserved(Command::FoldYaml, "Ctrl+Shift+[", "Fold the YAML block at the caret"),
+    reserved(Command::UnfoldYaml, "Ctrl+Shift+]", "Unfold the YAML block at the caret"),
     shortcut(Command::NextRegion, "Tab", "Move to the next part of the window (also F6)"),
     shortcut(Command::PreviousRegion, "Shift+Tab", "Move to the previous part of the window (also Shift+F6)"),
     shortcut(Command::Quit, "Ctrl+Q", "Quit"),
@@ -124,6 +130,8 @@ pub fn command_of(key: &Key, modifiers: Modifiers) -> Option<Command> {
         Key::Character(c) if primary => match c {
             "b" | "B" if !modifiers.shift() => Some(Command::ToggleSidebar),
             "n" | "N" if modifiers.shift() => Some(Command::NamespaceChecklist),
+            "[" | "{" if modifiers.shift() => Some(Command::FoldYaml),
+            "]" | "}" if modifiers.shift() => Some(Command::UnfoldYaml),
             "," => Some(Command::Settings),
             "k" | "K" => Some(Command::Palette),
             "/" => Some(Command::ShortcutsHelp),
@@ -162,6 +170,9 @@ mod tests {
         assert_eq!(press("k", ctrl), Some(Command::Palette));
         assert_eq!(press("/", ctrl), Some(Command::ShortcutsHelp));
         assert_eq!(press("f", ctrl), Some(Command::FocusFilter));
+        assert_eq!(press("{", ctrl | Modifiers::SHIFT), Some(Command::FoldYaml));
+        assert_eq!(press("]", ctrl | Modifiers::SHIFT), Some(Command::UnfoldYaml));
+        assert_eq!(press("[", ctrl), None);
         let tab = Key::Named(Named::Tab);
         assert_eq!(command_of(&tab, ctrl), Some(Command::NextCluster));
         assert_eq!(command_of(&tab, Modifiers::empty()), Some(Command::NextRegion));
@@ -192,6 +203,7 @@ mod tests {
         assert!(is_reserved(Command::NamespaceChecklist));
         assert!(is_reserved(Command::Palette));
         assert!(is_reserved(Command::FocusFilter));
+        assert!(is_reserved(Command::FoldYaml) && is_reserved(Command::UnfoldYaml));
         assert!(!is_reserved(Command::ToggleSidebar) && !is_reserved(Command::Quit));
         assert_eq!(keys_of(Command::Settings).as_deref(), Some("Ctrl+,"));
         assert_eq!(keys_of(Command::OpenCluster(4)).as_deref(), Some("Ctrl+4"));

@@ -851,7 +851,9 @@ impl App {
             | Command::Quit
             | Command::NamespaceChecklist
             | Command::Palette
-            | Command::FocusFilter => Task::none(),
+            | Command::FocusFilter
+            | Command::FoldYaml
+            | Command::UnfoldYaml => Task::none(),
         }
     }
 
