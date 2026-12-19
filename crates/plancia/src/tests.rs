@@ -778,6 +778,11 @@ fn every_listed_kind_is_reachable_from_the_sidebar() {
             let _ = app.update(Message::ToggleGroup(section));
         }
         for group in section.kinds(&catalog) {
+            // A titled set of kinds is a group of its own inside the section.
+            let key = crate::sidebar::subgroup_key(section, &group.title);
+            if !group.title.is_empty() && !app.settings.is_sidebar_open(&key) {
+                let _ = app.update(Message::Shell(crate::shell::Msg::ToggleSubgroup(key)));
+            }
             for (label, kind) in group.kinds {
                 let mut ui = simulator(&app);
                 assert!(ui.find(label.as_str()).is_ok(), "{label} should be in the sidebar under {section:?}");
@@ -1038,6 +1043,13 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
         groups[1].kinds.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
         ["CustomResourceDefinition"]
     );
+    // Each is a group of its own, closed until it is opened.
+    shows(&app, &["example.test", "Other built-in kinds"]);
+    hides(&app, &["Widget", "CustomResourceDefinition"]);
+    for title in &titles {
+        let key = crate::sidebar::subgroup_key(Section::CustomResources, title);
+        let _ = app.update(Message::Shell(crate::shell::Msg::ToggleSubgroup(key)));
+    }
     shows(&app, &["example.test", "Widget", "Other built-in kinds", "CustomResourceDefinition"]);
     // Every kind the cluster serves is offered by some section.
     for kind in catalog.kinds() {
@@ -2191,4 +2203,90 @@ fn the_side_panel_pushes_the_list_only_while_the_list_keeps_its_width() {
     }
     assert!(overlaid >= 2, "the narrow windows put the panel over the list ({overlaid})");
     assert_eq!(list(&app, id).selected_rows().len(), 1, "the selection is untouched");
+}
+
+#[test]
+fn the_list_scrolls_sideways_beside_the_side_panel() {
+    use iced::keyboard::Key;
+    use iced::keyboard::key::Named;
+    use plancia_ui::table::{Sideways, Span, column_widths};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    let act = |app: &mut App, action| {
+        let _ = app.update(Message::Browse(id, action));
+    };
+    let sideways = |app: &App| list(app, id).sideways;
+
+    // The columns of the pods fit a wide table and share its room; in
+    // the room an open side panel leaves they keep their smallest widths
+    // and the table scrolls, the name staying in place.
+    let columns = &list(&app, id).columns;
+    // 894 px is the table in a window of the default size (1200 px) beside
+    // the default left menu: the pods fit there.
+    assert!(!Span::new(&column_widths(columns, 894.0), 894.0).scrolls());
+    let narrow = column_widths(columns, 480.0);
+    let span = Span::new(&narrow, 480.0);
+    assert!(span.scrolls());
+    assert_eq!(narrow[0], 220.0, "the name has its roomy width");
+    assert!(narrow.iter().all(|width| *width >= 76.0), "no column is squeezed: {narrow:?}");
+
+    // The wheel and the bar move it; rows, selection and the keyboard go on as before.
+    let _ = app.update(Message::SelectRow(id, 2));
+    let max = span.max();
+    act(&mut app, Action::Sideways(Sideways::Wheel { x: -120.0, y: 0.0, max }));
+    assert_eq!(sideways(&app), 120.0);
+    act(&mut app, Action::Sideways(Sideways::Wheel { x: 0.0, y: -60.0, max }));
+    assert_eq!(sideways(&app), 120.0, "a plain turn of the wheel is the list's");
+    act(&mut app, Action::Modifiers(iced::keyboard::Modifiers::SHIFT));
+    act(&mut app, Action::Sideways(Sideways::Wheel { x: 0.0, y: -60.0, max }));
+    assert_eq!(sideways(&app), 180.0, "with Shift it goes sideways");
+    act(&mut app, Action::Modifiers(iced::keyboard::Modifiers::empty()));
+    for event in
+        [Sideways::Grab, Sideways::Drag { x: 300.0, scale: 2.0, max }, Sideways::Drag { x: 310.0, scale: 2.0, max }]
+    {
+        act(&mut app, Action::Sideways(event));
+    }
+    assert!(list(&app, id).is_dragged_sideways());
+    assert_eq!(sideways(&app), 200.0);
+    act(&mut app, Action::Sideways(Sideways::Drop));
+    assert!(!list(&app, id).is_dragged_sideways());
+
+    // Moving through the rows with the keyboard leaves the offset alone,
+    // and so do a sort and a resize.
+    app.shell.focus.pointer(crate::keys::TABLE);
+    for named in [Named::ArrowDown, Named::ArrowDown, Named::End, Named::Home] {
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Named(named), Default::default(), false)));
+    }
+    let _ = app.update(Message::SortBy(id, 3));
+    act(&mut app, Action::Resize(3, plancia_ui::table::Resize::Grab(152.0)));
+    act(&mut app, Action::Resize(3, plancia_ui::table::Resize::Drag(500.0)));
+    act(&mut app, Action::Resize(3, plancia_ui::table::Resize::Drag(540.0)));
+    act(&mut app, Action::Resize(3, plancia_ui::table::Resize::Drop));
+    assert_eq!(sideways(&app), 200.0);
+    assert_eq!(list(&app, id).columns[3].width, plancia_ui::table::ColumnWidth::Fixed(192.0), "resized while scrolled");
+
+    // The view renders scrolled, in push and overlay modes of the panel.
+    for window in [720.0_f32, 1200.0] {
+        let settings = iced::Settings {
+            fonts: font::files().map(Cow::Borrowed).collect(),
+            default_font: font::UI,
+            ..iced::Settings::default()
+        };
+        let mut ui = Simulator::with_size(settings, Size::new(window, 800.0), app.view());
+        for text in ["Pods", "NAME", "Properties"] {
+            ui.find(text).unwrap_or_else(|_| panic!("at {window} px {text} should show"));
+        }
+        // The wheel over a row moves the list down, with the panel beside
+        // or over the list and the table scrolled sideways.
+        let header = ui.find("NAME").unwrap().bounds();
+        ui.point_at(iced::Point::new(header.x + 20.0, header.y + 90.0));
+        let wheel = iced::mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 };
+        let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta: wheel })]);
+        let messages: Vec<Message> = ui.into_messages().collect();
+        let moved = messages.iter().any(|m| matches!(m, Message::Browse(_, Action::TableScrolled(y, _)) if *y > 0.0));
+        assert!(moved, "at {window} px the wheel scrolls the rows: {messages:?}");
+    }
 }

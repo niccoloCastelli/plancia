@@ -11,7 +11,8 @@
 //!   opens; `PLANCIA_PICKER=open|<search text>` leaves the namespace
 //!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
 //!   to that width; `PLANCIA_FOLD=<line,line>` folds the YAML blocks that
-//!   start at those lines (from 0).
+//!   start at those lines (from 0); `PLANCIA_SIDEWAYS=<pixels>` scrolls
+//!   the table sideways by that much, with its scrollbar showing.
 //! - `PLANCIA_BENCH_SCROLL=<frames>[:<pixels per frame>]` scrolls the list
 //!   by that much on every frame and prints how long the frames took.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
@@ -239,6 +240,12 @@ mod enabled {
             let events =
                 [Event::Grab, Event::Drag(2000.0), Event::Drag(2000.0 + SIDE_PANEL_WIDTH - width), Event::Drop];
             steps.extend(events.map(|event| Message::Browse(tab, Action::Drawer(event))));
+        }
+        if let Some(by) = env("PLANCIA_SIDEWAYS").and_then(|v| v.parse::<f32>().ok()) {
+            // A sideways turn of the wheel, as far as the table goes.
+            let wheel = plancia_ui::table::Sideways::Wheel { x: -by, y: 0.0, max: by };
+            steps.push(Message::Browse(tab, Action::Sideways(wheel)));
+            steps.push(Message::Browse(tab, Action::TableHover(true)));
         }
         if let Some(search) = env("PLANCIA_PICKER") {
             let pick = |event| Message::Browse(tab, Action::Namespaces(event));

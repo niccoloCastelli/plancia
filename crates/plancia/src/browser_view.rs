@@ -384,6 +384,8 @@ impl App {
                 })
                 .on_hover(move |hovered| Message::Browse(id, Action::TableHover(hovered)))
                 .hovered(list.is_hovered())
+                .sideways(list.sideways, list.is_dragged_sideways())
+                .on_sideways(move |event| Message::Browse(id, Action::Sideways(event)))
                 .on_resize(move |column, event| Message::Browse(id, Action::Resize(column, event)))
                 .focused(focused)
                 .ring(list.current_position().filter(|_| ring))

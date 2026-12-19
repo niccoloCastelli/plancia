@@ -234,6 +234,7 @@ M0 and M1 are done (19 December 2026). M2 is next.
   - *Selection.* One or several rows: a press, Ctrl and Shift presses, Ctrl+A, Shift with the arrows. The header says how many are selected, with a button to clear. Escape closes the side panel, then clears the selection.
   - *Keyboard.* The table is a region of the focus the shell keeps, reached with Tab or F6 or by pressing a row. Up, Down, Home and End move the selection without opening the side panel (an open panel follows); Enter opens it and takes the keyboard there. The focus ring shows on the current row only after a key was used. There is no type-ahead.
   - *Columns.* Dragging the edge of a header resizes its column (48 to 900 px), a double click fits it to its content, and the button in the view header chooses which columns show; the name cannot be hidden. Widths and visibility are remembered per kind.
+  - *Sideways.* Columns that share the free room have a smallest useful width (the name 160 px, a namespace 76 px, others 64 px). A table too narrow for its columns keeps their widths and scrolls sideways: the sharing columns then take a roomier width (220, 150 and 130 px), the name stays in place and the others move under its edge, header and rows together. A sideways turn of the wheel or a swipe moves it, a turn with Shift held does too, and a scrollbar shows along the bottom while the pointer is on the table. Sorting, resizing, selection, the row menu and the keyboard work the same when scrolled; moving through rows with the keyboard does not move the table sideways. When the columns fit there is no bar and they share the room as before.
   - *Live updates.* While the pointer is on the table, rows keep their place and the scroll position does not jump: a changed row updates where it is, a new row that would land in view waits behind an "N new" line under the header (pressing it lets them in), and a deleted row stays, dimmed and marked Deleted. The next sort, or the pointer leaving, puts everything in order.
   - *Context menu.* Right click, the Menu key or Shift+F10: copy the name, the namespaced name, and a read-only kubectl command with the context and namespace spelled out. A row outside the selection is selected first. Destructive entries, when M3 adds them, hover on the soft danger colour.
   - *Cells.* Text is cut with an ellipsis by an estimate of its width with the whole text in a tooltip, and numbers use the monospace face (see the iced differences below). The text of a cell cannot be selected; the context menu copies.
@@ -253,6 +254,7 @@ The general differences are in [design-review-1.md](design-review-1.md#where-the
 - No font features: numbers are set in the monospace face in place of tabular figures.
 - Only text fields have focus. The table, the side panel and their rows take keys through the shell's focus regions, and the drawer's edge cannot be focused by itself, so Left and Right act while the side panel has the keyboard and no text field took the key.
 - Text can be selected only in an editor widget: the YAML and property values are read-only editors, table cells are not selectable.
+- A scrollable cannot keep one column in place, and a row laid out in less room than it needs is squeezed. The table therefore scrolls sideways with a small widget of its own that lays a row out at its full width, moves it and cuts it at the edge of the name column; its scrollbar is drawn by the table. Shift with the wheel reaches the table because the wheel is heard inside the list, before the list's own scrollable.
 - A key reaches the pop-ups of a view (namespace checklist, column chooser, row menu) before the shell's shortcuts and the focused region, so one key never acts twice.
 
 ### Deferred after design review 1
@@ -262,6 +264,7 @@ The general differences are in [design-review-1.md](design-review-1.md#where-the
 - Column layouts and the namespace choice are not written to the settings file; they last while the app runs.
 - In the YAML view: a fill on the hovered line and a fold chip that can be pressed.
 - One frame of about 48 ms in most 10 second scroll runs is unexplained. It appears with and without changes arriving, at a random point, while building the view stays near 0.04 ms a frame; the benchmark prints which frames were slow.
+- Building the view takes about 0.12 ms a frame since the left menu measures its labels with the font to cut them (it was 0.04 ms); with the menu collapsed it is 0.02 ms. A cache of the cut labels would bring it back.
 
 ### Measurements
 

@@ -37,6 +37,9 @@ use crate::{focus, font, scroll, style, tip, widget};
 const OVERSCAN: usize = 6;
 /// The narrowest a column that shares the free width is drawn.
 const MIN_FILL: f32 = 48.0;
+/// How far one line of the wheel moves the table sideways, as iced's
+/// scrollable moves for it.
+const WHEEL_LINE: f32 = 60.0;
 /// The mean advance of a character of the UI font, as a share of its
 /// size, a little on the wide side so that cut text never overflows.
 const UI_ADVANCE: f32 = 0.53;
@@ -67,17 +70,28 @@ pub struct Column {
     /// The least a column that shares the free room gets, when the table
     /// is too narrow for all of them: the columns after it are cut off.
     pub min: f32,
+    /// The width such a column takes once the table scrolls sideways
+    /// anyway: there is no reason to squeeze it then.
+    pub roomy: f32,
 }
 
 impl Column {
     pub fn new(title: impl Into<String>, width: ColumnWidth) -> Self {
-        Self { title: title.into(), width, align: Align::Left, min: MIN_FILL }
+        Self { title: title.into(), width, align: Align::Left, min: MIN_FILL, roomy: MIN_FILL }
     }
 
     /// A column that keeps at least `min` pixels in a narrow table, e.g.
     /// the name, which says which row it is.
     pub fn at_least(mut self, min: f32) -> Self {
         self.min = min.max(MIN_FILL);
+        self.roomy = self.roomy.max(self.min);
+        self
+    }
+
+    /// The width a column that shares the free room takes in a table that
+    /// scrolls sideways, where its content should read whole.
+    pub fn roomy(mut self, width: f32) -> Self {
+        self.roomy = width.max(self.min);
         self
     }
 
@@ -169,6 +183,87 @@ pub fn separator_x(widths: &[f32], index: usize) -> f32 {
     SPACE_3 + widths[..=index].iter().sum::<f32>() + index as f32 * SPACE_3
 }
 
+/// What moves a table sideways. `max` is the furthest it can go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sideways {
+    /// The wheel turned over the rows by this many pixels each way. A
+    /// sideways turn, or any turn with Shift held, moves the table.
+    Wheel { x: f32, y: f32, max: f32 },
+    /// The scrollbar was pressed: a drag starts.
+    Grab,
+    /// The pointer is at `x` while dragging; the table moves `scale`
+    /// pixels for each pixel of the pointer.
+    Drag { x: f32, scale: f32, max: f32 },
+    /// The button was released.
+    Drop,
+}
+
+impl Sideways {
+    /// The offset after this, from `offset`. `shift` is whether Shift is
+    /// held; `drag` is the application's memory of the drag in progress:
+    /// where the pointer was when it started and the offset then.
+    pub fn apply(self, offset: f32, shift: bool, drag: &mut Option<(Option<f32>, f32)>) -> f32 {
+        match self {
+            // The wheel reports how far the content moves, so the offset
+            // goes the other way.
+            Sideways::Wheel { x, y, max } => {
+                let turn = if x != 0.0 {
+                    x
+                } else if shift {
+                    y
+                } else {
+                    0.0
+                };
+                (offset.min(max) - turn).clamp(0.0, max)
+            }
+            Sideways::Grab => {
+                *drag = Some((None, offset));
+                offset
+            }
+            Sideways::Drag { x, scale, max } => match drag {
+                Some((anchor, start)) => {
+                    let anchor = *anchor.get_or_insert(x);
+                    (start.min(max) + (x - anchor) * scale).clamp(0.0, max)
+                }
+                None => offset,
+            },
+            Sideways::Drop => {
+                *drag = None;
+                offset
+            }
+        }
+    }
+}
+
+/// How a table `total` pixels wide lays out columns `widths` wide: whole,
+/// or with the first in place and the rest scrolling sideways.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Span {
+    /// The room the columns after the first have, and how wide they are
+    /// with the padding that ends the row.
+    pub view: f32,
+    pub content: f32,
+}
+
+impl Span {
+    pub fn new(widths: &[f32], total: f32) -> Self {
+        let first = widths.first().copied().unwrap_or(0.0);
+        let rest = &widths[widths.len().min(1)..];
+        let content = rest.iter().sum::<f32>() + rest.len().saturating_sub(1) as f32 * SPACE_3 + SPACE_3;
+        Self { view: (total - SPACE_3 - first - SPACE_3).max(0.0), content }
+    }
+
+    /// Whether the columns do not fit, so the table scrolls sideways.
+    pub fn scrolls(&self) -> bool {
+        self.content > self.view + 0.5
+    }
+
+    /// The furthest the table scrolls sideways.
+    pub fn max(&self) -> f32 {
+        (self.content - self.view).max(0.0)
+    }
+}
+
 /// Whether a list `content` pixels long seen through `viewport` pixels is
 /// so long that the thumb of a plain scrollbar would be shorter than
 /// [`scroll::MIN_THUMB`]: the table then draws the thumb itself.
@@ -191,16 +286,53 @@ pub fn visible_rows(offset: f32, height: f32, rows: usize) -> Range<usize> {
 /// fixed columns as given, the rest shared out by portion.
 pub fn column_widths(columns: &[Column], total: f32) -> Vec<f32> {
     let gaps = columns.len().saturating_sub(1) as f32 * SPACE_3;
-    let fixed: f32 = columns.iter().map(|c| if let ColumnWidth::Fixed(w) = c.width { w } else { 0.0 }).sum();
-    let portions: u32 = columns.iter().map(|c| if let ColumnWidth::Fill(p) = c.width { p as u32 } else { 0 }).sum();
-    let share = ((total - 2.0 * SPACE_3 - gaps - fixed) / portions.max(1) as f32).max(0.0);
-    columns
-        .iter()
-        .map(|c| match c.width {
-            ColumnWidth::Fixed(width) => width,
-            ColumnWidth::Fill(portion) => (portion as f32 * share).max(c.min),
-        })
-        .collect()
+    let mut widths: Vec<Option<f32>> =
+        columns.iter().map(|c| if let ColumnWidth::Fixed(width) = c.width { Some(width) } else { None }).collect();
+    // A column whose share would be under its minimum takes the minimum,
+    // and the others share what is left: again, until none falls short.
+    loop {
+        let taken: f32 = widths.iter().flatten().sum();
+        let portions: u32 = columns
+            .iter()
+            .zip(&widths)
+            .map(|(c, width)| match (c.width, width) {
+                (ColumnWidth::Fill(portion), None) => portion as u32,
+                _ => 0,
+            })
+            .sum();
+        let share = ((total - 2.0 * SPACE_3 - gaps - taken) / portions.max(1) as f32).max(0.0);
+        let mut short = false;
+        for (c, width) in columns.iter().zip(&mut widths) {
+            if let (ColumnWidth::Fill(portion), None) = (c.width, &width)
+                && portion as f32 * share < c.min
+            {
+                *width = Some(c.min);
+                short = true;
+            }
+        }
+        if !short {
+            let shared: Vec<f32> = columns
+                .iter()
+                .zip(widths)
+                .map(|(c, width)| match (c.width, width) {
+                    (_, Some(width)) => width,
+                    (ColumnWidth::Fill(portion), None) => portion as f32 * share,
+                    (ColumnWidth::Fixed(width), None) => width,
+                })
+                .collect();
+            if !Span::new(&shared, total).scrolls() {
+                return shared;
+            }
+            // Even at their minimum the columns do not fit: the table
+            // scrolls sideways, and the sharing columns take their roomy
+            // width instead of being squeezed for nothing.
+            return columns
+                .iter()
+                .zip(shared)
+                .map(|(c, width)| if matches!(c.width, ColumnWidth::Fill(_)) { c.roomy.max(width) } else { width })
+                .collect();
+        }
+    }
 }
 
 /// `value` as it fits in `width` pixels at `advance` pixels a character:
@@ -250,6 +382,11 @@ pub struct Table<'a, M> {
     on_hover: Option<Rc<dyn Fn(bool) -> M + 'a>>,
     /// The pointer is over the table: the scrollbar shows.
     hovered: bool,
+    /// How far the columns after the first are scrolled sideways.
+    sideways: f32,
+    /// The sideways scrollbar is being dragged.
+    sideways_dragging: bool,
+    on_sideways: Option<Rc<dyn Fn(Sideways) -> M + 'a>>,
     /// Draw bars in place of rows: the first list is still being read.
     loading: bool,
     /// Draw a line along the top: the list is being read again.
@@ -287,6 +424,9 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             notice: None,
             on_hover: None,
             hovered: false,
+            sideways: 0.0,
+            sideways_dragging: false,
+            on_sideways: None,
             loading: false,
             refreshing: false,
             id: None,
@@ -375,6 +515,25 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
         self
     }
 
+    /// How far the table is scrolled sideways, in pixels. A table whose
+    /// columns do not fit its width keeps their widths and scrolls: the
+    /// first column stays in place and the others move under its edge.
+    /// The table keeps no state, so the application holds the offset and
+    /// changes it as [`Table::on_sideways`] reports; an offset past the
+    /// end is drawn as the end.
+    pub fn sideways(mut self, offset: f32, dragging: bool) -> Self {
+        self.sideways = offset.max(0.0);
+        self.sideways_dragging = dragging;
+        self
+    }
+
+    /// Called for what moves the table sideways: the wheel over its rows
+    /// and the scrollbar along its bottom.
+    pub fn on_sideways(mut self, f: impl Fn(Sideways) -> M + 'a) -> Self {
+        self.on_sideways = Some(Rc::new(f));
+        self
+    }
+
     /// Whether the pointer is over the table, as [`Table::on_hover`] last
     /// said. A very long list draws its own scrollbar thumb, which like
     /// every scrollbar shows only under the pointer.
@@ -451,6 +610,9 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             dimmed,
             notice,
             hovered,
+            sideways,
+            sideways_dragging,
+            on_sideways,
             on_hover,
             loading,
             refreshing,
@@ -466,9 +628,24 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
 
         responsive(move |size| {
             let widths = column_widths(columns, size.width);
+            // Columns that do not fit keep their widths: the first stays
+            // and the others scroll sideways under its edge.
+            let span = Span::new(&widths, size.width);
+            let shift = sideways.min(span.max());
+            let line_of = move |cells: Vec<Element<'a, M>>| -> iced::widget::Row<'a, M> {
+                if !span.scrolls() {
+                    return row(cells).spacing(SPACE_3).padding(padding);
+                }
+                let mut cells = cells.into_iter();
+                let first = cells.next().unwrap_or_else(|| Space::new().into());
+                let rest: Element<'a, M> = row(cells).spacing(SPACE_3).into();
+                row![first, slide(rest, shift, span.view)]
+                    .spacing(SPACE_3)
+                    .padding(Padding { left: SPACE_3, ..Padding::ZERO })
+            };
 
             // The header stays in place above the scrolling rows.
-            let mut header = row![].spacing(SPACE_3).padding(padding).height(TABLE_HEADER_HEIGHT);
+            let mut header: Vec<Element<'a, M>> = Vec::with_capacity(columns.len());
             for (index, (column, width)) in columns.iter().zip(&widths).enumerate() {
                 let sorted = sort.filter(|s| s.column == index);
                 let title = text(column.title.to_uppercase())
@@ -539,8 +716,9 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     }
                     None => container(title).width(*width).clip(true).into(),
                 };
-                header = header.push(cell);
+                header.push(cell);
             }
+            let header = line_of(header).height(TABLE_HEADER_HEIGHT);
             let header = container(header).width(Length::Fill).style(style::table_head(theme));
             // The edge under the header: a hairline, or the refresh line.
             let edge: Element<'a, M> = if refreshing {
@@ -552,18 +730,19 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 let fit = ((size.height - TABLE_HEADER_HEIGHT) / ROW_HEIGHT).floor().max(1.0) as usize;
                 let mut bars = column![];
                 for index in 0..fit {
-                    let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
+                    let mut line: Vec<Element<'a, M>> = Vec::with_capacity(columns.len());
                     for (at, (column, width)) in columns.iter().zip(&widths).enumerate() {
                         // Bars of varied length, the same on every draw.
                         let share = [0.72, 0.5, 0.86, 0.6, 0.44][(index * 3 + at) % 5];
                         let bar = container(Space::new()).width(width * share).height(8).style(style::skeleton(theme));
                         let end = Padding { right: end_gap(column.align), ..Padding::ZERO };
                         let cell = container(bar).width(*width).padding(end);
-                        line = line.push(match column.align {
-                            Align::Left => cell,
-                            Align::Right => cell.align_right(*width),
+                        line.push(match column.align {
+                            Align::Left => cell.into(),
+                            Align::Right => cell.align_right(*width).into(),
                         });
                     }
+                    let line = line_of(line).align_y(Alignment::Center);
                     bars =
                         bars.push(container(line).center_y(ROW_HEIGHT - BORDER_WIDTH)).push(widget::divider_h(theme));
                 }
@@ -576,7 +755,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             let mut list = column![Space::new().height(above)];
             for index in range {
                 let state = RowState { selected: selected(index), focused };
-                let mut line = row![].spacing(SPACE_3).padding(padding).align_y(Alignment::Center);
+                let mut line: Vec<Element<'a, M>> = Vec::with_capacity(columns.len());
                 let alpha = if dimmed(index) { DISABLED_ALPHA } else { 1.0 };
                 for ((column, width), cell) in columns.iter().zip(&widths).zip(cells(index)) {
                     let gap = end_gap(column.align);
@@ -587,11 +766,12 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                         Align::Right => cell.align_right(Length::Fill),
                     };
                     let cell = container(cell).width(*width).padding(end);
-                    line = line.push(match column.align {
-                        Align::Left => cell,
-                        Align::Right => cell.align_right(*width),
+                    line.push(match column.align {
+                        Align::Left => cell.into(),
+                        Align::Right => cell.align_right(*width).into(),
                     });
                 }
+                let line = line_of(line).align_y(Alignment::Center);
                 // The fill and the hairline under it make up ROW_HEIGHT.
                 let fill = button(container(line).center_y(Length::Fill))
                     .width(Length::Fill)
@@ -612,6 +792,24 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 list = list.push(column![line, widget::divider_h(theme)]);
             }
             list = list.push(Space::new().height(below));
+            // The wheel over the rows is reported for the application to
+            // move the columns on a sideways turn, or on one with Shift.
+            // It is only overheard: the scrollable around the rows must
+            // still get it, to scroll up and down. (A mouse area would
+            // keep the wheel to itself and the list would stand still.)
+            let list: Element<'a, M> = match on_sideways.clone().filter(|_| span.scrolls()) {
+                Some(on_sideways) => overhear_wheel(
+                    list.into(),
+                    Box::new(move |delta| {
+                        let (x, y) = match delta {
+                            iced::mouse::ScrollDelta::Lines { x, y } => (x * WHEEL_LINE, y * WHEEL_LINE),
+                            iced::mouse::ScrollDelta::Pixels { x, y } => (x, y),
+                        };
+                        on_sideways(Sideways::Wheel { x, y, max: span.max() })
+                    }),
+                ),
+                None => list.into(),
+            };
             // In a very long list the thumb of iced's scrollbar shrinks to
             // a sliver. Its bar then stays in use but unseen, and a thumb
             // of at least the minimum length is drawn over it.
@@ -652,6 +850,33 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             } else {
                 body.into()
             };
+            // The sideways scrollbar lies along the bottom, under the
+            // columns that scroll, while the pointer is on the table.
+            let bar = on_sideways.clone().filter(|_| span.scrolls() && (hovered || sideways_dragging));
+            let body: Element<'a, M> = match bar {
+                Some(on_sideways) => {
+                    let track = (span.view - scroll::WIDTH - SPACE_1).max(0.0);
+                    let (start, length) = scroll::thumb(span.view, span.content, shift, track).unwrap_or((0.0, track));
+                    let show = if sideways_dragging { scroll::Show::Active } else { scroll::Show::Resting };
+                    let color = scroll::thumb_color(theme, show);
+                    let thumb =
+                        container(Space::new()).width(length).height(scroll::WIDTH).style(move |_| container::Style {
+                            background: color.map(Into::into),
+                            border: iced::border::rounded(RADIUS_FULL),
+                            ..container::Style::default()
+                        });
+                    let rail = mouse_area(
+                        container(row![Space::new().width(start), thumb])
+                            .width(track)
+                            .padding(Padding::from([2.0, 0.0])),
+                    )
+                    .on_press(on_sideways(Sideways::Grab));
+                    let left = size.width - span.view;
+                    let placed = container(rail).padding(Padding { left, ..Padding::ZERO }).align_bottom(Length::Fill);
+                    iced::widget::stack![body, placed].into()
+                }
+                None => body,
+            };
             // The pointer is reported in the table's own coordinates.
             let body: Element<'a, M> = match on_pointer.clone() {
                 Some(on_pointer) => mouse_area(body)
@@ -672,6 +897,22 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             let table: Element<'a, M> = table.push(body).into();
             let table: Element<'a, M> = match on_hover.clone() {
                 Some(on_hover) => mouse_area(table).on_enter(on_hover(true)).on_exit(on_hover(false)).into(),
+                None => table,
+            };
+            // While the sideways scrollbar is dragged the whole table
+            // follows the pointer too.
+            let table: Element<'a, M> = match on_sideways.clone().filter(|_| sideways_dragging && span.scrolls()) {
+                Some(on_sideways) => {
+                    let track = (span.view - scroll::WIDTH - SPACE_1).max(0.0);
+                    let length =
+                        scroll::thumb(span.view, span.content, shift, track).map_or(track, |(_, length)| length);
+                    let scale = if track > length { span.max() / (track - length) } else { 0.0 };
+                    let release = on_sideways(Sideways::Drop);
+                    let tracker = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                        .on_release(release)
+                        .on_move(move |point| on_sideways(Sideways::Drag { x: point.x, scale, max: span.max() }));
+                    iced::widget::stack![table, tracker].into()
+                }
                 None => table,
             };
             // While a column is dragged the whole table follows the
@@ -735,6 +976,255 @@ fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>, width: f32, alpha: f32
     }
 }
 
+/// `content`, with every turn of the wheel over it reported through
+/// `on_wheel` and left for the widgets around it to use.
+fn overhear_wheel<'a, M: 'a>(
+    content: Element<'a, M>,
+    on_wheel: Box<dyn Fn(iced::mouse::ScrollDelta) -> M + 'a>,
+) -> Element<'a, M> {
+    Element::new(Overhear { content, on_wheel })
+}
+
+struct Overhear<'a, M> {
+    content: Element<'a, M>,
+    on_wheel: Box<dyn Fn(iced::mouse::ScrollDelta) -> M + 'a>,
+}
+
+impl<M> iced::advanced::Widget<M, iced::Theme, iced::Renderer> for Overhear<'_, M> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.as_widget_mut().operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, M>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+        // Published, never captured: the wheel goes on to the scrollable.
+        if let iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) = event
+            && cursor.is_over(layout.bounds())
+            && cursor.is_over(*viewport)
+        {
+            shell.publish((self.on_wheel)(*delta));
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
+/// `content` laid out as wide as it wants and moved `offset` pixels to
+/// the left, seen through a window `width` pixels wide: what scrolls a
+/// row of cells sideways. Nothing outside the window is drawn or hears
+/// the pointer.
+fn slide<'a, M: 'a>(content: Element<'a, M>, offset: f32, width: f32) -> Element<'a, M> {
+    Element::new(Slide { content, offset, width })
+}
+
+struct Slide<'a, M> {
+    content: Element<'a, M>,
+    offset: f32,
+    width: f32,
+}
+
+impl<M> Slide<'_, M> {
+    /// The pointer as the content may see it: away when it is outside
+    /// the window, so a cell scrolled out of view cannot be pressed.
+    fn pointer(layout: iced::advanced::Layout<'_>, cursor: iced::mouse::Cursor) -> iced::mouse::Cursor {
+        if cursor.is_over(layout.bounds()) { cursor } else { iced::mouse::Cursor::Unavailable }
+    }
+}
+
+impl<M> iced::advanced::Widget<M, iced::Theme, iced::Renderer> for Slide<'_, M> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(Length::Fixed(self.width), Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        use iced::advanced::layout::{Limits, Node};
+        // The content is as wide as its cells: never squeezed.
+        let room = iced::Size::new(f32::INFINITY, limits.max().height);
+        let content = self
+            .content
+            .as_widget_mut()
+            .layout(tree, renderer, &Limits::new(iced::Size::ZERO, room))
+            .move_to(Point::new(-self.offset, 0.0));
+        let height = content.size().height;
+        Node::with_children(iced::Size::new(self.width.min(limits.max().width), height), vec![content])
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        let Some(window) = layout.bounds().intersection(viewport) else { return };
+        let Some(content) = layout.children().next() else { return };
+        let cursor = Self::pointer(layout, cursor);
+        renderer.with_layer(window, |renderer| {
+            self.content.as_widget().draw(tree, renderer, theme, style, content, cursor, &window);
+        });
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        if let Some(content) = layout.children().next() {
+            self.content.as_widget_mut().operate(tree, content, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, M>,
+        viewport: &iced::Rectangle,
+    ) {
+        let Some(content) = layout.children().next() else { return };
+        let cursor = Self::pointer(layout, cursor);
+        self.content.as_widget_mut().update(tree, event, content, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        let Some(content) = layout.children().next() else { return iced::mouse::Interaction::None };
+        let cursor = Self::pointer(layout, cursor);
+        self.content.as_widget().mouse_interaction(tree, content, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        let content = layout.children().next()?;
+        self.content.as_widget_mut().overlay(tree, content, renderer, viewport, translation)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -765,9 +1255,18 @@ mod tests {
         // Too narrow for everything: shared columns keep a minimum.
         assert_eq!(column_widths(&columns, 100.0), [MIN_FILL, MIN_FILL, 76.0]);
         // A name keeps its minimum when the table is too narrow.
-        let named =
-            [Column::new("Name", ColumnWidth::Fill(3)).at_least(160.0), Column::new("Age", ColumnWidth::Fixed(76.0))];
-        assert_eq!(column_widths(&named, 100.0), [160.0, 76.0]);
+        let named = [
+            Column::new("Name", ColumnWidth::Fill(3)).at_least(160.0).roomy(220.0),
+            Column::new("Node", ColumnWidth::Fill(1)).at_least(70.0).roomy(120.0),
+            Column::new("Age", ColumnWidth::Fixed(76.0)),
+        ];
+        // Room for the minimums and more: shared three to one.
+        assert_eq!(column_widths(&named, 524.0), [300.0, 100.0, 76.0]);
+        // A share under a minimum: that column takes it, the other the rest.
+        assert_eq!(column_widths(&named, 364.0), [170.0, 70.0, 76.0]);
+        // Too narrow for the minimums: the table scrolls, with roomy columns.
+        assert_eq!(column_widths(&named, 300.0), [220.0, 120.0, 76.0]);
+        assert!(Span::new(&column_widths(&named, 300.0), 300.0).scrolls());
         assert_eq!(columns[2].align, Align::Right);
 
         let (whole, cut) = fit(Cow::Borrowed("web-1"), 100.0, 7.0);

@@ -593,3 +593,181 @@ fn banners_start_with_a_capital_and_the_current_chip_is_neutral() -> Result<(), 
     assert_eq!((bounds.x, bounds.width), (0.0, 260.0), "the field takes the whole width, the icon lies in it");
     Ok(())
 }
+
+/// A table whose columns do not fit scrolls sideways: the first column
+/// stays, the others and their headers move together, and everything in
+/// it still answers where it is drawn.
+#[test]
+fn a_table_wider_than_its_room_scrolls_sideways() -> Result<(), Error> {
+    use plancia_ui::space::SPACE_3;
+    use plancia_ui::table::{Resize, Sideways, Span, column_widths};
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Did {
+        Select(usize),
+        Resize(usize, Resize),
+        Sideways(Sideways),
+    }
+    let columns = [
+        Column::new("Name", ColumnWidth::Fixed(200.0)),
+        Column::new("Node", ColumnWidth::Fixed(200.0)),
+        Column::new("Zone", ColumnWidth::Fixed(200.0)),
+        Column::new("Image", ColumnWidth::Fixed(200.0)),
+    ];
+    let cells = |row: usize| {
+        vec![
+            Cell::Text(format!("pod-{row}").into()),
+            Cell::Text(format!("node-{row}").into()),
+            Cell::Text(format!("zone-{row}").into()),
+            Cell::Text(format!("image-{row}").into()),
+        ]
+    };
+    let table = |width: f32, offset: f32| -> Element<'_, Did> {
+        let table = Table::new(Theme::dark(), &columns, 6, cells)
+            .sideways(offset, false)
+            .hovered(true)
+            .on_select(Did::Select)
+            .on_resize(Did::Resize)
+            .on_sideways(Did::Sideways)
+            .view();
+        iced::widget::container(table).width(width).height(400).into()
+    };
+    let x_of = |ui: &mut Simulator<'_, Did>, text: &str| ui.find(text).map(|found| found.bounds().x);
+
+    // Wide enough: nothing scrolls, and an offset left over changes nothing.
+    let widths = column_widths(&columns, 900.0);
+    assert!(!Span::new(&widths, 900.0).scrolls());
+    let mut fits = simulator(table(900.0, 0.0));
+    let mut stale = simulator(table(900.0, 120.0));
+    for text in ["NAME", "IMAGE", "pod-2", "image-2"] {
+        assert_eq!(x_of(&mut fits, text)?, x_of(&mut stale, text)?, "{text} stays where it is");
+    }
+    assert_eq!(x_of(&mut fits, "IMAGE")?, SPACE_3 + 3.0 * (200.0 + SPACE_3), "nothing is cut or squeezed");
+
+    // In 500 px the columns keep their widths and the table scrolls.
+    let span = Span::new(&column_widths(&columns, 500.0), 500.0);
+    assert!(span.scrolls());
+    assert_eq!(span.max(), 3.0 * 200.0 + 3.0 * SPACE_3 - (500.0 - 200.0 - 2.0 * SPACE_3));
+    let mut start = simulator(table(500.0, 0.0));
+    let mut moved = simulator(table(500.0, 150.0));
+    for text in ["NAME", "pod-2"] {
+        assert_eq!(x_of(&mut start, text)?, x_of(&mut moved, text)?, "the first column stays");
+    }
+    for text in ["NODE", "ZONE", "node-2", "zone-2"] {
+        let (before, after) = (x_of(&mut start, text)?, x_of(&mut moved, text)?);
+        assert_eq!(before - after, 150.0, "{text} moved with the table, header and cells alike");
+    }
+    // Past the end is drawn as the end.
+    let mut end = simulator(table(500.0, 5000.0));
+    assert_eq!(x_of(&mut start, "IMAGE")? - x_of(&mut end, "IMAGE")?, span.max());
+
+    // Scrolled, a press on a row selects that row.
+    let mut ui = simulator(table(500.0, 150.0));
+    ui.click("zone-3")?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Did::Select(3)]);
+
+    // The handle at the right edge of a scrolled column resizes that column.
+    let mut ui = simulator(table(500.0, 150.0));
+    let zone = ui.find("ZONE")?.bounds();
+    ui.point_at(iced::Point::new(zone.x + 200.0 - 3.0, zone.y + 4.0));
+    let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Did::Resize(2, Resize::Grab(200.0))]);
+
+    // A header scrolled under the first column cannot be pressed there.
+    let mut ui = simulator(table(500.0, 150.0));
+    let node = ui.find("NODE")?.bounds();
+    assert!(node.x < SPACE_3 + 200.0, "the Node header starts under the name column");
+    ui.point_at(iced::Point::new(node.x + 2.0, node.y + 4.0));
+    let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+    let hit: Vec<Did> = ui.into_messages().collect();
+    assert!(!hit.iter().any(|did| matches!(did, Did::Resize(1, _))), "{hit:?}");
+
+    // The wheel over the rows is reported, with how far the table can go.
+    let mut ui = simulator(table(500.0, 0.0));
+    let row = ui.find("pod-2")?.bounds();
+    ui.point_at(row.center());
+    let _ = ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: -40.0, y: 0.0 },
+    })]);
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Did::Sideways(Sideways::Wheel { x: -40.0, y: 0.0, max: span.max() })]
+    );
+
+    // What the application does with it: a sideways turn moves the
+    // table, a plain turn does not, one with Shift does; a drag of the
+    // bar moves it by the scale, within its ends.
+    let mut drag = None;
+    let wheel = |x, y| Sideways::Wheel { x, y, max: 300.0 };
+    assert_eq!(wheel(-40.0, 0.0).apply(0.0, false, &mut drag), 40.0);
+    assert_eq!(wheel(0.0, -60.0).apply(40.0, false, &mut drag), 40.0, "up and down is the list's");
+    assert_eq!(wheel(0.0, -60.0).apply(40.0, true, &mut drag), 100.0);
+    assert_eq!(wheel(-900.0, 0.0).apply(40.0, false, &mut drag), 300.0);
+    assert_eq!(Sideways::Grab.apply(100.0, false, &mut drag), 100.0);
+    assert_eq!(Sideways::Drag { x: 400.0, scale: 2.0, max: 300.0 }.apply(100.0, false, &mut drag), 100.0);
+    assert_eq!(Sideways::Drag { x: 430.0, scale: 2.0, max: 300.0 }.apply(100.0, false, &mut drag), 160.0);
+    assert_eq!(Sideways::Drag { x: 100.0, scale: 2.0, max: 300.0 }.apply(160.0, false, &mut drag), 0.0);
+    assert_eq!(Sideways::Drop.apply(0.0, false, &mut drag), 0.0);
+    assert!(drag.is_none());
+    Ok(())
+}
+
+/// The wheel over the rows scrolls the list up and down, whether or not
+/// the table also scrolls sideways, and over the first column as over the
+/// others. (The table once kept the wheel to itself when it scrolled
+/// sideways, and the list stood still.)
+#[test]
+fn the_wheel_scrolls_the_rows_of_a_table() -> Result<(), Error> {
+    use plancia_ui::table::Sideways;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Did {
+        Scrolled(f32),
+        Sideways(Sideways),
+        Select(usize),
+    }
+    let columns = [
+        Column::new("Name", ColumnWidth::Fixed(200.0)),
+        Column::new("Node", ColumnWidth::Fixed(200.0)),
+        Column::new("Zone", ColumnWidth::Fixed(200.0)),
+    ];
+    let cells = |row: usize| {
+        vec![
+            Cell::Text(format!("pod-{row}").into()),
+            Cell::Text(format!("node-{row}").into()),
+            Cell::Text(format!("zone-{row}").into()),
+        ]
+    };
+    let table = |width: f32, hovered: bool| -> Element<'_, Did> {
+        let table = Table::new(Theme::dark(), &columns, 200, cells)
+            .hovered(hovered)
+            .on_select(Did::Select)
+            .on_scroll(|offset, _height| Did::Scrolled(offset))
+            .on_sideways(Did::Sideways)
+            .view();
+        iced::widget::container(table).width(width).height(400).into()
+    };
+    let down = Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 } });
+    // 800 px: the columns fit. 400 px: the table scrolls sideways too.
+    for (width, sideways) in [(800.0, false), (400.0, true)] {
+        // With and without the scrollbars that show under the pointer.
+        for hovered in [false, true] {
+            for over in ["pod-2", "node-2"] {
+                let case = format!("{width} px wide, hovered {hovered}, the wheel over {over}");
+                let mut ui = simulator(table(width, hovered));
+                let target = ui.find(over)?.bounds();
+                ui.point_at(target.center());
+                let _ = ui.simulate([down.clone()]);
+                let did: Vec<Did> = ui.into_messages().collect();
+                let scrolled = did.iter().find_map(|did| match did {
+                    Did::Scrolled(offset) => Some(*offset),
+                    _ => None,
+                });
+                assert!(scrolled.is_some_and(|offset| offset > 0.0), "{case}: the list moves down, got {did:?}");
+                let reported = did.iter().any(|did| matches!(did, Did::Sideways(Sideways::Wheel { .. })));
+                assert_eq!(reported, sideways, "{case}: the wheel is reported only where the table scrolls sideways");
+            }
+        }
+    }
+    Ok(())
+}

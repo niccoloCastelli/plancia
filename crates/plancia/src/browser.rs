@@ -210,6 +210,10 @@ pub struct List {
     opened: std::time::Instant,
     /// The pointer is over the table: rows must not move.
     hovered: bool,
+    /// How far the table is scrolled sideways, and the drag of its
+    /// sideways scrollbar in progress.
+    pub sideways: f32,
+    sideways_drag: Option<(Option<f32>, f32)>,
     /// Rows deleted while the pointer was on the table; they stay, dimmed.
     gone: BTreeSet<ObjKey>,
     /// Rows added by the batch being applied.
@@ -244,8 +248,14 @@ fn status_column() -> f32 {
     plancia_ui::table::width_for(18, Align::Left) + plancia_ui::space::STATUS_DOT + 6.0
 }
 
-/// The least the name column gets while it shares the free room.
-const NAME_COLUMN_MIN: f32 = 180.0;
+/// For a column that shares the free room: the least it gets, and the
+/// width it takes once the table scrolls sideways anyway. The name (which
+/// stays in place then), a large column (a namespace) and a medium one.
+/// With these minimums the list of pods fits a window of the default size
+/// beside the default left menu.
+const NAME_COLUMN: (f32, f32) = (160.0, 220.0);
+const LARGE_COLUMN: (f32, f32) = (76.0, 150.0);
+const MEDIUM_COLUMN: (f32, f32) = (64.0, 130.0);
 
 /// The width of a small column, before the user resizes it.
 const SMALL_COLUMN: f32 = 76.0;
@@ -270,9 +280,15 @@ fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)>
                 (None, Size::Fill) => ColumnWidth::Fill(6),
             };
             let table_column = Column::new(column.title.clone(), width);
-            // Beside an open side panel the table is narrow: the name
-            // stays readable and the last columns are cut off.
-            let table_column = if index == 0 { table_column.at_least(NAME_COLUMN_MIN) } else { table_column };
+            // A column that shares the free room keeps at least its
+            // smallest useful width; a table too narrow for all of them
+            // scrolls sideways under the name.
+            let (least, roomy) = match column.size {
+                _ if index == 0 => NAME_COLUMN,
+                Size::Large => LARGE_COLUMN,
+                _ => MEDIUM_COLUMN,
+            };
+            let table_column = table_column.at_least(least).roomy(roomy);
             (index, if column.numeric { table_column.right() } else { table_column })
         })
         .collect()
@@ -316,6 +332,8 @@ impl List {
             refreshing: 0,
             opened: std::time::Instant::now(),
             hovered: false,
+            sideways: 0.0,
+            sideways_drag: None,
             gone: BTreeSet::new(),
             fresh: Vec::new(),
             waiting: 0,
@@ -476,6 +494,11 @@ impl List {
 
     /// The pointer came over the table or left it. When it leaves, the
     /// rows that waited join and the deleted ones go.
+    /// Whether the sideways scrollbar of the table is being dragged.
+    pub fn is_dragged_sideways(&self) -> bool {
+        self.sideways_drag.is_some()
+    }
+
     /// Whether the pointer is over the table.
     pub fn is_hovered(&self) -> bool {
         self.hovered
@@ -704,6 +727,8 @@ pub enum Action {
     Chooser(bool),
     /// The pointer came over the table or left it.
     TableHover(bool),
+    /// The wheel or the sideways scrollbar moved the table sideways.
+    Sideways(plancia_ui::table::Sideways),
     /// Let the new rows that wait join the list now.
     ShowNew,
     /// Show or hide a column, by its index among the columns of the view.
@@ -938,6 +963,7 @@ impl Browser {
                 | Action::ClearSelection
                 | Action::Resize(..)
                 | Action::TableHover(_)
+                | Action::Sideways(_)
                 | Action::ShowNew
                 | Action::Chooser(_)
                 | Action::ToggleColumn(_)
@@ -1004,6 +1030,13 @@ impl Browser {
             Action::Run(command) => self.run(command, now),
             Action::Resize(column, event) => {
                 self.resize(column, event, now);
+                Effect::None
+            }
+            Action::Sideways(event) => {
+                let shift = self.modifiers.shift();
+                if let Some(list) = &mut self.list {
+                    list.sideways = event.apply(list.sideways, shift, &mut list.sideways_drag);
+                }
                 Effect::None
             }
             Action::TableHover(hovered) => {
