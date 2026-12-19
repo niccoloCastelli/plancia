@@ -363,7 +363,7 @@ impl App {
             ),
             row![
                 Space::new().width(Length::Fill),
-                widget::text_button(t, "Close", Btn::Secondary, Some(close.clone()))
+                chrome::dialog_button(t, "Close", Btn::Secondary, self.dialog_ring(0), Some(close.clone()))
             ],
         ]
         .spacing(SPACE_4);
@@ -429,7 +429,10 @@ impl App {
             detail::section(t, "Theme", theme),
             detail::section(t, "Kubeconfig files", column![widget::muted(t, explain), files, add].spacing(SPACE_3)),
             detail::section(t, "Files", widget::key_value(t, [about_file, Field::new("Title bar", title_bar)])),
-            row![Space::new().width(Length::Fill), widget::text_button(t, "Done", Btn::Primary, Some(close.clone()))],
+            row![
+                Space::new().width(Length::Fill),
+                chrome::dialog_button(t, "Done", Btn::Primary, self.dialog_ring(0), Some(close.clone()))
+            ],
         ]
         .spacing(SPACE_4);
         chrome::modal(t, chrome::dialog(t, "Settings", 620.0, body, close.clone()), close)
@@ -448,9 +451,15 @@ impl App {
             widget::muted(t, "A lightweight native Kubernetes desktop UI."),
             widget::key_value(t, fields),
             row![
-                widget::text_button(t, "Copy source link", Btn::Secondary, Some(Message::CopyRepository)),
+                chrome::dialog_button(
+                    t,
+                    "Copy source link",
+                    Btn::Secondary,
+                    self.dialog_ring(0),
+                    Some(Message::CopyRepository)
+                ),
                 Space::new().width(Length::Fill),
-                widget::text_button(t, "Close", Btn::Primary, Some(close.clone())),
+                chrome::dialog_button(t, "Close", Btn::Primary, self.dialog_ring(1), Some(close.clone())),
             ]
             .align_y(Alignment::Center),
         ]
@@ -504,6 +513,11 @@ pub struct State {
     pub group_menu: Option<Section>,
     /// The list of keyboard shortcuts is open.
     pub shortcuts: bool,
+    /// The button of the open dialog that has focus, left to right.
+    /// `None` until a key is used: focus is then on Cancel or Close.
+    pub dialog_button: Option<usize>,
+    /// Which dialog `dialog_button` belongs to.
+    dialog_of: Option<&'static str>,
     /// The message being handled came from the keyboard, so the focus
     /// ring stays.
     from_keyboard: bool,
@@ -522,6 +536,8 @@ impl Default for State {
             dragging: false,
             group_menu: None,
             shortcuts: false,
+            dialog_button: None,
+            dialog_of: None,
             from_keyboard: false,
             menu_of: None,
             window_height: 800.0,
@@ -568,8 +584,27 @@ impl App {
             self.shell.menu_of = menu;
             self.shell.menu_row = None;
         }
+        // A dialog that just opened starts with focus on Cancel or Close.
+        let dialog = if self.shell.shortcuts {
+            Some("shortcuts")
+        } else {
+            self.dialog.map(|dialog| match dialog {
+                Dialog::Settings => "settings",
+                Dialog::About => "about",
+            })
+        };
+        if dialog != self.shell.dialog_of {
+            self.shell.dialog_of = dialog;
+            self.shell.dialog_button = self.dialog_buttons().map(|(_, cancel)| cancel);
+        }
         match (self.popup_open(), self.shell.focus.in_popup()) {
-            (true, false) => self.shell.focus.enter(POPUP),
+            (true, false) => {
+                self.shell.focus.enter(POPUP);
+                // Opened with the pointer: no ring inside until a key is used.
+                if !self.shell.from_keyboard {
+                    self.shell.focus.pointer(POPUP);
+                }
+            }
             (false, true) => self.shell.focus.leave(),
             _ => {}
         }
@@ -741,12 +776,9 @@ impl App {
                 }
             };
         }
-        // 2. A dialog keeps the keys to itself; Escape closes it.
-        if self.shell.shortcuts || self.dialog.is_some() {
-            if key == Key::Named(Named::Escape) {
-                self.shell.shortcuts = false;
-            }
-            return Task::none();
+        // 2. A dialog keeps the keys to itself.
+        if let Some(task) = self.key_in_dialog(&key, captured) {
+            return task;
         }
         // 3. Shortcuts.
         if let Some(command) = keys::command_of(&key, modifiers) {
@@ -816,6 +848,61 @@ impl App {
             | Command::Palette
             | Command::FocusFilter => Task::none(),
         }
+    }
+
+    /// The buttons of the open dialog's bottom row, left to right, as what
+    /// each does, and the position of the one that cancels or closes:
+    /// focus starts there.
+    fn dialog_buttons(&self) -> Option<(Vec<Message>, usize)> {
+        if self.shell.shortcuts {
+            return Some((vec![Message::Shell(Msg::Shortcuts(false))], 0));
+        }
+        match self.dialog? {
+            Dialog::Settings => Some((vec![Message::ShowDialog(None)], 0)),
+            Dialog::About => Some((vec![Message::CopyRepository, Message::ShowDialog(None)], 1)),
+        }
+    }
+
+    /// Whether the dialog button at `position` wears the focus ring: it
+    /// has focus and the dialog is being used with the keyboard.
+    pub fn dialog_ring(&self, position: usize) -> bool {
+        self.shell.focus.shows_ring(POPUP) && self.shell.dialog_button == Some(position)
+    }
+
+    /// Keys while a dialog is open. Tab cannot walk a dialog's controls, so
+    /// Left and Right move between the buttons of its bottom row, Enter
+    /// runs the focused one (focus starts on Cancel or Close) and Escape
+    /// cancels. `None` when no dialog is open.
+    ///
+    /// This is also where a dialog of the resource views plugs in: before
+    /// the shell's own dialogs, return `Some(task)` for it, using
+    /// `plancia_ui::chrome::dialog_key` for the same behaviour. A key a text
+    /// field took (`captured`) is left to the field.
+    fn key_in_dialog(&mut self, key: &Key, captured: bool) -> Option<Task<Message>> {
+        let (buttons, cancel) = self.dialog_buttons()?;
+        let dialog_key = match key.as_ref() {
+            Key::Named(Named::Escape) => chrome::DialogKey::Escape,
+            _ if captured => return Some(Task::none()),
+            Key::Named(Named::ArrowLeft) => chrome::DialogKey::Left,
+            Key::Named(Named::ArrowRight) => chrome::DialogKey::Right,
+            Key::Named(Named::Enter) => chrome::DialogKey::Enter,
+            _ => return Some(Task::none()),
+        };
+        let mut focused = self.shell.dialog_button.unwrap_or(cancel);
+        let outcome = chrome::dialog_key(&mut focused, buttons.len(), dialog_key);
+        self.shell.dialog_button = Some(focused);
+        Some(match outcome {
+            chrome::DialogOutcome::Moved => {
+                self.shell.focus.used_keyboard();
+                Task::none()
+            }
+            chrome::DialogOutcome::Activate(position) => self.run_from_keyboard(buttons[position].clone()),
+            chrome::DialogOutcome::Cancel => {
+                // Escape already closes the Settings and About dialogs.
+                self.shell.shortcuts = false;
+                Task::none()
+            }
+        })
     }
 
     /// Up and Down move between tiles; Enter opens the tile's cluster.

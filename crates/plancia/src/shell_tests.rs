@@ -428,3 +428,49 @@ fn the_cluster_menu_acts_on_the_cluster_on_screen() {
     assert!(app.tab(id).is_none());
     assert_eq!(app.cluster_tiles(), [("alpha", true)], "a favourite keeps its tile when closed");
 }
+
+/// In a dialog Left and Right move between the buttons of its bottom row;
+/// focus starts on Close, so Enter closes unless the user moved.
+#[test]
+fn dialog_buttons_are_walked_with_the_keyboard() {
+    let mut app = app_with(&["first.yaml"]);
+    named(&mut app, Named::Tab);
+
+    // About has [Copy source link, Close]; opened from the keyboard, the
+    // ring is on Close.
+    let _ = app.update(Message::ShowDialog(Some(crate::app::Dialog::About)));
+    named(&mut app, Named::ArrowRight);
+    assert_eq!(app.shell.dialog_button, Some(1), "focus starts on Close and Right stops there");
+    assert!(app.dialog_ring(1) && !app.dialog_ring(0));
+    named(&mut app, Named::ArrowLeft);
+    assert!(app.dialog_ring(0), "Left moves to Copy source link");
+    // Enter runs the focused button: copying leaves the dialog open.
+    named(&mut app, Named::Enter);
+    assert_eq!(app.dialog, Some(crate::app::Dialog::About));
+    named(&mut app, Named::ArrowRight);
+    named(&mut app, Named::Enter);
+    assert_eq!(app.dialog, None, "Enter on Close closes");
+    named(&mut app, Named::ArrowDown);
+    assert!(app.shell.focus.is_current(CLUSTER_BAR), "focus is back where it was");
+
+    // Enter straight after opening is Close: nothing else runs.
+    let _ = app.update(Message::ShowDialog(Some(crate::app::Dialog::About)));
+    named(&mut app, Named::Enter);
+    assert_eq!(app.dialog, None);
+
+    // Settings: Enter in its text field belongs to the field.
+    let _ = app.update(Message::ShowDialog(Some(crate::app::Dialog::Settings)));
+    let _ = app.update(Message::Shell(Msg::Key(Key::Named(Named::Enter), Modifiers::empty(), true)));
+    assert_eq!(app.dialog, Some(crate::app::Dialog::Settings));
+    named(&mut app, Named::Enter);
+    assert_eq!(app.dialog, None, "Enter outside a field presses Done");
+
+    // Opened with the pointer, a dialog shows no ring until a key is used.
+    drive(&mut app, |ui| ui.click("Help").map(drop));
+    drive(&mut app, |ui| ui.click("Keyboard shortcuts").map(drop));
+    assert!(app.shell.shortcuts && !app.dialog_ring(0));
+    named(&mut app, Named::ArrowLeft);
+    assert!(app.dialog_ring(0));
+    named(&mut app, Named::Enter);
+    assert!(!app.shell.shortcuts);
+}

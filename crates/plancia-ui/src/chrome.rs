@@ -256,6 +256,60 @@ pub fn dialog<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A key the buttons of a dialog understand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKey {
+    Left,
+    Right,
+    Enter,
+    Escape,
+}
+
+/// What a key did in a dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogOutcome {
+    /// Focus moved to another button, or stayed.
+    Moved,
+    /// Run the button at this position.
+    Activate(usize),
+    /// Close the dialog without doing anything.
+    Cancel,
+}
+
+/// Apply `key` to the row of `buttons` at the bottom of a dialog, where
+/// `focused` is the position of the button that has focus, left to right.
+/// Tab cannot walk a dialog's controls, so Left and Right move between its
+/// buttons (they stop at the ends), Enter runs the focused one and Escape
+/// cancels.
+///
+/// Start `focused` on the Cancel (or Close) button when the dialog opens.
+/// Enter then never runs a destructive action unless the user moved to it.
+pub fn dialog_key(focused: &mut usize, buttons: usize, key: DialogKey) -> DialogOutcome {
+    if buttons == 0 {
+        return if key == DialogKey::Escape { DialogOutcome::Cancel } else { DialogOutcome::Moved };
+    }
+    *focused = (*focused).min(buttons - 1);
+    match key {
+        DialogKey::Left => *focused = focused.saturating_sub(1),
+        DialogKey::Right => *focused = (*focused + 1).min(buttons - 1),
+        DialogKey::Enter => return DialogOutcome::Activate(*focused),
+        DialogKey::Escape => return DialogOutcome::Cancel,
+    }
+    DialogOutcome::Moved
+}
+
+/// A button of a dialog's bottom row, with the focus ring when it is the
+/// focused one and the dialog is being used with the keyboard.
+pub fn dialog_button<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    label: impl Into<String>,
+    kind: style::Btn,
+    ring: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    crate::focus::ring(theme, widget::text_button(theme, label, kind, on_press), ring, RADIUS_MD)
+}
+
 /// Without desktop decorations the window needs its own resize handles:
 /// thin strips along the edges and larger corners, laid over everything
 /// else. Leave this layer out while the window is maximised.
@@ -595,6 +649,31 @@ mod tests {
         assert_eq!(initials("--"), "?");
         assert_eq!(initials(""), "?");
         assert_eq!(initials("élan vital"), "ÉV");
+    }
+
+    #[test]
+    fn dialog_buttons_are_walked_with_left_and_right() {
+        // [Delete, Cancel]: focus starts on Cancel, the second button.
+        let mut focused = 1;
+        assert_eq!(dialog_key(&mut focused, 2, DialogKey::Enter), DialogOutcome::Activate(1), "Enter is Cancel");
+        assert_eq!(dialog_key(&mut focused, 2, DialogKey::Right), DialogOutcome::Moved);
+        assert_eq!(focused, 1, "Right stops at the last button");
+        assert_eq!(dialog_key(&mut focused, 2, DialogKey::Left), DialogOutcome::Moved);
+        assert_eq!(focused, 0);
+        assert_eq!(dialog_key(&mut focused, 2, DialogKey::Left), DialogOutcome::Moved);
+        assert_eq!(focused, 0, "Left stops at the first");
+        assert_eq!(
+            dialog_key(&mut focused, 2, DialogKey::Enter),
+            DialogOutcome::Activate(0),
+            "only after moving there"
+        );
+        assert_eq!(dialog_key(&mut focused, 2, DialogKey::Escape), DialogOutcome::Cancel);
+        // A position past the end is brought back; no buttons, nothing to run.
+        let mut stale = 7;
+        assert_eq!(dialog_key(&mut stale, 2, DialogKey::Enter), DialogOutcome::Activate(1));
+        let mut none = 0;
+        assert_eq!(dialog_key(&mut none, 0, DialogKey::Enter), DialogOutcome::Moved);
+        assert_eq!(dialog_key(&mut none, 0, DialogKey::Escape), DialogOutcome::Cancel);
     }
 
     #[test]

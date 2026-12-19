@@ -339,8 +339,11 @@ what iced 0.14 cannot do.
   iced draws nothing outside a field.
 - Tab moves between regions, including out of a text field: iced's text
   field does not use Tab.
-- When a menu or dialog closes, focus returns to the region it was in. The
-  rows inside a dialog (buttons, fields) are not walked with Tab.
+- When a menu or dialog closes, focus returns to the region it was in. Tab
+  does not walk the controls inside a dialog; instead Left and Right move
+  between the buttons of its bottom row, Enter runs the focused one and
+  Escape cancels. Focus starts on Cancel or Close, so Enter never runs a
+  destructive action unless the user moved to it.
 - Single letters are never taken by the shell. The shortcuts with Ctrl are;
   Ctrl+Shift+N, Ctrl+K and Ctrl+F are reserved: listed, kept free, and left
   to their owners.
