@@ -285,6 +285,11 @@ impl App {
         let current = (section == tab.section).then(|| tab.browser.current_kind()).flatten();
         let mut items = vec![MenuItem::disabled(section.label()), MenuItem::Separator];
         for group in section.kinds(catalog) {
+            // A titled set of kinds is a section of the menu.
+            if !group.title.is_empty() {
+                items.push(MenuItem::Separator);
+                items.push(MenuItem::disabled(group.title));
+            }
             for (label, kind) in group.kinds {
                 let icon = crate::icons::icon_of(&kind.kind, kind.custom);
                 let checked = current == Some(&kind);
@@ -525,6 +530,9 @@ pub enum Msg {
     ToggleSidebar,
     /// Open the menu of a group of the collapsed left menu, or close it.
     GroupMenu(Option<Section>),
+    /// Open or close a group inside a group of the left menu, by its key
+    /// in the settings (`sidebar::subgroup_key`).
+    ToggleSubgroup(String),
     /// Show or hide the list of keyboard shortcuts.
     Shortcuts(bool),
     /// The window is this tall now (for placing menus).
@@ -773,6 +781,14 @@ impl App {
             Msg::GroupMenu(section) => {
                 self.shell.group_menu = section;
                 Task::none()
+            }
+            Msg::ToggleSubgroup(key) => {
+                let open = !self.settings.is_sidebar_open(&key);
+                self.settings.set_sidebar_open(&key, open);
+                if !self.shell.from_keyboard && self.shell.focus.order().contains(&LEFT_MENU) {
+                    self.shell.focus.pointer(LEFT_MENU);
+                }
+                self.save_shell_settings()
             }
             Msg::Shortcuts(open) => {
                 self.shell.shortcuts = open;

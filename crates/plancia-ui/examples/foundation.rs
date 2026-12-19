@@ -14,6 +14,7 @@ use iced::{Element, Length, Subscription};
 use plancia_ui::chrome::{self, ClusterBarActions, ClusterTile};
 use plancia_ui::focus::{self, Focus, Region};
 use plancia_ui::menu::{self, MenuItem, MenuKey, MenuOutcome};
+use plancia_ui::nav::{self, NavChild, NavGroup, NavLeaf, NavNode};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Btn};
 use plancia_ui::tip::{self, Position};
@@ -24,6 +25,8 @@ pub const ITEMS: usize = 3;
 /// The region a pop-up menu is while it has focus.
 pub const MENU: Region = Region("menu");
 pub const WINDOW: iced::Size = iced::Size::new(1000.0, 1330.0);
+/// How wide the left menu of the page is drawn.
+pub const NESTED_WIDTH: f32 = 208.0;
 /// How tall the cluster bars of the page are drawn.
 pub const BAR_HEIGHT: f32 = 340.0;
 
@@ -300,6 +303,50 @@ impl Foundation {
         column![buttons, banner].spacing(SPACE_3).into()
     }
 
+    /// A left menu whose group holds groups: one open with its entries
+    /// one level in, one closed that holds the selected entry and is
+    /// filled for it, and one whose long name is cut. The scrollbar has
+    /// its lane left of the resize handle.
+    pub fn nested_menu(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let leaf = |label: &'static str, selected: bool| {
+            NavChild::Item(NavLeaf::new(label, Icon::by_name("component"), selected, Message::Pressed(label)))
+        };
+        let inner = |label: &'static str, open: bool, children: Vec<NavChild<Message>>| {
+            NavChild::Group(NavGroup {
+                label: label.to_string(),
+                icon: None,
+                open,
+                on_toggle: Message::Pressed(label),
+                count: Some(children.len()),
+                children,
+            })
+        };
+        let nodes = vec![
+            NavNode::Item(NavLeaf::new(
+                "Overview",
+                Icon::by_name("layout-dashboard"),
+                false,
+                Message::Pressed("Overview"),
+            )),
+            NavNode::Group(NavGroup {
+                label: "Custom Resources".to_string(),
+                icon: Icon::by_name("puzzle"),
+                open: true,
+                on_toggle: Message::Pressed("Custom Resources"),
+                count: None,
+                children: vec![
+                    inner("argoproj.io", true, vec![leaf("Applications", false), leaf("AppProjects", false)]),
+                    inner("cert-manager.io", false, vec![leaf("Certificates", true), leaf("Issuers", false)]),
+                    inner("gateway.networking.k8s.io", false, vec![leaf("Gateways", false)]),
+                ],
+            }),
+        ];
+        let menu =
+            nav::Sidebar::new(t, nodes).width(NESTED_WIDTH).on_handle(false, |_| Message::Pressed("Resize")).view();
+        container(menu).width(NESTED_WIDTH).height(BAR_HEIGHT).style(style::chrome(t)).into()
+    }
+
     /// One cluster bar: these tiles, the catalog button on top and the Add
     /// and Settings buttons at the bottom.
     pub fn cluster_bar(&self, tiles: Vec<ClusterTile<Message>>, cursor: Option<usize>) -> Element<'_, Message> {
@@ -320,7 +367,7 @@ impl Foundation {
     pub fn cluster_bars(&self) -> Element<'_, Message> {
         let t = self.theme();
         let described = |tiles, cursor, label: &'static str| {
-            column![self.cluster_bar(tiles, cursor), widget::muted(t, label)].spacing(SPACE_2).width(150)
+            column![self.cluster_bar(tiles, cursor), widget::muted(t, label)].spacing(SPACE_2).width(110)
         };
         row![
             described(few_tiles(), None, "Favourites, a divider, the others"),
@@ -371,21 +418,26 @@ impl Foundation {
                 widget::card(t, widget::heading(t, "Buttons and an error banner"), self.buttons()),
                 widget::card(t, widget::heading(t, "Logo and window icons"), self.logo()),
                 row![
-                    widget::card(
+                    container(widget::card(
                         t,
-                        widget::heading(t, "Menu"),
-                        column![
-                            menu::menu(t, card_items(), Some(1)),
-                            widget::text_button(
-                                t,
-                                "Open as a pop-up",
-                                Btn::Secondary,
-                                Some(Message::Menu(Some(iced::Point::new(420.0, 300.0))))
-                            ),
+                        widget::heading(t, "Menu, and groups inside a group of the left menu"),
+                        row![
+                            column![
+                                menu::menu(t, card_items(), Some(1)),
+                                widget::text_button(
+                                    t,
+                                    "Open as a pop-up",
+                                    Btn::Secondary,
+                                    Some(Message::Menu(Some(iced::Point::new(420.0, 300.0))))
+                                ),
+                            ]
+                            .spacing(SPACE_4),
+                            self.nested_menu(),
                         ]
                         .spacing(SPACE_4),
-                    ),
-                    widget::card(t, widget::heading(t, "Cluster bar"), self.cluster_bars()),
+                    ))
+                    .width(Length::Fill),
+                    container(widget::card(t, widget::heading(t, "Cluster bar"), self.cluster_bars())).width(430),
                 ]
                 .spacing(SPACE_4),
             ]

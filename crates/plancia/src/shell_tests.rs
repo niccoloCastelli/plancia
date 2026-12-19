@@ -759,3 +759,95 @@ fn a_shortcut_closes_an_open_menu_and_runs() {
     key(&mut app, Key::Character("b".into()), Modifiers::empty());
     assert_eq!(app.menu, Some(1), "Tab and letters do not close the menu");
 }
+
+/// Under Custom Resources every API group is a group of its own: closed
+/// at first, opened and closed one by one, remembered in the settings,
+/// and opened by going to one of its kinds.
+#[test]
+fn api_groups_of_custom_resources_open_and_close_on_their_own() {
+    use plancia_ui::nav::{NavChild, NavNode};
+
+    use crate::sidebar::subgroup_key;
+    let runtime = Runtime::new().unwrap();
+    let (_server, mut app, id) = connected(&runtime);
+    let section = Section::CustomResources;
+    let catalog = app.tab(id).unwrap().browser.catalog().unwrap().clone();
+    let groups = section.kinds(&catalog);
+    assert!(!groups.is_empty() && groups.iter().all(|group| !group.title.is_empty()), "titled sets of kinds");
+    let first = &groups[0];
+    let (first_label, first_kind) = first.kinds[0].clone();
+    let key = subgroup_key(section, &first.title);
+    assert_eq!(key, format!("custom-resources/{}", first.title));
+
+    // The inner groups of the section as (title, open, count, holds the selection).
+    let inner = |app: &App| -> Vec<(String, bool, Option<usize>, bool)> {
+        let nodes = app.sidebar_nodes(app.tab(id).unwrap());
+        let found = nodes.iter().find_map(|node| match node {
+            NavNode::Group(group) if group.label == section.label() => Some(group),
+            _ => None,
+        });
+        found
+            .expect("the section")
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                NavChild::Group(group) => Some((group.label.clone(), group.open, group.count, group.holds_selection())),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // The section open: one closed group per API group, with its count.
+    let _ = app.update(Message::ToggleGroup(section));
+    assert!(app.settings.is_sidebar_open(section.key()));
+    let shown = inner(&app);
+    assert_eq!(shown.len(), groups.len());
+    for (group, (title, open, count, _)) in groups.iter().zip(&shown) {
+        assert_eq!((title, *open, *count), (&group.title, false, Some(group.kinds.len())));
+    }
+    assert!(shows(&app, &first.title) && !shows(&app, &first_label));
+
+    // A press opens that one only, and the settings remember it.
+    drive(&mut app, |ui| ui.click(first.title.as_str()).map(drop));
+    assert!(app.settings.is_sidebar_open(&key));
+    assert!(app.settings.sidebar_open.contains(&key), "kept with the other open groups");
+    assert!(shows(&app, &first_label));
+    assert_eq!(inner(&app).iter().filter(|(_, open, ..)| *open).count(), 1);
+    drive(&mut app, |ui| ui.click(first.title.as_str()).map(drop));
+    assert!(!app.settings.is_sidebar_open(&key) && !shows(&app, &first_label));
+
+    // Going to a kind opens its group; closed again, the group shows that
+    // it holds the current kind.
+    let _ = app.update(Message::OpenKind(id, section, first_kind.clone()));
+    assert!(app.settings.is_sidebar_open(&key), "going to a kind opens its group");
+    assert_eq!(app.tab(id).unwrap().browser.current_kind(), Some(&first_kind));
+    let _ = app.update(Message::Shell(Msg::ToggleSubgroup(key.clone())));
+    assert_eq!(inner(&app)[0], (first.title.clone(), false, Some(first.kinds.len()), true));
+
+    // The keyboard: Right opens the group under the cursor, Left closes it.
+    app.shell.focus.keyboard(LEFT_MENU);
+    let nodes = app.sidebar_nodes(app.tab(id).unwrap());
+    app.shell.nav_cursor = nav::selected_row(&nodes);
+    drop(nodes);
+    named(&mut app, Named::ArrowRight);
+    assert!(app.settings.is_sidebar_open(&key), "Right opens it");
+    named(&mut app, Named::ArrowLeft);
+    assert!(!app.settings.is_sidebar_open(&key), "Left closes it");
+    assert!(app.shows_ring(LEFT_MENU));
+
+    // The settings file keeps the open groups across a restart.
+    let _ = app.update(Message::Shell(Msg::ToggleSubgroup(key.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    app.settings.save(&path).unwrap();
+    let loaded = plancia_core::Settings::load(&path).settings;
+    assert!(loaded.is_sidebar_open(&key) && loaded.is_sidebar_open(section.key()));
+
+    // Collapsed, the section's menu lists the API groups as sections.
+    let _ = app.update(Message::Shell(Msg::ToggleSidebar));
+    let _ = app.update(Message::Shell(Msg::GroupMenu(Some(section))));
+    for group in &groups {
+        assert!(shows(&app, &group.title), "{} heads its kinds in the menu", group.title);
+        assert!(shows(&app, &group.kinds[0].0));
+    }
+}

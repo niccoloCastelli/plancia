@@ -450,11 +450,14 @@ impl App {
                 Task::batch([self.run(id, effect), saved])
             }
             Message::OpenKind(id, section, kind) => {
+                // Going to a kind opens the group inside the section that lists it.
+                let inner = self.open_subgroup_of(id, section, &kind);
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 tab.section = section;
                 let effect = tab.browser.open(section, kind);
                 let saved = self.open_group(section);
-                Task::batch([self.run(id, effect), saved])
+                let saved_inner = if inner { self.save_settings() } else { Task::none() };
+                Task::batch([self.run(id, effect), saved, saved_inner])
             }
             Message::ToggleGroup(section) => {
                 let open = self.settings.is_sidebar_open(section.key());

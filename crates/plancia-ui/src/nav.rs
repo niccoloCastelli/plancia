@@ -37,11 +37,15 @@ impl<M> NavLeaf<M> {
     }
 }
 
-/// What a group holds: entries, and headings between them.
+/// What a group holds: entries, headings between them, and groups of
+/// its own, one level deep, that open and close like it does.
 #[derive(Debug, Clone)]
 pub enum NavChild<M> {
     Heading(String),
     Item(NavLeaf<M>),
+    /// A group inside the group. Its children are entries; a group
+    /// inside it is not drawn.
+    Group(NavGroup<M>),
 }
 
 /// A group that opens and closes.
@@ -52,6 +56,20 @@ pub struct NavGroup<M> {
     pub open: bool,
     pub on_toggle: M,
     pub children: Vec<NavChild<M>>,
+    /// A number shown at the right of a group inside a group, e.g. how
+    /// many entries it holds.
+    pub count: Option<usize>,
+}
+
+impl<M> NavGroup<M> {
+    /// Whether the selected entry is somewhere inside.
+    pub fn holds_selection(&self) -> bool {
+        self.children.iter().any(|child| match child {
+            NavChild::Item(item) => item.selected,
+            NavChild::Group(group) => group.holds_selection(),
+            NavChild::Heading(_) => false,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -173,9 +191,11 @@ fn leaf<'a, M: Clone + 'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowKind {
     Item,
-    /// A group row, open or closed.
+    /// A group row, open or closed; `parent` is the row of the group it
+    /// is in, for a group inside a group.
     Group {
         open: bool,
+        parent: Option<usize>,
     },
     /// An item inside the group whose row is at this index.
     Child {
@@ -191,12 +211,26 @@ fn rows<M: Clone>(nodes: &[NavNode<M>]) -> Vec<(RowKind, M)> {
             NavNode::Item(item) => rows.push((RowKind::Item, item.on_press.clone())),
             NavNode::Group(group) => {
                 let at = rows.len();
-                rows.push((RowKind::Group { open: group.open }, group.on_toggle.clone()));
-                if group.open {
-                    for child in &group.children {
-                        if let NavChild::Item(item) = child {
-                            rows.push((RowKind::Child { group: at }, item.on_press.clone()));
+                rows.push((RowKind::Group { open: group.open, parent: None }, group.on_toggle.clone()));
+                if !group.open {
+                    continue;
+                }
+                for child in &group.children {
+                    match child {
+                        NavChild::Item(item) => rows.push((RowKind::Child { group: at }, item.on_press.clone())),
+                        NavChild::Group(inner) => {
+                            let inner_at = rows.len();
+                            let kind = RowKind::Group { open: inner.open, parent: Some(at) };
+                            rows.push((kind, inner.on_toggle.clone()));
+                            if inner.open {
+                                for child in &inner.children {
+                                    if let NavChild::Item(item) = child {
+                                        rows.push((RowKind::Child { group: inner_at }, item.on_press.clone()));
+                                    }
+                                }
+                            }
                         }
+                        NavChild::Heading(_) => {}
                     }
                 }
             }
@@ -220,14 +254,35 @@ pub fn selected_row<M: Clone>(nodes: &[NavNode<M>]) -> Option<usize> {
             NavNode::Group(group) => {
                 let row = index;
                 index += 1;
+                if !group.open {
+                    if group.holds_selection() {
+                        return Some(row);
+                    }
+                    continue;
+                }
                 for child in &group.children {
-                    if let NavChild::Item(item) = child {
-                        if item.selected {
-                            return Some(if group.open { index } else { row });
-                        }
-                        if group.open {
+                    match child {
+                        NavChild::Item(item) => {
+                            if item.selected {
+                                return Some(index);
+                            }
                             index += 1;
                         }
+                        NavChild::Group(inner) => {
+                            let inner_row = index;
+                            index += 1;
+                            for child in &inner.children {
+                                if let NavChild::Item(item) = child {
+                                    if item.selected {
+                                        return Some(if inner.open { index } else { inner_row });
+                                    }
+                                    if inner.open {
+                                        index += 1;
+                                    }
+                                }
+                            }
+                        }
+                        NavChild::Heading(_) => {}
                     }
                 }
             }
@@ -248,9 +303,10 @@ pub enum NavKey {
 
 /// Apply `key` to the accordion whose keyboard row is `cursor` (an index
 /// among the visible rows). Up and Down move through visible rows; Right
-/// opens a closed group; Left closes an open group or moves to the group
-/// of an item; Enter opens the view of an item or toggles a group. Returns
-/// the message to send, if the key does more than move.
+/// opens a closed group; Left closes an open group, or moves to the group
+/// an item or a closed inner group is in; Enter opens the view of an item
+/// or toggles a group. Returns the message to send, if the key does more
+/// than move.
 pub fn handle_key<M: Clone>(cursor: &mut Option<usize>, nodes: &[NavNode<M>], key: NavKey) -> Option<M> {
     let rows = rows(nodes);
     if rows.is_empty() {
@@ -269,9 +325,10 @@ pub fn handle_key<M: Clone>(cursor: &mut Option<usize>, nodes: &[NavNode<M>], ke
         (NavKey::Down, _) => *cursor = Some((at + 1).min(last)),
         (NavKey::Up, _) => *cursor = Some(at.saturating_sub(1)),
         (NavKey::Enter, _) => return Some(message.clone()),
-        (NavKey::Right, RowKind::Group { open: false }) => return Some(message.clone()),
-        (NavKey::Right, RowKind::Group { open: true }) => *cursor = Some((at + 1).min(last)),
-        (NavKey::Left, RowKind::Group { open: true }) => return Some(message.clone()),
+        (NavKey::Right, RowKind::Group { open: false, .. }) => return Some(message.clone()),
+        (NavKey::Right, RowKind::Group { open: true, .. }) => *cursor = Some((at + 1).min(last)),
+        (NavKey::Left, RowKind::Group { open: true, .. }) => return Some(message.clone()),
+        (NavKey::Left, RowKind::Group { open: false, parent: Some(parent) }) => *cursor = Some(*parent),
         (NavKey::Left, RowKind::Child { group }) => *cursor = Some(*group),
         (NavKey::Left | NavKey::Right, _) => {}
     }
@@ -397,10 +454,14 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
 
     pub fn view(self) -> Element<'a, M> {
         let theme = self.theme;
+        // With a resize handle, the list ends before it: the scrollbar and
+        // the handle do not share a pixel.
+        let lane = if self.on_handle.is_some() { HANDLE_LANE } else { 0.0 };
         let list = if self.collapsed {
-            collapsed_list(theme, self.nodes, self.on_group_menu)
+            collapsed_list(theme, self.nodes, self.on_group_menu, lane > 0.0)
         } else {
-            expanded_list(theme, self.nodes, self.cursor, self.width)
+            let list = expanded_list(theme, self.nodes, self.cursor, self.width.map(|width| width - lane));
+            container(list).padding(Padding { right: lane, ..Padding::ZERO }).into()
         };
         let body: Element<'a, M> = match self.footer {
             None => list,
@@ -446,8 +507,76 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
 }
 
 /// The width of the resize handle's hit area and of the line it shows.
-const RESIZE_HIT: f32 = 8.0;
+/// The handle has the last pixels of the menu to itself: the list and its
+/// scrollbar end [`HANDLE_LANE`] before the edge, so a press on the
+/// scrollbar is never a press on the handle.
+pub const RESIZE_HIT: f32 = 4.0;
 const RESIZE_LINE: f32 = 2.0;
+/// What the list leaves free at the right edge for the handle: its hit
+/// area and a gap.
+pub const HANDLE_LANE: f32 = RESIZE_HIT + 2.0;
+/// The indent of the entries of a group inside a group: under its label.
+const NAV_INDENT_INNER: f32 = NAV_INDENT_CHILD + ICON_SM + NAV_GAP;
+
+/// How a group's row is drawn at its level.
+#[derive(Clone, Copy)]
+struct GroupFace {
+    indent: f32,
+    /// Leave room for an icon the group does not have.
+    keep_slot: bool,
+    /// A group inside a group: the weight of an entry, and its count.
+    inner: bool,
+    ring: bool,
+}
+
+/// The row of a group: a chevron that points down while it is open, the
+/// icon, the label, and for an inner group its count. A closed group that
+/// holds the selected entry takes the selected fill.
+fn group_row<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    group: &NavGroup<M>,
+    face: GroupFace,
+    width: Option<f32>,
+) -> Element<'a, M> {
+    // A second icon, not the first one turned: a turned icon did not show
+    // in the snapshots.
+    let chevron =
+        widget::icon(theme, if group.open { Icon::ChevronDown } else { Icon::ChevronRight }, ICON_SM, T::TextSecondary);
+    let filled = group.holds_selection() && !group.open;
+    let mut content = row![chevron].spacing(NAV_GAP).align_y(Alignment::Center);
+    if let Some(glyph) = group.icon {
+        content = content.push(widget::icon(theme, glyph, ICON_MD, T::Text));
+    } else if face.keep_slot {
+        content = content.push(Space::new().width(ICON_MD));
+    }
+    let weight = if face.inner && !filled { font::UI } else { font::UI_MEDIUM };
+    let count = group.count.filter(|_| face.inner).map(|count| count.to_string());
+    let room = width.map(|width| {
+        let icon = if group.icon.is_some() || face.keep_slot { ICON_MD + NAV_GAP } else { 0.0 };
+        let count = count.as_deref().map_or(0.0, |count| crate::measure::width(count, UI_SMALL, font::UI) + NAV_GAP);
+        width - 2.0 * SPACE_2 - face.indent - SPACE_2 - ICON_SM - NAV_GAP - icon - count
+    });
+    let (label, whole) = fitted(group.label.clone(), weight, room);
+    content = content
+        .push(container(text(label).size(UI).font(weight).wrapping(Wrapping::None)).width(Length::Fill).clip(true));
+    if let Some(count) = count {
+        let token = if filled { T::Text } else { T::TextSecondary };
+        content = content.push(text(count).size(UI_SMALL).color(theme.color(token)).wrapping(Wrapping::None));
+    }
+    let row = button(
+        container(content).id(group_id(&group.label)).center_y(Length::Fill).width(Length::Fill).padding(Padding {
+            left: face.indent,
+            right: SPACE_2,
+            ..Padding::ZERO
+        }),
+    )
+    .width(Length::Fill)
+    .height(NAV_ITEM_HEIGHT)
+    .padding(0)
+    .style(row_style(theme, filled, !face.inner))
+    .on_press(group.on_toggle.clone());
+    named(theme, focus::ring_inside(theme, row, face.ring, RADIUS_MD), whole)
+}
 
 fn expanded_list<'a, M: Clone + 'a>(
     theme: &'a Theme,
@@ -475,64 +604,49 @@ fn expanded_list<'a, M: Clone + 'a>(
                 list = list.push(leaf(theme, item, NAV_INDENT_ITEM, top_icons, on, width));
             }
             NavNode::Group(group) => {
-                let holds_selection =
-                    group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.selected));
-                // The chevron points down while the group is open. It is a
-                // second icon, not the first one turned: a turned
-                // icon did not show in the snapshots.
-                let chevron = widget::icon(
-                    theme,
-                    if group.open { Icon::ChevronDown } else { Icon::ChevronRight },
-                    ICON_SM,
-                    T::TextSecondary,
-                );
-                let mut content = row![chevron].spacing(NAV_GAP).align_y(Alignment::Center);
-                if let Some(glyph) = group.icon {
-                    content = content.push(widget::icon(theme, glyph, ICON_MD, T::Text));
-                } else if top_icons {
-                    content = content.push(Space::new().width(ICON_MD));
-                }
-                let room = width.map(|width| {
-                    let icon = if group.icon.is_some() || top_icons { ICON_MD + NAV_GAP } else { 0.0 };
-                    width - 2.0 * SPACE_2 - NAV_INDENT_GROUP - SPACE_2 - ICON_SM - NAV_GAP - icon
-                });
-                let (label, whole) = fitted(group.label.clone(), font::UI_MEDIUM, room);
-                content = content.push(text(label).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None));
-                let row = button(
-                    container(content)
-                        .id(group_id(&group.label))
-                        .center_y(Length::Fill)
-                        .width(Length::Fill)
-                        .padding(Padding { left: NAV_INDENT_GROUP, right: SPACE_2, ..Padding::ZERO }),
-                )
-                .width(Length::Fill)
-                .height(NAV_ITEM_HEIGHT)
-                .padding(0)
-                .style(row_style(theme, holds_selection && !group.open, true))
-                .on_press(group.on_toggle);
                 let on = ring(&mut index);
-                list = list.push(named(theme, focus::ring_inside(theme, row, on, RADIUS_MD), whole));
-                if group.open {
-                    let child_icons =
-                        group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.icon.is_some()));
-                    for child in group.children {
-                        list = match child {
-                            NavChild::Item(item) => {
-                                let on = ring(&mut index);
-                                list.push(leaf(theme, item, NAV_INDENT_CHILD, child_icons, on, width))
+                let face = GroupFace { indent: NAV_INDENT_GROUP, keep_slot: top_icons, inner: false, ring: on };
+                list = list.push(group_row(theme, &group, face, width));
+                if !group.open {
+                    continue;
+                }
+                let child_icons =
+                    group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.icon.is_some()));
+                for child in group.children {
+                    list = match child {
+                        NavChild::Item(item) => {
+                            let on = ring(&mut index);
+                            list.push(leaf(theme, item, NAV_INDENT_CHILD, child_icons, on, width))
+                        }
+                        NavChild::Heading(label) => list.push(
+                            container(widget::label(theme, label))
+                                .padding(Padding {
+                                    top: SPACE_2,
+                                    bottom: SPACE_1,
+                                    left: NAV_INDENT_CHILD,
+                                    right: SPACE_2,
+                                })
+                                .clip(true),
+                        ),
+                        NavChild::Group(inner) => {
+                            let on = ring(&mut index);
+                            let face = GroupFace { indent: NAV_INDENT_CHILD, keep_slot: false, inner: true, ring: on };
+                            let mut list = list.push(group_row(theme, &inner, face, width));
+                            if inner.open {
+                                let icons = inner
+                                    .children
+                                    .iter()
+                                    .any(|child| matches!(child, NavChild::Item(item) if item.icon.is_some()));
+                                for child in inner.children {
+                                    if let NavChild::Item(item) = child {
+                                        let on = ring(&mut index);
+                                        list = list.push(leaf(theme, item, NAV_INDENT_INNER, icons, on, width));
+                                    }
+                                }
                             }
-                            NavChild::Heading(label) => list.push(
-                                container(widget::label(theme, label))
-                                    .padding(Padding {
-                                        top: SPACE_2,
-                                        bottom: SPACE_1,
-                                        left: NAV_INDENT_CHILD,
-                                        right: SPACE_2,
-                                    })
-                                    .clip(true),
-                            ),
-                        };
-                    }
+                            list
+                        }
+                    };
                 }
             }
         }
@@ -555,13 +669,21 @@ fn collapsed_list<'a, M: Clone + 'a>(
     theme: &'a Theme,
     nodes: Vec<NavNode<M>>,
     on_group_menu: Option<Box<dyn Fn(usize) -> M + 'a>>,
+    handle: bool,
 ) -> Element<'a, M> {
-    let mut list = column![].spacing(NAV_ROW_GAP).padding(SPACE_2).align_x(Alignment::Center).width(Length::Fill);
+    // The icons stay centred in the strip. Beside a resize handle the
+    // scrollbar is the 4 px left of the handle's 4 px, right of the icons.
+    let (right, bar) = if handle { (SPACE_2 - RESIZE_HIT, SPACE_2 - RESIZE_HIT) } else { (SPACE_2, SPACE_2) };
+    let mut list = column![]
+        .spacing(NAV_ROW_GAP)
+        .padding(Padding { top: SPACE_2, bottom: SPACE_2, left: SPACE_2, right })
+        .align_x(Alignment::Center)
+        .width(Length::Fill);
     for (index, node) in nodes.into_iter().enumerate() {
         let (label, glyph, selected, on_press) = match node {
             NavNode::Item(item) => (item.label, item.icon, item.selected, Some(item.on_press)),
             NavNode::Group(group) => {
-                let holds = group.children.iter().any(|child| matches!(child, NavChild::Item(item) if item.selected));
+                let holds = group.holds_selection();
                 (group.label, group.icon, holds, on_group_menu.as_ref().map(|open| open(index)))
             }
         };
@@ -590,7 +712,9 @@ fn collapsed_list<'a, M: Clone + 'a>(
             tip::DELAY,
         ));
     }
-    scrollable(list).height(Length::Fill).direction(crate::scroll::vertical()).style(style::scroll(theme)).into()
+    let direction = scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(bar).scroller_width(bar));
+    let list = scrollable(list).height(Length::Fill).direction(direction).style(style::scroll(theme));
+    container(list).padding(Padding { right: if handle { RESIZE_HIT } else { 0.0 }, ..Padding::ZERO }).into()
 }
 
 /// The accordion alone: `nodes` from top to bottom, scrolling when it is
@@ -627,6 +751,7 @@ mod tests {
                 children: std::iter::once(NavChild::Heading("apps".to_string()))
                     .chain(items.iter().map(|item| NavChild::Item(leaf(item, *item == selected))))
                     .collect(),
+                count: None,
             })
         };
         vec![
@@ -701,5 +826,80 @@ mod tests {
         assert_eq!(resized(900.0), Resized::Width(360.0), "never wider than the maximum");
         assert_eq!(SIDEBAR_WIDTH, 208.0);
         assert_eq!(SIDEBAR_COLLAPSED_WIDTH, 44.0);
+    }
+
+    /// Overview, then Custom (open) holding the inner groups `one.test`
+    /// (Widget, Gadget) and `two.test` (Thing).
+    fn nested(open: &[&str], selected: &str) -> Vec<NavNode<String>> {
+        let inner = |label: &str, items: &[&str]| {
+            NavChild::Group(NavGroup {
+                label: label.to_string(),
+                icon: None,
+                open: open.contains(&label),
+                on_toggle: format!("toggle {label}"),
+                children: items.iter().map(|item| NavChild::Item(leaf(item, *item == selected))).collect(),
+                count: Some(items.len()),
+            })
+        };
+        vec![
+            NavNode::Item(leaf("Overview", selected == "Overview")),
+            NavNode::Group(NavGroup {
+                label: "Custom".to_string(),
+                icon: None,
+                open: open.contains(&"Custom"),
+                on_toggle: "toggle Custom".to_string(),
+                children: vec![inner("one.test", &["Widget", "Gadget"]), inner("two.test", &["Thing"])],
+                count: None,
+            }),
+        ]
+    }
+
+    #[test]
+    fn a_group_inside_a_group_opens_and_closes_from_the_keyboard() {
+        // Rows: Overview, Custom, one.test, two.test.
+        let closed = nested(&["Custom"], "Overview");
+        let mut cursor = Some(2);
+        assert_eq!(handle_key(&mut cursor, &closed, NavKey::Right).as_deref(), Some("toggle one.test"));
+        assert_eq!(handle_key(&mut cursor, &closed, NavKey::Enter).as_deref(), Some("toggle one.test"));
+        // Left on a closed inner group goes to the group it is in.
+        assert_eq!(handle_key(&mut cursor, &closed, NavKey::Left), None);
+        assert_eq!(cursor, Some(1));
+        assert_eq!(handle_key(&mut cursor, &closed, NavKey::Left).as_deref(), Some("toggle Custom"));
+
+        // Rows: Overview, Custom, one.test, Widget, Gadget, two.test.
+        let open = nested(&["Custom", "one.test"], "Overview");
+        let mut cursor = Some(2);
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Right), None, "Right on an open group steps inside");
+        assert_eq!(cursor, Some(3));
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Enter).as_deref(), Some("go Widget"));
+        handle_key(&mut cursor, &open, NavKey::Down);
+        assert_eq!(cursor, Some(4));
+        // Left on an entry goes to its inner group; Left there closes it.
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Left), None);
+        assert_eq!(cursor, Some(2));
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Left).as_deref(), Some("toggle one.test"));
+        // Down from the last entry of an inner group reaches the next one.
+        let mut cursor = Some(4);
+        handle_key(&mut cursor, &open, NavKey::Down);
+        assert_eq!(cursor, Some(5));
+        assert_eq!(handle_key(&mut cursor, &open, NavKey::Right).as_deref(), Some("toggle two.test"));
+    }
+
+    #[test]
+    fn the_selected_row_is_the_nearest_one_in_view() {
+        // Open all the way: the entry itself.
+        assert_eq!(selected_row(&nested(&["Custom", "one.test"], "Gadget")), Some(4));
+        assert_eq!(selected_row(&nested(&["Custom", "one.test", "two.test"], "Thing")), Some(6));
+        // Its inner group is closed: the inner group's row.
+        assert_eq!(selected_row(&nested(&["Custom"], "Gadget")), Some(2));
+        assert_eq!(selected_row(&nested(&["Custom", "one.test"], "Thing")), Some(5));
+        // The outer group is closed: the outer group's row.
+        assert_eq!(selected_row(&nested(&["one.test"], "Gadget")), Some(1));
+        assert_eq!(selected_row(&nested(&["Custom"], "Nothing")), None);
+        // Each group knows whether it holds the selection.
+        let NavNode::Group(custom) = &nested(&[], "Thing")[1] else { panic!("a group") };
+        assert!(custom.holds_selection());
+        let NavChild::Group(one) = &custom.children[0] else { panic!("a group") };
+        assert!(!one.holds_selection());
     }
 }

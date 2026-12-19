@@ -58,6 +58,7 @@ impl Sidebar {
                 open: self.open.contains(&group),
                 on_toggle: Message::Toggle(group),
                 children,
+                count: None,
             }));
         }
         nodes.push(NavNode::Item(leaf("Helm", None)));
@@ -233,6 +234,7 @@ fn wide_nodes(open: bool, selected: &'static str) -> Vec<NavNode<Wide>> {
                 NavChild::Item(leaf("Pods", Some(Icon::Pod))),
                 NavChild::Item(leaf("Jobs", Some(Icon::Job))),
             ],
+            count: None,
         }),
         // No icon: its first letter stands in when collapsed.
         NavNode::Item(leaf("Helm", None)),
@@ -251,7 +253,7 @@ fn the_resize_handle_starts_a_drag_and_resets_on_double_click() -> Result<(), Er
     let view = nav::Sidebar::new(Theme::dark(), wide_nodes(true, "Pods")).on_handle(false, Wide::Handle).view();
     let mut ui = wide(view, 208.0);
     let handle = ui.find(id(nav::HANDLE_ID))?.bounds();
-    assert_eq!(handle.width, 8.0, "an 8 px hit area");
+    assert_eq!(handle.width, 4.0, "a 4 px hit area");
     assert!((handle.x + handle.width - 208.0).abs() < 0.5, "on the right edge");
     ui.point_at(handle.center());
     let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
@@ -354,6 +356,7 @@ fn long_labels_are_cut_with_an_ellipsis_at_every_width() -> Result<(), Error> {
             open: true,
             on_toggle: Wide::Toggle("group"),
             children: vec![NavChild::Item(long), NavChild::Item(pods)],
+            count: None,
         })]
     };
     // The label of the long kind as a sidebar this wide shows it, and
@@ -387,4 +390,205 @@ fn long_labels_are_cut_with_an_ellipsis_at_every_width() -> Result<(), Error> {
     let mut plain = wide(nav::Sidebar::new(Theme::dark(), nodes()).view(), 176.0);
     plain.find(LONG)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Deep {
+    Go(String),
+    Toggle(String),
+    Handle(HandleEvent),
+}
+
+/// A menu with a group that holds groups: which are open, what is selected,
+/// and how many kinds the first inner group has.
+fn deep_nodes(open: &[&str], selected: &str, kinds: usize) -> Vec<NavNode<Deep>> {
+    let leaf = |label: String| {
+        let selected = label == selected;
+        NavChild::Item(NavLeaf::new(label.clone(), Some(Icon::Pod), selected, Deep::Go(label)))
+    };
+    let inner = |label: &str, items: Vec<String>| {
+        NavChild::Group(NavGroup {
+            label: label.to_string(),
+            icon: None,
+            open: open.contains(&label),
+            on_toggle: Deep::Toggle(label.to_string()),
+            count: Some(items.len()),
+            children: items.into_iter().map(leaf).collect(),
+        })
+    };
+    vec![
+        NavNode::Item(NavLeaf::new("Overview", Some(Icon::LayoutGrid), false, Deep::Go("Overview".into()))),
+        NavNode::Group(NavGroup {
+            label: "Custom Resources".to_string(),
+            icon: Some(Icon::Pod),
+            open: open.contains(&"Custom Resources"),
+            on_toggle: Deep::Toggle("Custom Resources".to_string()),
+            children: vec![
+                inner("argoproj.io", (0..kinds).map(|n| format!("Kind{n}")).collect()),
+                inner("a-very-long-api-group.example.internal.test", vec!["Thing".to_string()]),
+            ],
+            count: None,
+        }),
+    ]
+}
+
+fn deep<'a>(element: impl Into<Element<'a, Deep>>, width: f32, height: f32) -> Simulator<'a, Deep> {
+    let settings =
+        Settings { fonts: font::files().map(Cow::Borrowed).collect(), default_font: font::UI, ..Settings::default() };
+    Simulator::with_size(settings, Size::new(width, height), element)
+}
+
+/// The hash of what the simulator draws, kept under this name in
+/// `target/snapshots/`.
+fn drawn<M>(ui: &mut Simulator<'_, M>, theme: &Theme, name: &str) -> Result<String, Error> {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    let named = |entry: &std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with(&format!("{name}-"));
+    for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(named) {
+        let _ = std::fs::remove_file(stale.path());
+    }
+    assert!(ui.snapshot(&theme.iced_theme())?.matches_hash(dir.join(name))?);
+    let hash = std::fs::read_dir(&dir).into_iter().flatten().flatten().find(named).expect("the hash file");
+    Ok(std::fs::read_to_string(hash.path())?)
+}
+
+/// A group inside a group opens and closes by itself, shows how many
+/// entries it holds, indents them under its label, and is cut like any
+/// other label.
+#[test]
+fn groups_inside_a_group_open_and_close_on_their_own() -> Result<(), Error> {
+    let view = |open: &[&str], selected: &str| {
+        nav::Sidebar::new(Theme::dark(), deep_nodes(open, selected, 3)).width(208.0).view()
+    };
+
+    // Both closed: their rows and counts, none of their entries.
+    let mut ui = deep(view(&["Custom Resources"], ""), 208.0, 400.0);
+    let group = ui.find("argoproj.io")?.bounds();
+    ui.find("3")?;
+    assert!(ui.find("Kind0").is_err() && ui.find("Thing").is_err());
+    // The long name is cut, and its row still shows its count.
+    assert!(ui.find("a-very-long-api-group.example.internal.test").is_err());
+    ui.find("1")?;
+    // A press asks to open that group only.
+    ui.click("argoproj.io")?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Deep::Toggle("argoproj.io".into())]);
+
+    // One open: its entries are indented under its label, the other's hidden.
+    let mut ui = deep(view(&["Custom Resources", "argoproj.io"], "Kind1"), 208.0, 400.0);
+    let label = ui.find("argoproj.io")?.bounds();
+    assert_eq!(label.x, group.x, "opening does not move the label");
+    let entry = ui.find("Kind1")?.bounds();
+    assert!(entry.x > label.x, "entries sit one level in: {entry:?} {label:?}");
+    assert!(ui.find("Thing").is_err());
+    ui.click("Kind2")?;
+    ui.click("argoproj.io")?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Deep::Go("Kind2".into()), Deep::Toggle("argoproj.io".into())]);
+
+    // Both open at once.
+    let mut ui = deep(
+        view(&["Custom Resources", "argoproj.io", "a-very-long-api-group.example.internal.test"], ""),
+        208.0,
+        400.0,
+    );
+    ui.find("Kind0")?;
+    ui.find("Thing")?;
+
+    // The outer group closed hides everything inside, open or not.
+    let mut ui = deep(view(&["argoproj.io"], "Kind1"), 208.0, 400.0);
+    assert!(ui.find("argoproj.io").is_err() && ui.find("Kind1").is_err());
+    Ok(())
+}
+
+/// A closed group that holds the selected entry is filled, at both levels.
+#[test]
+fn a_closed_inner_group_keeps_the_selection_visible() -> Result<(), Error> {
+    let theme = Theme::dark();
+    let picture = |open: &[&str], selected: &str| -> Result<String, Error> {
+        let view = nav::Sidebar::new(theme, deep_nodes(open, selected, 3)).width(208.0).view();
+        drawn(&mut deep(view, 208.0, 400.0), theme, "nav-inner-closed")
+    };
+    let plain = picture(&["Custom Resources"], "")?;
+    let holding = picture(&["Custom Resources"], "Kind1")?;
+    assert_ne!(plain, holding, "the closed inner group shows that it holds the selection");
+    let elsewhere = picture(&["Custom Resources"], "Nowhere")?;
+    assert_eq!(plain, elsewhere);
+    Ok(())
+}
+
+/// The scrollbar has a lane of its own: its thumb lies over no row and
+/// ends before the resize handle, and a press on it drags the list
+/// without choosing an entry or starting a resize.
+#[test]
+fn the_scrollbar_is_clear_of_the_rows_and_of_the_resize_handle() -> Result<(), Error> {
+    use iced::{Event, Point, mouse};
+    const WIDTH: f32 = 208.0;
+    let theme = Theme::dark();
+    let open = ["Custom Resources", "argoproj.io"];
+    let view =
+        || nav::Sidebar::new(theme, deep_nodes(&open, "", 40)).width(WIDTH).on_handle(false, Deep::Handle).view();
+    let mut ui = deep(view(), WIDTH, 400.0);
+    // The handle is the last 4 px; the scrollbar the 8 px that end 2 px
+    // before it; the rows end where the scrollbar starts.
+    let handle = ui.find(id(nav::HANDLE_ID))?.bounds();
+    assert_eq!((handle.x, handle.width), (WIDTH - 4.0, 4.0));
+    let bar = (WIDTH - nav::HANDLE_LANE - 8.0, WIDTH - nav::HANDLE_LANE);
+    assert_eq!(bar, (194.0, 202.0));
+    let row = ui.find(id(nav::group_id("argoproj.io")))?.bounds();
+    assert!(row.x + row.width <= bar.0, "rows end at {} and the scrollbar starts at {}", row.x + row.width, bar.0);
+    assert!(bar.1 < handle.x, "2 px between the scrollbar and the handle");
+
+    // Drag the thumb down from the top of its track.
+    // Both pictures are taken with the pointer at the same place over
+    // the list, so the thumb shows in both and only its place differs.
+    let rest = Point::new(60.0, 390.0);
+    ui.point_at(rest);
+    let before = drawn(&mut ui, theme, "nav-thumb")?;
+    let grab = Point::new((bar.0 + bar.1) / 2.0, 20.0);
+    ui.point_at(grab);
+    let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+    ui.point_at(Point::new(grab.x, 220.0));
+    let _ = ui.simulate([
+        Event::Mouse(mouse::Event::CursorMoved { position: Point::new(grab.x, 220.0) }),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]);
+    ui.point_at(rest);
+    let after = drawn(&mut ui, theme, "nav-thumb")?;
+    assert_ne!(before, after, "the list scrolled");
+    let messages: Vec<Deep> = ui.into_messages().collect();
+    assert_eq!(messages, [], "no entry was chosen and no resize began");
+
+    // A press in the handle's 4 px starts the resize, and only that.
+    let mut ui = deep(view(), WIDTH, 400.0);
+    ui.point_at(Point::new(WIDTH - 2.0, 120.0));
+    let _ = ui.simulate([
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]);
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Deep::Handle(HandleEvent::DragStart)]);
+
+    // Collapsed, the icons stay centred and the handle keeps its 4 px.
+    let collapsed =
+        nav::Sidebar::new(theme, deep_nodes(&open, "", 3)).collapsed(true).on_handle(false, Deep::Handle).view();
+    let mut ui = deep(collapsed, 44.0, 400.0);
+    let icon = ui.find(id(nav::collapsed_id("Overview")))?.bounds();
+    assert_eq!((icon.x, icon.width), (8.0, 28.0), "8 px on each side of the icon");
+    let handle = ui.find(id(nav::HANDLE_ID))?.bounds();
+    assert_eq!(handle.x, 40.0);
+    Ok(())
+}
+
+/// A view that shows what the last one showed measures no text.
+#[test]
+fn a_steady_menu_measures_nothing() {
+    let open = ["Custom Resources", "argoproj.io"];
+    let build = || {
+        let view = nav::Sidebar::new(Theme::dark(), deep_nodes(&open, "Kind1", 12)).width(190.0).view();
+        drop(deep(view, 190.0, 400.0));
+    };
+    build();
+    build();
+    let before = plancia_ui::measure::shaped();
+    for _ in 0..5 {
+        build();
+    }
+    assert_eq!(plancia_ui::measure::shaped(), before, "labels come from the memory");
 }

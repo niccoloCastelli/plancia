@@ -8,9 +8,33 @@ use plancia_ui::nav::{self, NavChild, NavFooter, NavGroup, NavLeaf, NavNode};
 use crate::app::{App, ClusterTab, Message};
 use crate::browser::Api;
 use crate::icons::{icon_of, section_icon};
+use plancia_core::ResourceKind;
+
 use crate::section::Section;
 
+/// The key, in the settings' list of open groups, of a titled set of kinds
+/// inside a section: the section and the title (the API group of custom
+/// resources). The same for every cluster.
+pub fn subgroup_key(section: Section, title: &str) -> String {
+    format!("{}/{title}", section.key())
+}
+
 impl App {
+    /// Open the group inside `section` that lists `kind`, if it is in one:
+    /// going to a kind shows where it is. Returns whether a group opened.
+    pub(crate) fn open_subgroup_of(&mut self, id: crate::app::TabId, section: Section, kind: &ResourceKind) -> bool {
+        let Some(catalog) = self.tab(id).and_then(|tab| tab.browser.catalog()) else { return false };
+        let title = section
+            .kinds(catalog)
+            .into_iter()
+            .find(|group| !group.title.is_empty() && group.kinds.iter().any(|(_, listed)| listed == kind))
+            .map(|group| group.title);
+        match title {
+            Some(title) => self.settings.set_sidebar_open(&subgroup_key(section, &title), true),
+            None => false,
+        }
+    }
+
     /// The entries of the left menu, top to bottom.
     pub(crate) fn sidebar_nodes(&self, tab: &ClusterTab) -> Vec<NavNode<Message>> {
         Section::ALL
@@ -70,12 +94,8 @@ impl App {
                 }
             }
             Api::Loaded(catalog) => {
-                let groups = section.kinds(catalog);
-                for group in groups {
-                    if !group.title.is_empty() {
-                        children.push(NavChild::Heading(group.title));
-                    }
-                    for (label, kind) in group.kinds {
+                for group in section.kinds(catalog) {
+                    let leaves = group.kinds.into_iter().map(|(label, kind)| {
                         let selected = current == Some(&kind);
                         // How many there are in the chosen namespaces,
                         // for the kinds being watched.
@@ -87,8 +107,24 @@ impl App {
                             Message::OpenKind(tab.id, section, kind),
                         );
                         leaf.count = count;
-                        children.push(NavChild::Item(leaf));
+                        NavChild::Item(leaf)
+                    });
+                    if group.title.is_empty() {
+                        children.extend(leaves);
+                        continue;
                     }
+                    // A titled set of kinds (the API group of custom
+                    // resources) is a group of its own, closed until asked.
+                    let key = subgroup_key(section, &group.title);
+                    let kinds: Vec<_> = leaves.collect();
+                    children.push(NavChild::Group(NavGroup {
+                        open: self.settings.is_sidebar_open(&key),
+                        on_toggle: Message::Shell(crate::shell::Msg::ToggleSubgroup(key)),
+                        label: group.title,
+                        icon: None,
+                        count: Some(kinds.len()),
+                        children: kinds,
+                    }));
                 }
             }
             // Before the cluster has said what it serves: the usual kinds,
@@ -107,6 +143,7 @@ impl App {
             open,
             on_toggle: Message::ToggleGroup(section),
             children,
+            count: None,
         }
     }
 }

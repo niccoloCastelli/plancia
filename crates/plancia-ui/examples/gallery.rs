@@ -513,6 +513,7 @@ impl Gallery {
                 open: self.groups_open.contains(&group),
                 on_toggle: Message::GroupToggle(group),
                 children,
+                count: None,
             }));
         }
         nodes.push(NavNode::Item(leaf("Helm", Some(Icon::ShipWheel))));
