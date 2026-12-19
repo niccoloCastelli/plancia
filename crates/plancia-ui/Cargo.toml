@@ -1,0 +1,13 @@
+[package]
+name = "plancia-ui"
+description = "Reusable iced widgets and the theme for Plancia. No Kubernetes types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+iced.workspace = true
+
+[dev-dependencies]
+iced_test.workspace = true

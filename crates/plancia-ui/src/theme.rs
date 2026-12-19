@@ -1,0 +1,267 @@
+//! Semantic colour tokens and the built-in themes.
+//!
+//! Widgets read colours from a [`Theme`] by [`ColorToken`]; nothing else in
+//! the workspace names a colour. The two built-ins use the Ember palette of
+//! the mdedit project, so both apps share a look.
+
+use iced::Color;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThemeKind {
+    Light,
+    Dark,
+}
+
+macro_rules! color_tokens {
+    ($($variant:ident => $name:literal),* $(,)?) => {
+        /// Semantic colour tokens.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ColorToken { $($variant),* }
+
+        impl ColorToken {
+            pub const ALL: &[ColorToken] = &[$(ColorToken::$variant),*];
+
+            /// The token's name, e.g. `"bg-subtle"`.
+            pub const fn name(self) -> &'static str {
+                match self { $(ColorToken::$variant => $name),* }
+            }
+        }
+    };
+}
+
+color_tokens! {
+    Bg => "bg",
+    BgSubtle => "bg-subtle",
+    Surface => "surface",
+    SurfaceRaised => "surface-raised",
+    Border => "border",
+    BorderStrong => "border-strong",
+    Text => "text",
+    TextSecondary => "text-secondary",
+    TextMuted => "text-muted",
+    Accent => "accent",
+    AccentText => "accent-text",
+    AccentSoft => "accent-soft",
+    Selection => "selection",
+    OnAccent => "on-accent",
+    WarningBg => "warning-bg",
+    WarningText => "warning-text",
+    Danger => "danger",
+    Success => "success",
+    Info => "info",
+}
+
+const TOKENS: usize = ColorToken::ALL.len();
+
+/// A set of colours for every [`ColorToken`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Theme {
+    pub name: &'static str,
+    pub kind: ThemeKind,
+    colors: [Color; TOKENS],
+    /// Shadow under floating elements.
+    pub shadow: Color,
+}
+
+/// Opaque colour from `0xRRGGBB`.
+const fn hex(v: u32) -> Color {
+    Color {
+        r: ((v >> 16) & 0xFF) as f32 / 255.0,
+        g: ((v >> 8) & 0xFF) as f32 / 255.0,
+        b: (v & 0xFF) as f32 / 255.0,
+        a: 1.0,
+    }
+}
+
+const fn with_alpha(color: Color, a: f32) -> Color {
+    Color { a, ..color }
+}
+
+static DARK: Theme = Theme {
+    name: "Plancia Dark",
+    kind: ThemeKind::Dark,
+    // In `ColorToken` order.
+    colors: [
+        hex(0x111111), // bg
+        hex(0x161514), // bg-subtle
+        hex(0x1B1A19), // surface
+        hex(0x1E1E1E), // surface-raised
+        hex(0x302F2E), // border
+        hex(0x444342), // border-strong
+        hex(0xEAEAE9), // text
+        hex(0xAEAEAD), // text-secondary
+        hex(0x8E8D8D), // text-muted
+        hex(0xE86A43), // accent
+        hex(0xFF8A5C), // accent-text
+        hex(0x3A2118), // accent-soft
+        hex(0x5E3221), // selection
+        hex(0x111111), // on-accent
+        hex(0x2E2412), // warning-bg
+        hex(0xD6A24A), // warning-text
+        hex(0xF0707F), // danger
+        hex(0x6FBF86), // success
+        hex(0x7FB2E5), // info
+    ],
+    shadow: with_alpha(hex(0x000000), 0.45),
+};
+
+static LIGHT: Theme = Theme {
+    name: "Plancia Light",
+    kind: ThemeKind::Light,
+    colors: [
+        hex(0xFFFFFF), // bg
+        hex(0xF5F3F1), // bg-subtle
+        hex(0xFFFFFF), // surface
+        hex(0xFBFAFA), // surface-raised
+        hex(0xE3DFDA), // border
+        hex(0xC6C5C3), // border-strong
+        hex(0x1B1A19), // text
+        hex(0x5F5B57), // text-secondary
+        hex(0x716D68), // text-muted
+        hex(0xD9542B), // accent
+        hex(0xB8431F), // accent-text
+        hex(0xFBE9E2), // accent-soft
+        hex(0xF6CBBA), // selection
+        hex(0xFFFFFF), // on-accent
+        hex(0xFBF0D9), // warning-bg
+        hex(0x8A5A00), // warning-text
+        hex(0xB42335), // danger
+        hex(0x3F7D4E), // success
+        hex(0x2F6FAE), // info
+    ],
+    shadow: with_alpha(hex(0x1B1A19), 0.10),
+};
+
+impl Theme {
+    pub fn dark() -> &'static Theme {
+        &DARK
+    }
+
+    pub fn light() -> &'static Theme {
+        &LIGHT
+    }
+
+    /// The built-in theme of a kind.
+    pub fn for_kind(kind: ThemeKind) -> &'static Theme {
+        match kind {
+            ThemeKind::Dark => &DARK,
+            ThemeKind::Light => &LIGHT,
+        }
+    }
+
+    pub fn color(&self, token: ColorToken) -> Color {
+        self.colors[token as usize]
+    }
+
+    /// The iced theme behind built-in widgets that are not restyled
+    /// (scrollbars, text selection).
+    pub fn iced_theme(&self) -> iced::Theme {
+        use ColorToken as T;
+        iced::Theme::custom(
+            self.name.to_string(),
+            iced::theme::Palette {
+                background: self.color(T::Bg),
+                text: self.color(T::Text),
+                primary: self.color(T::Accent),
+                success: self.color(T::Success),
+                warning: self.color(T::WarningText),
+                danger: self.color(T::Danger),
+            },
+        )
+    }
+}
+
+/// WCAG 2 relative luminance (alpha ignored).
+pub fn luminance(color: Color) -> f32 {
+    fn channel(c: f32) -> f32 {
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+/// WCAG 2 contrast ratio between two colours, from 1.0 to 21.0.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Text/background pairs that must meet a minimum contrast in every theme:
+/// WCAG AA 4.5:1 for text, 3:1 for the semibold label on accent buttons and
+/// for the status dots, which are graphics.
+pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, f32)] = {
+    use ColorToken::*;
+    &[
+        (Text, Bg, 4.5),
+        (Text, BgSubtle, 4.5),
+        (Text, Surface, 4.5),
+        (Text, SurfaceRaised, 4.5),
+        (Text, AccentSoft, 4.5),
+        (TextSecondary, Bg, 4.5),
+        (TextSecondary, BgSubtle, 4.5),
+        (TextSecondary, Surface, 4.5),
+        (TextSecondary, SurfaceRaised, 4.5),
+        (TextMuted, Bg, 4.5),
+        (TextMuted, BgSubtle, 4.5),
+        (TextMuted, Surface, 4.5),
+        (AccentText, Bg, 4.5),
+        (AccentText, Surface, 4.5),
+        (AccentText, AccentSoft, 4.5),
+        (OnAccent, Accent, 3.0),
+        (WarningText, WarningBg, 4.5),
+        (Danger, Bg, 4.5),
+        (Danger, Surface, 4.5),
+        (Success, Bg, 4.5),
+        (Success, Surface, 3.0),
+        (Info, Bg, 4.5),
+        (Info, Surface, 3.0),
+        (WarningText, Surface, 3.0),
+    ]
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_ins_have_the_right_kind() {
+        assert_eq!(Theme::dark().kind, ThemeKind::Dark);
+        assert_eq!(Theme::light().kind, ThemeKind::Light);
+        assert_eq!(Theme::for_kind(ThemeKind::Dark), Theme::dark());
+        assert_eq!(Theme::for_kind(ThemeKind::Light), Theme::light());
+        assert!(luminance(Theme::dark().color(ColorToken::Bg)) < 0.1);
+        assert!(luminance(Theme::light().color(ColorToken::Bg)) > 0.9);
+    }
+
+    #[test]
+    fn token_order_matches_the_colour_tables() {
+        // Spot checks that the arrays follow `ColorToken` order.
+        assert_eq!(Theme::dark().color(ColorToken::Accent), hex(0xE86A43));
+        assert_eq!(Theme::dark().color(ColorToken::Info), hex(0x7FB2E5));
+        assert_eq!(Theme::light().color(ColorToken::Accent), hex(0xD9542B));
+        assert_eq!(Theme::light().color(ColorToken::Info), hex(0x2F6FAE));
+        assert_eq!(ColorToken::ALL.len(), TOKENS);
+        assert_eq!(ColorToken::Info as usize, TOKENS - 1);
+    }
+
+    #[test]
+    fn contrast_ratio_matches_wcag() {
+        assert!((contrast(hex(0x000000), hex(0xFFFFFF)) - 21.0).abs() < 0.01);
+        assert!((contrast(hex(0x777777), hex(0xFFFFFF)) - 4.48).abs() < 0.01);
+    }
+
+    #[test]
+    fn built_ins_meet_wcag_aa() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for &(fg, bg, required) in CONTRAST_PAIRS {
+                let ratio = contrast(theme.color(fg), theme.color(bg));
+                assert!(
+                    ratio >= required,
+                    "{}: {} on {} is {ratio:.2}, needs {required}",
+                    theme.name,
+                    fg.name(),
+                    bg.name()
+                );
+            }
+        }
+    }
+}

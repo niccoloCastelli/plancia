@@ -1,0 +1,15 @@
+# Bundled assets
+
+Compiled into the binary by `plancia-ui` (`include_bytes!`), so the app looks
+the same on every machine and needs no installed fonts. Each component keeps
+its licence file next to it.
+
+| Path | Component | Version | Source | Licence |
+|---|---|---|---|---|
+| `fonts/hanken-grotesk/` | Hanken Grotesk: Regular, Medium, SemiBold | 3.014 | https://github.com/marcologous/hanken-grotesk (`fonts/ttf`) | OFL-1.1, `OFL.txt` |
+| `fonts/jetbrains-mono/` | JetBrains Mono: Regular | 2.304 | https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304 | OFL-1.1, `OFL.txt` |
+| `icons/lucide/` | Lucide icons, a subset, stroke 1.5 px | 1.66.0 | https://github.com/lucide-icons/lucide/releases/tag/1.66.0 | ISC, `icons/LICENSE` |
+
+The files are the same ones the mdedit project bundles, so the two apps share
+a look. To add an icon, copy its SVG into `icons/lucide/` and add a variant to
+`Icon` in `crates/plancia-ui/src/icon.rs`.

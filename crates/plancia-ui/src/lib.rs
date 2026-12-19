@@ -1,0 +1,30 @@
+//! Reusable widgets and the theme for Plancia.
+//!
+//! This crate depends on iced only and knows nothing about Kubernetes: the
+//! application maps cluster data onto the plain types here. Run the gallery
+//! to develop widgets without a cluster:
+//!
+//! ```text
+//! cargo run -p plancia-ui --example gallery
+//! ```
+//!
+//! - [`theme`]: semantic colour tokens and the built-in dark and light themes.
+//! - [`space`], [`typography`], [`font`]: layout, type scale and bundled fonts.
+//! - [`style`]: iced styles built from theme tokens. Widgets never use a
+//!   literal colour.
+//! - [`Status`]: the one vocabulary for phase, health and sync state.
+//! - [`widget`]: badge, tabs, navigation list, cards, key-value grid,
+//!   banners and empty states.
+
+pub mod font;
+pub mod icon;
+pub mod space;
+pub mod status;
+pub mod style;
+pub mod theme;
+pub mod typography;
+pub mod widget;
+
+pub use icon::Icon;
+pub use status::Status;
+pub use theme::{ColorToken, Theme, ThemeKind};
