@@ -18,7 +18,7 @@ use crate::icon::Icon;
 use crate::space::*;
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
-use crate::{font, style, widget};
+use crate::{font, style, tip, widget};
 
 /// The widget id of the menu's search field, to focus it when it opens.
 pub const SEARCH_ID: &str = "picker-search";
@@ -70,9 +70,15 @@ pub fn matches<'a>(names: &'a [String], search: &str) -> Vec<&'a str> {
     starts.chain(contains).map(|(name, _)| name.as_str()).collect()
 }
 
-/// What the closed picker says: all, the one name, or the names in order.
-pub fn summary(chosen: &BTreeSet<String>, all: &str) -> String {
-    if chosen.is_empty() { all.to_string() } else { chosen.iter().cloned().collect::<Vec<_>>().join(", ") }
+/// What the closed picker says: `all` for nothing chosen, the one name,
+/// or how many `noun` are chosen ("3 namespaces"); never a list of names,
+/// which the tooltip gives.
+pub fn summary(chosen: &BTreeSet<String>, all: &str, noun: &str) -> String {
+    match chosen.len() {
+        0 => all.to_string(),
+        1 => chosen.iter().next().cloned().unwrap_or_default(),
+        count => format!("{count} {noun}"),
+    }
 }
 
 impl State {
@@ -120,46 +126,83 @@ impl State {
     }
 }
 
-/// A 14 px checkbox, drawn only: the row around it takes the press.
+/// A checkbox, drawn only: the row around it takes the press.
 fn checkbox<'a, M: 'a>(theme: &'a Theme, checked: bool) -> Element<'a, M> {
     let mark: Element<'a, M> =
-        if checked { widget::icon(theme, Icon::Check, ICON_XS, T::OnAccent) } else { Space::new().into() };
+        if checked { widget::icon(theme, Icon::Check, ICON_XS, T::Bg) } else { Space::new().into() };
     container(mark).center(CHECKBOX).style(style::checkbox(theme, checked)).into()
 }
 
-/// The closed picker: what is chosen, and a count when it is several.
-/// `all` is the wording for nothing chosen, e.g. "All namespaces"; `width`
-/// is the field's width, so it fits a toolbar or the foot of a menu;
+/// The closed picker: a field that says what is chosen, with the chosen
+/// names in a tooltip. `all` is the wording for nothing chosen, e.g. "All
+/// namespaces", and `noun` what the names are in the plural; `width` is
+/// the field's width, so it fits a toolbar or the foot of a menu;
 /// `trailing` names the icon on the right (e.g. `chevron-down`, or
-/// `chevrons-up-down` where the menu opens upward) and falls back to the
-/// down chevron while the set does not have it.
+/// `chevrons-up-down` where the menu opens upward).
+#[allow(clippy::too_many_arguments)]
 pub fn closed<'a, M: Clone + 'a>(
     theme: &'a Theme,
     chosen: &BTreeSet<String>,
     all: &str,
+    noun: &str,
     open: bool,
     width: impl Into<Length>,
     trailing: &str,
     on_press: M,
 ) -> Element<'a, M> {
-    let mut content = row![].spacing(SPACE_2).align_y(Alignment::Center);
-    // The leading icon appears once the design system has added it.
+    let mut content = row![].spacing(SPACE_2).align_y(Alignment::Center).height(Length::Fill);
     if let Some(glyph) = Icon::by_name("square-dashed") {
         content = content.push(widget::icon(theme, glyph, ICON_SM, T::TextSecondary));
     }
-    content = content
-        .push(container(text(summary(chosen, all)).size(UI).wrapping(Wrapping::None)).width(Length::Fill).clip(true));
-    if chosen.len() > 1 {
-        content = content.push(widget::chip(theme, chosen.len().to_string()));
-    }
+    content = content.push(
+        container(text(summary(chosen, all, noun)).size(UI).wrapping(Wrapping::None)).width(Length::Fill).clip(true),
+    );
     let trailing = Icon::by_name(trailing).unwrap_or(Icon::ChevronDown);
     content = content.push(widget::icon(theme, trailing, ICON_SM, T::TextSecondary));
-    button(content)
+    let field: Element<'a, M> = button(content)
         .width(width)
-        .padding(Padding::from([5.0, SPACE_2]))
+        .height(CONTROL_HEIGHT)
+        .padding(Padding::from([0.0, SPACE_2]))
         .style(style::picker(theme, open))
         .on_press(on_press)
-        .into()
+        .into();
+    // While the menu is open the names are in it; a tooltip would cover it.
+    if chosen.is_empty() || open {
+        field
+    } else {
+        tip::tip(theme, field, chosen.iter().cloned().collect::<Vec<_>>().join("\n"))
+    }
+}
+
+/// The picker where there is no room for a field, e.g. in a collapsed
+/// sidebar: a 32 px button with the picker's icon and, when something is
+/// chosen, how many on a neutral badge. The tooltip says what is chosen.
+pub fn compact<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    chosen: &BTreeSet<String>,
+    all: &str,
+    open: bool,
+    on_press: M,
+) -> Element<'a, M> {
+    let glyph = Icon::by_name("square-dashed").unwrap_or(Icon::ChevronDown);
+    let icon = container(widget::icon(theme, glyph, ICON_MD, T::TextSecondary)).center(Length::Fill);
+    let face: Element<'a, M> = if chosen.is_empty() {
+        icon.into()
+    } else {
+        let badge = container(text(chosen.len().to_string()).size(TABLE_HEADER).font(font::UI_SEMIBOLD))
+            .padding(Padding::from([0.0, SPACE_1]))
+            .style(style::count_badge(theme));
+        iced::widget::stack![icon, container(badge).align_right(Length::Fill).align_top(Length::Fill)].into()
+    };
+    let button: Element<'a, M> = button(face)
+        .width(COMPACT_PICKER)
+        .height(COMPACT_PICKER)
+        .padding(0)
+        .style(style::picker(theme, open))
+        .on_press(on_press)
+        .into();
+    let label = if chosen.is_empty() { all.to_string() } else { chosen.iter().cloned().collect::<Vec<_>>().join("\n") };
+    if open { button } else { tip::tip(theme, button, label) }
 }
 
 /// The open menu. `names` are all the names there are, `noun` what they
@@ -197,7 +240,7 @@ pub fn menu<'a, M: Clone + 'a>(
         .id(SEARCH_ID)
         .size(UI)
         .padding(Padding::from([5.0, SPACE_2]))
-        .style(style::text_field(theme))
+        .style(style::menu_field(theme))
         .on_input({
             let (typed, on_event) = (state.search.len(), on_event.clone());
             move |value: String| {
@@ -300,16 +343,16 @@ mod tests {
         let names = names();
         let mut chosen = BTreeSet::new();
         let mut state = State::default();
-        assert_eq!(summary(&chosen, "All namespaces"), "All namespaces");
+        assert_eq!(summary(&chosen, "All namespaces", "namespaces"), "All namespaces");
 
         assert!(!state.update(Event::Open, &names, &mut chosen));
         assert!(state.open);
         assert!(state.update(Event::Toggle("shop".into()), &names, &mut chosen));
         assert!(state.update(Event::Toggle("default".into()), &names, &mut chosen));
-        assert_eq!(summary(&chosen, "All namespaces"), "default, shop");
+        assert_eq!(summary(&chosen, "All namespaces", "namespaces"), "2 namespaces");
         // Unchecking one, then "all", which unchecks the rest.
         assert!(state.update(Event::Toggle("default".into()), &names, &mut chosen));
-        assert_eq!(summary(&chosen, "All namespaces"), "shop");
+        assert_eq!(summary(&chosen, "All namespaces", "namespaces"), "shop");
         assert!(state.update(Event::All, &names, &mut chosen));
         assert!(chosen.is_empty());
         assert!(!state.update(Event::Clear, &names, &mut chosen), "clearing nothing changes nothing");

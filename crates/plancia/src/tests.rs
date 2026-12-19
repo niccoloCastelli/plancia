@@ -500,7 +500,7 @@ fn settings_dialog_changes_theme_and_kubeconfig_files() {
     drive(&mut app, |ui| ui.click("File").map(drop));
     drive(&mut app, |ui| ui.click("Settings").map(drop));
     assert_eq!(app.dialog, Some(Dialog::Settings));
-    shows(&app, &["THEME", "KUBECONFIG FILES", "No kubeconfig files added yet.", "Browse...", "Settings file"]);
+    shows(&app, &["Theme", "Kubeconfig files", "No kubeconfig files added yet.", "Browse...", "Settings file"]);
 
     drive(&mut app, |ui| ui.click("Dark").map(drop));
     assert_eq!((app.appearance, app.settings.theme), (Appearance::Dark, Appearance::Dark));
@@ -609,7 +609,7 @@ fn a_problem_with_the_settings_file_is_shown_and_can_be_dismissed() {
 #[test]
 fn favourites_are_starred_grouped_and_kept_in_the_rail() {
     let mut app = app_with(&["first.yaml", "second.yaml"]);
-    hides(&app, &["FAVOURITES", "OTHER CLUSTERS"]);
+    hides(&app, &["Favourites", "Other clusters"]);
     assert!(app.rail_contexts().is_empty());
     assert!(!has(&app, chrome::rail_item_id("beta")));
 
@@ -621,7 +621,7 @@ fn favourites_are_starred_grouped_and_kept_in_the_rail() {
         app.settings.favourites,
         [plancia_core::Favourite { kubeconfig: fixture("second.yaml"), context: "beta".into() }]
     );
-    shows(&app, &["FAVOURITES", "OTHER CLUSTERS", "BE"]);
+    shows(&app, &["Favourites", "Other clusters", "BE"]);
     assert_eq!(app.rail_contexts(), ["beta"]);
     {
         // Favourites come first in the list.
@@ -650,7 +650,7 @@ fn favourites_are_starred_grouped_and_kept_in_the_rail() {
     assert!(app.settings.favourites.is_empty());
     assert_eq!(app.rail_menu, None);
     let _ = app.update(Message::ShowCatalog);
-    hides(&app, &["FAVOURITES"]);
+    hides(&app, &["Favourites"]);
 }
 
 #[test]
@@ -743,7 +743,7 @@ fn the_sidebar_groups_kinds_in_an_accordion() {
     drive(&mut app, |ui| ui.click("Workloads").map(drop));
     let mut ui = simulator(&app);
     let deployments = ui.find("Deployments").expect("in the sidebar");
-    assert!(deployments.bounds().x < plancia_ui::space::RAIL_WIDTH + plancia_ui::space::SIDEBAR_WIDTH);
+    assert!(deployments.bounds().x < plancia_ui::space::CLUSTER_BAR_WIDTH + plancia_ui::space::SIDEBAR_WIDTH);
 
     // The open groups are part of what is saved.
     let dir = tempfile::tempdir().unwrap();
@@ -969,7 +969,7 @@ fn a_built_in_kind_is_browsed_live() {
     let _ = app.update(Message::SelectRow(id, position));
     let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
     assert_eq!(detail.state, DetailState::Ready);
-    shows(&app, &["POD", "Summary", "YAML", "PROPERTIES", "LABELS", "CONDITIONS", "Controlled by"]);
+    shows(&app, &["Pod", "Summary", "YAML", "Properties", "Labels", "Conditions", "Controlled by"]);
     shows(&app, &["app.kubernetes.io/name=web", "PodScheduled", "ContainersReady"]);
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
     let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source();
@@ -1047,7 +1047,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     let _ = app.update(Message::SelectRow(id, 0));
     assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().state, DetailState::Loading);
     shows(&app, &["Reading the whole object...", "widgets.example.test"]);
-    hides(&app, &["CONDITIONS"]);
+    hides(&app, &["Conditions"]);
     perform(&runtime, &mut app, id, Effect::Fetch(definitions, ObjKey::new(None, "widgets.example.test")));
     let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
     assert_eq!(detail.state, DetailState::Ready);
@@ -1297,7 +1297,7 @@ fn the_namespace_picker_searches_and_checks() {
     assert_eq!(scopes(&app, id), [Some("search"), Some("shop")]);
     assert!(!app.tab(id).unwrap().browser.picker.open);
     pump_live(&runtime, &mut app, id);
-    shows(&app, &["search, shop", "16"]);
+    shows(&app, &["2 namespaces", "16"]);
 
     // Escape closes without changing anything; "Clear" goes back to all.
     let _ = app.update(pick(picker::Event::Open));
@@ -1320,7 +1320,7 @@ fn the_detail_drawer_keeps_the_pointer_and_can_be_resized() {
     let selected = list(&app, id).selected.clone();
 
     // A press on the drawer's text is not a press on the row under it.
-    for target in ["PROPERTIES", "LABELS", "Controlled by"] {
+    for target in ["Properties", "Labels", "Controlled by"] {
         let mut ui = simulator(&app);
         ui.click(target).expect("text of the drawer");
         let messages: Vec<Message> = ui.into_messages().collect();

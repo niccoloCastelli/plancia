@@ -21,9 +21,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Id, Space, button, column, container, hover, mouse_area, responsive, row, scrollable, text, tooltip,
-};
+use iced::widget::{Id, Space, button, column, container, hover, mouse_area, responsive, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::icon::Icon;
@@ -32,7 +30,7 @@ use crate::status::{self, Status};
 use crate::style::RowState;
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
-use crate::{font, style, widget};
+use crate::{font, style, tip, widget};
 
 /// Rows built above and below the visible ones, so a fast scroll does not
 /// show a gap before the next `view`.
@@ -284,8 +282,10 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             let mut header = row![].spacing(SPACE_3).padding(padding).height(TABLE_HEADER_HEIGHT);
             for (index, (column, width)) in columns.iter().zip(&widths).enumerate() {
                 let sorted = sort.filter(|s| s.column == index);
-                let title =
-                    text(column.title.to_uppercase()).size(EYEBROW).font(font::UI_SEMIBOLD).wrapping(Wrapping::None);
+                let title = text(column.title.to_uppercase())
+                    .size(TABLE_HEADER)
+                    .font(font::UI_SEMIBOLD)
+                    .wrapping(Wrapping::None);
                 let mut label = row![title].spacing(SPACE_1).align_y(Alignment::Center);
                 if let Some(sorted) = sorted {
                     let arrow = if sorted.descending { Icon::ArrowDown } else { Icon::ArrowUp };
@@ -401,16 +401,7 @@ fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>, width: f32) -> Element
         }
     };
     match whole {
-        Some(whole) => tooltip(
-            shown,
-            container(text(whole).size(UI_SMALL))
-                .padding(Padding::from([SPACE_1, SPACE_2]))
-                .max_width(480)
-                .style(style::popover(theme, RADIUS_SM)),
-            tooltip::Position::Bottom,
-        )
-        .delay(std::time::Duration::from_millis(500))
-        .into(),
+        Some(whole) => tip::tip(theme, shown, whole),
         None => shown,
     }
 }

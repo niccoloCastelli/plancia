@@ -100,10 +100,10 @@ pub const SIDE_PANEL_PAGE_MIN: f32 = 480.0;
 pub const PICKER_WIDTH: f32 = 240.0;
 pub const PICKER_MENU_WIDTH: f32 = 280.0;
 /// Height of a row of the picker's menu, and how many show before it scrolls.
-pub const PICKER_ROW_HEIGHT: f32 = 30.0;
+pub const PICKER_ROW_HEIGHT: f32 = MENU_ITEM_HEIGHT;
 pub const PICKER_ROWS: f32 = 8.0;
 /// Side of a checkbox.
-pub const CHECKBOX: f32 = 14.0;
+pub const CHECKBOX: f32 = 16.0;
 /// Height of a line of a code view, and the widths of its gutter columns.
 pub const CODE_LINE_HEIGHT: f32 = 18.0;
 pub const CODE_NUMBERS_WIDTH: f32 = 36.0;
@@ -111,3 +111,5 @@ pub const CODE_FOLD_WIDTH: f32 = 20.0;
 /// Side of a fold marker's button and of its chevron.
 pub const FOLD_MARKER: f32 = 16.0;
 pub const ICON_XS: f32 = 12.0;
+/// Side of the picker's compact button.
+pub const COMPACT_PICKER: f32 = 32.0;

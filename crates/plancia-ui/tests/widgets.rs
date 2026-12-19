@@ -371,7 +371,7 @@ fn detail_widgets_show_their_data() -> Result<(), Error> {
     );
     let panel: Element<'_, &str> = detail::side_panel(theme, "Pod", "web-1", "close", body);
     let mut ui = simulator(panel);
-    for text in ["POD", "web-1", "LABELS", "app=web", "flag", "None", "Ready", "True", "3d ago"] {
+    for text in ["Pod", "web-1", "Labels", "app=web", "flag", "None", "Ready", "True", "3d ago"] {
         ui.find(text).unwrap_or_else(|_| panic!("the panel should show {text}"));
     }
     ui.find(format!("note={}...", "x".repeat(12)).as_str())?;

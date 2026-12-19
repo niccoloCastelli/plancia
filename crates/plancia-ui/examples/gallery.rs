@@ -348,7 +348,7 @@ impl Gallery {
                 MenuItem::action(star, Message::Star(index)),
             ];
             let y = TITLE_BAR_HEIGHT + chrome::rail_menu_y(index);
-            layers = layers.push(chrome::popup_menu(t, RAIL_WIDTH, y, items, Message::RailMenu(None)));
+            layers = layers.push(chrome::popup_menu(t, CLUSTER_BAR_WIDTH, y, items, Message::RailMenu(None)));
         }
         if self.dialog {
             let body = column![
@@ -520,11 +520,13 @@ impl Gallery {
                 t,
                 &self.chosen,
                 "All namespaces",
+                "namespaces",
                 self.picker.open,
                 PICKER_WIDTH,
                 "chevron-down",
                 Message::Picker(picker::Event::Open)
             ),
+            picker::compact(t, &self.chosen, "All namespaces", self.picker.open, Message::Picker(picker::Event::Open)),
             container(input::search(t, "Filter this list", &self.filter, Message::Filter)).width(260),
         ]
         .spacing(SPACE_3);
@@ -707,7 +709,7 @@ impl Gallery {
         let header = row![widget::heading(t, "Connection"), widget::status_badge(t, Status::Ok, "Connected")]
             .spacing(SPACE_3)
             .align_y(iced::Alignment::Center);
-        column![widget::eyebrow(t, "Key-value grid in a card"), widget::card(t, header, widget::key_value(t, fields))]
+        column![widget::label(t, "Key-value grid in a card"), widget::card(t, header, widget::key_value(t, fields))]
             .spacing(SPACE_2)
             .into()
     }

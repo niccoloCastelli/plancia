@@ -41,7 +41,7 @@ pub fn card(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
         background: Some(theme.color(T::Surface).into()),
         text_color: Some(theme.color(T::Text)),
-        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_LG.into() },
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_MD.into() },
         ..Default::default()
     }
 }
@@ -68,7 +68,7 @@ pub fn banner(theme: &Theme, kind: Banner) -> impl Fn(&iced::Theme) -> container
     move |_| {
         let (bg, fg, line) = match kind {
             Banner::Info => (theme.color(T::BgSubtle), theme.color(T::Text), theme.color(T::Border)),
-            Banner::Warning => (theme.color(T::WarningBg), theme.color(T::WarningText), theme.color(T::Border)),
+            Banner::Warning => (theme.color(T::WarningSoft), theme.color(T::Warning), theme.color(T::Border)),
             Banner::Error => (
                 with_alpha(theme.color(T::Danger), 0.10),
                 theme.color(T::Text),
@@ -299,7 +299,7 @@ pub fn table_header(theme: &Theme, sorted: bool) -> impl Fn(&iced::Theme, button
 /// A neutral chip for a label or annotation.
 pub fn tag(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
-        background: Some(theme.color(T::BgSubtle).into()),
+        background: Some(theme.color(T::NeutralSoft).into()),
         text_color: Some(theme.color(T::TextSecondary)),
         border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_SM.into() },
         ..Default::default()
@@ -560,13 +560,9 @@ pub fn picker(theme: &Theme, open: bool) -> impl Fn(&iced::Theme, button::Status
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(theme.color(T::Surface).into()),
+            background: Some(theme.color(if open || hovered { T::ChromeHover } else { T::Bg }).into()),
             text_color: theme.color(T::Text),
-            border: Border {
-                color: theme.color(if open || hovered { T::BorderStrong } else { T::Border }),
-                width: 1.0,
-                radius: RADIUS_MD.into(),
-            },
+            border: Border { color: theme.color(T::BorderStrong), width: 1.0, radius: RADIUS_MD.into() },
             shadow: Shadow::default(),
             snap: true,
         }
@@ -579,7 +575,7 @@ pub fn picker_row(theme: &Theme, current: bool) -> impl Fn(&iced::Theme, button:
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: (hovered || current).then(|| theme.color(T::RowHover).into()),
+            background: (hovered || current).then(|| theme.color(T::MenuHover).into()),
             text_color: theme.color(T::Text),
             border: border::rounded(RADIUS_SM),
             shadow: Shadow::default(),
@@ -591,9 +587,10 @@ pub fn picker_row(theme: &Theme, current: bool) -> impl Fn(&iced::Theme, button:
 /// The box of a checkbox.
 pub fn checkbox(theme: &Theme, checked: bool) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
-        background: checked.then(|| theme.color(T::AccentStrong).into()),
+        // Neutral, not ember: a checked box is not the one accent of a view.
+        background: checked.then(|| theme.color(T::TextSecondary).into()),
         border: Border {
-            color: theme.color(if checked { T::AccentStrong } else { T::BorderStrong }),
+            color: theme.color(if checked { T::TextSecondary } else { T::BorderStrong }),
             width: 1.0,
             radius: RADIUS_SM.into(),
         },
@@ -620,7 +617,7 @@ pub fn fold_marker(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> bu
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: hovered.then(|| theme.color(T::SurfaceRaised).into()),
+            background: hovered.then(|| theme.color(T::RowHover).into()),
             text_color: theme.color(T::Text),
             border: border::rounded(RADIUS_SM),
             shadow: Shadow::default(),
@@ -679,7 +676,7 @@ pub fn tag_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> but
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(theme.color(if hovered { T::RowHover } else { T::BgSubtle }).into()),
+            background: Some(theme.color(if hovered { T::SurfaceHover } else { T::NeutralSoft }).into()),
             text_color: theme.color(if hovered { T::Text } else { T::TextSecondary }),
             border: Border {
                 color: theme.color(if hovered { T::BorderStrong } else { T::Border }),
@@ -695,7 +692,7 @@ pub fn tag_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> but
 /// The fill of a selected row of the resource table: stronger while the
 /// table has the keyboard, quieter while something else has it.
 pub const TABLE_SELECTED: T = T::AccentSoft;
-pub const TABLE_SELECTED_INACTIVE: T = T::RowHover;
+pub const TABLE_SELECTED_INACTIVE: T = T::SelectedInactive;
 
 /// How a row of the resource table stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -739,6 +736,26 @@ pub fn table_head(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + 
     move |_| container::Style {
         background: Some(theme.color(T::BgSubtle).into()),
         text_color: Some(theme.color(T::TextMuted)),
+        ..Default::default()
+    }
+}
+
+/// A text field inside a menu or pop-up. Its placeholder is secondary
+/// text: muted text is not used on a raised ground.
+pub fn menu_field(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style + '_ {
+    move |base, status| {
+        let mut field = text_field(theme)(base, status);
+        field.placeholder = theme.color(T::TextSecondary);
+        field
+    }
+}
+
+/// A small count on a neutral ground, e.g. how many namespaces are chosen.
+pub fn count_badge(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::NeutralSoft).into()),
+        text_color: Some(theme.color(T::Text)),
+        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_FULL.into() },
         ..Default::default()
     }
 }

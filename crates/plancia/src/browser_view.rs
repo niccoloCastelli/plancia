@@ -147,6 +147,7 @@ impl App {
             self.theme(),
             &tab.browser.namespaces,
             ALL_NAMESPACES,
+            "namespaces",
             tab.browser.picker.open,
             width,
             trailing,

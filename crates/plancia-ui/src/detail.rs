@@ -23,7 +23,7 @@ pub fn side_panel<'a, M: Clone + 'a>(
     body: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
     let heading = column![
-        widget::eyebrow(theme, eyebrow),
+        widget::label(theme, eyebrow),
         text(title.into()).size(HEADING).font(font::UI_SEMIBOLD).color(theme.color(T::Text)),
     ]
     .spacing(2)
@@ -41,7 +41,7 @@ pub fn side_panel<'a, M: Clone + 'a>(
 
 /// A titled block of a detail panel.
 pub fn section<'a, M: 'a>(theme: &'a Theme, title: &str, body: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    column![widget::eyebrow(theme, title), body.into()].spacing(SPACE_2).width(Length::Fill).into()
+    column![widget::label(theme, title), body.into()].spacing(SPACE_2).width(Length::Fill).into()
 }
 
 /// The scrolling body of a detail panel: sections under each other.

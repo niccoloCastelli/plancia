@@ -39,7 +39,7 @@ impl Status {
         match self {
             Status::Ok => ColorToken::Success,
             Status::Progress => ColorToken::Info,
-            Status::Warning => ColorToken::WarningText,
+            Status::Warning => ColorToken::Warning,
             Status::Error => ColorToken::Danger,
             Status::Inactive | Status::Unknown => ColorToken::TextMuted,
         }

@@ -108,9 +108,9 @@ impl App {
             .height(TABLE_HEADER_HEIGHT)
             .align_y(Alignment::Center);
         for (label, portion) in CATALOG_COLUMNS {
-            head = head.push(cell(widget::eyebrow(t, label), Length::FillPortion(portion)));
+            head = head.push(cell(widget::table_header(t, label), Length::FillPortion(portion)));
         }
-        head = head.push(cell(widget::eyebrow(t, "Status"), Length::Fixed(STATUS_COLUMN)));
+        head = head.push(cell(widget::table_header(t, "Status"), Length::Fixed(STATUS_COLUMN)));
 
         // Favourites first, in their own group; the rest below.
         let (favourites, others): (Vec<&ClusterEntry>, Vec<&ClusterEntry>) =
@@ -118,14 +118,14 @@ impl App {
         let mut table = column![head, widget::divider_h(t)];
         let grouped = !favourites.is_empty();
         if grouped {
-            table = table.push(container(widget::eyebrow(t, "Favourites")).padding(Padding::from([SPACE_2, SPACE_3])));
+            table = table.push(container(widget::label(t, "Favourites")).padding(Padding::from([SPACE_2, SPACE_3])));
         }
         for entry in favourites {
             table = table.push(self.catalog_row(entry, true));
         }
         if grouped && !others.is_empty() {
             table =
-                table.push(container(widget::eyebrow(t, "Other clusters")).padding(Padding::from([SPACE_2, SPACE_3])));
+                table.push(container(widget::label(t, "Other clusters")).padding(Padding::from([SPACE_2, SPACE_3])));
         }
         for entry in others {
             table = table.push(self.catalog_row(entry, false));
