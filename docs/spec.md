@@ -241,7 +241,7 @@ Taken at M1 on the development machine (release build, 1200 by 800 window at sca
 | --- | --- | --- |
 | Window visible | 123 to 133 ms after start | under 300 ms |
 | First resource list (131 pods), from start | 495 to 548 ms | under 1.5 s |
-| API discovery, 130 kinds | 136 to 166 ms | |
+| API discovery, 130 kinds | 160 to 230 ms | |
 | A list of any of the 130 kinds, from subscribing | 113 ms mean, 351 ms at most | |
 | 5,000 pods listed, from subscribing | about 450 ms | |
 | Scrolling 5,000 live pods, 96 px per frame | 59.8 fps; frame interval p50 16.7 ms, p99 18.0 ms, one frame of 48 ms in 600 | smooth |
