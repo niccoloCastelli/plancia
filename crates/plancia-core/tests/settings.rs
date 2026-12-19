@@ -233,3 +233,91 @@ fn sidebar_width_and_collapse_are_remembered() {
     let old = Settings::load(&path).settings;
     assert_eq!((old.sidebar_width, old.sidebar_collapsed), (208, false));
 }
+
+#[test]
+fn clusters_are_named_in_the_settings_by_file_and_context() {
+    let file = Path::new("/home/someone/.kube/config");
+    let mut settings = Settings::default();
+    assert_eq!(settings.cluster_name(file, "dev"), None);
+    assert!(settings.set_cluster_names(file, "dev", "  Development ", " dv1 "));
+    assert_eq!(settings.cluster_name(file, "dev"), Some("Development"));
+    assert_eq!(settings.cluster_short(file, "dev"), Some("dv"), "two letters at most");
+    assert!(!settings.set_cluster_names(file, "dev", "Development", "dv"), "nothing changed");
+    // The same context in another file is another cluster.
+    assert_eq!(settings.cluster_name(Path::new("/other/config"), "dev"), None);
+
+    // A name equal to the context is no name; a short name can stand alone.
+    assert!(settings.set_cluster_names(file, "prod", "prod", "P"));
+    assert_eq!(settings.cluster_name(file, "prod"), None);
+    assert_eq!(settings.cluster_short(file, "prod"), Some("P"));
+    // Renaming keeps the place in the file.
+    assert!(settings.set_cluster_names(file, "dev", "Dev", ""));
+    assert_eq!(settings.clusters[0].context, "dev");
+    assert_eq!(settings.cluster_short(file, "dev"), None);
+
+    // The names survive the file, and empty names leave nothing behind.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).settings, settings);
+    assert!(settings.set_cluster_names(file, "dev", "", " "));
+    assert!(settings.set_cluster_names(file, "prod", "", ""));
+    assert!(settings.clusters.is_empty());
+    settings.save(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("clusters"));
+}
+
+#[test]
+fn clusters_can_be_hidden_and_shown_again() {
+    let file = fixture("first.yaml");
+    let mut settings = Settings::default();
+    let mut catalog = Catalog::from_paths(std::slice::from_ref(&file));
+    let all: Vec<String> = catalog.entries().iter().map(|e| e.context.clone()).collect();
+    assert!(all.len() > 1, "the fixture has several contexts");
+    let gone = all[0].clone();
+
+    assert!(settings.set_hidden(&file, &gone, true));
+    assert!(!settings.set_hidden(&file, &gone, true), "already hidden");
+    assert!(settings.is_hidden(&file, &gone));
+    catalog.retain(|entry| !settings.is_hidden(&entry.source, &entry.context));
+    assert!(catalog.get(&gone).is_none());
+    assert_eq!(catalog.entries().len(), all.len() - 1);
+
+    // The list is in the file, and the kubeconfig is as it was.
+    let before = std::fs::read(&file).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).settings.hidden, settings.hidden);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    assert!(settings.set_hidden(&file, &gone, false));
+    assert!(!settings.set_hidden(&file, &gone, false));
+    let catalog = Catalog::from_paths(std::slice::from_ref(&file));
+    assert!(catalog.get(&gone).is_some());
+}
+
+#[test]
+fn the_arranged_order_comes_first_and_new_clusters_follow() {
+    let file = Path::new("/home/someone/.kube/config");
+    let key = |context: &str| Favourite { kubeconfig: file.to_path_buf(), context: context.to_string() };
+    let mut settings = Settings::default();
+    let contexts = || vec!["a", "b", "c", "d"];
+    let arranged = |settings: &Settings| settings.arranged(contexts(), |context| (file, *context));
+    assert_eq!(arranged(&settings), ["a", "b", "c", "d"], "kubeconfig order until arranged");
+
+    assert!(settings.set_cluster_order(vec![key("c"), key("a")]));
+    assert!(!settings.set_cluster_order(vec![key("c"), key("a")]));
+    assert_eq!(settings.cluster_rank(file, "a"), Some(1));
+    assert_eq!(arranged(&settings), ["c", "a", "b", "d"]);
+
+    // A cluster that left the kubeconfig keeps its place for when it returns.
+    assert!(settings.set_cluster_order(vec![key("gone"), key("d"), key("b")]));
+    assert_eq!(arranged(&settings), ["d", "b", "a", "c"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("cluster-order"));
+    assert_eq!(Settings::load(&path).settings.cluster_order, settings.cluster_order);
+}

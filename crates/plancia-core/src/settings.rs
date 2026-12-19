@@ -56,6 +56,23 @@ pub struct Favourite {
     pub context: String,
 }
 
+/// What the user calls a cluster in the app. The kubeconfig keeps its own
+/// names; these live in the settings only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterNames {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    /// Shown instead of the context name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Up to two letters for the cluster's tile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+}
+
+/// The most letters a short name has.
+pub const SHORT_NAME_LETTERS: usize = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -75,6 +92,16 @@ pub struct Settings {
     /// Kubeconfig files added in the app, read after the default ones.
     pub kubeconfigs: Vec<PathBuf>,
     pub favourites: Vec<Favourite>,
+    /// The names given to clusters in the app.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clusters: Vec<ClusterNames>,
+    /// Clusters of the always-read kubeconfig files that are not shown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<Favourite>,
+    /// The order of the cluster bar as it was last arranged. Clusters that
+    /// are not listed come after, in kubeconfig order.
+    #[serde(rename = "cluster-order", skip_serializing_if = "Vec::is_empty")]
+    pub cluster_order: Vec<Favourite>,
 }
 
 impl Default for Settings {
@@ -88,6 +115,9 @@ impl Default for Settings {
             sidebar_collapsed: false,
             kubeconfigs: Vec::new(),
             favourites: Vec::new(),
+            clusters: Vec::new(),
+            hidden: Vec::new(),
+            cluster_order: Vec::new(),
         }
     }
 }
@@ -208,6 +238,87 @@ impl Settings {
             self.favourites.push(Favourite { kubeconfig: kubeconfig.to_path_buf(), context: context.to_string() });
             true
         }
+    }
+
+    fn names(&self, kubeconfig: &Path, context: &str) -> Option<&ClusterNames> {
+        self.clusters.iter().find(|c| c.kubeconfig == kubeconfig && c.context == context)
+    }
+
+    /// The name given to a cluster in the app, if it has one.
+    pub fn cluster_name(&self, kubeconfig: &Path, context: &str) -> Option<&str> {
+        self.names(kubeconfig, context)?.name.as_deref()
+    }
+
+    /// The short name given to a cluster's tile, if it has one.
+    pub fn cluster_short(&self, kubeconfig: &Path, context: &str) -> Option<&str> {
+        self.names(kubeconfig, context)?.short.as_deref()
+    }
+
+    /// Name a cluster in the app. Both names are trimmed; an empty one is
+    /// forgotten, and the short name keeps its first
+    /// [`SHORT_NAME_LETTERS`] letters. Returns `false` if nothing changed.
+    pub fn set_cluster_names(&mut self, kubeconfig: &Path, context: &str, name: &str, short: &str) -> bool {
+        let name = Some(name.trim().to_string()).filter(|n| !n.is_empty() && n != context);
+        let short: String = short.trim().chars().take(SHORT_NAME_LETTERS).collect();
+        let short = Some(short).filter(|s| !s.is_empty());
+        let named = (name.is_some() || short.is_some()).then(|| ClusterNames {
+            kubeconfig: kubeconfig.to_path_buf(),
+            context: context.to_string(),
+            name,
+            short,
+        });
+        let at = self.clusters.iter().position(|c| c.kubeconfig == kubeconfig && c.context == context);
+        match (at, named) {
+            (Some(at), Some(named)) if self.clusters[at] == named => return false,
+            (Some(at), Some(named)) => self.clusters[at] = named,
+            (Some(at), None) => drop(self.clusters.remove(at)),
+            (None, Some(named)) => self.clusters.push(named),
+            (None, None) => return false,
+        }
+        true
+    }
+
+    pub fn is_hidden(&self, kubeconfig: &Path, context: &str) -> bool {
+        self.hidden.iter().any(|h| h.kubeconfig == kubeconfig && h.context == context)
+    }
+
+    /// Hide a cluster or show it again. Returns `false` if it was already
+    /// that way.
+    pub fn set_hidden(&mut self, kubeconfig: &Path, context: &str, hidden: bool) -> bool {
+        match (self.is_hidden(kubeconfig, context), hidden) {
+            (false, true) => {
+                self.hidden.push(Favourite { kubeconfig: kubeconfig.to_path_buf(), context: context.to_string() })
+            }
+            (true, false) => self.hidden.retain(|h| !(h.kubeconfig == kubeconfig && h.context == context)),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Where a cluster stands in the arranged order, if it was arranged.
+    pub fn cluster_rank(&self, kubeconfig: &Path, context: &str) -> Option<usize> {
+        self.cluster_order.iter().position(|o| o.kubeconfig == kubeconfig && o.context == context)
+    }
+
+    /// Put `clusters`, given in kubeconfig order, in the arranged order:
+    /// the arranged ones first as they were arranged, then the others as
+    /// they came.
+    pub fn arranged<T>(&self, mut clusters: Vec<T>, key: impl Fn(&T) -> (&Path, &str)) -> Vec<T> {
+        clusters.sort_by_key(|cluster| {
+            let (kubeconfig, context) = key(cluster);
+            self.cluster_rank(kubeconfig, context).unwrap_or(usize::MAX)
+        });
+        clusters
+    }
+
+    /// Remember the order of the cluster bar. Returns `false` if it is the
+    /// order already kept.
+    pub fn set_cluster_order(&mut self, order: Vec<Favourite>) -> bool {
+        if self.cluster_order == order {
+            return false;
+        }
+        self.cluster_order = order;
+        true
     }
 }
 

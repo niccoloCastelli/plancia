@@ -161,6 +161,12 @@ impl Catalog {
         &self.warnings
     }
 
+    /// Drop the contexts `keep` refuses, e.g. the ones hidden in the
+    /// settings. Their kubeconfig entries are untouched.
+    pub fn retain(&mut self, keep: impl Fn(&ClusterEntry) -> bool) {
+        self.entries.retain(|entry| keep(entry));
+    }
+
     /// Record the connection state of a context. Returns `false` if the
     /// catalog has no such context.
     pub fn set_state(&mut self, context: &str, state: ConnectionState) -> bool {

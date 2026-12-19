@@ -32,7 +32,7 @@ pub mod yaml;
 pub use catalog::{Catalog, ClusterEntry, ConnectionState, display_path};
 pub use kubeconfig::{LoadWarning, LoadedKubeconfig};
 pub use session::{ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ServerVersion, SessionError};
-pub use settings::{Favourite, Settings, ThemeChoice, TitleBar};
+pub use settings::{ClusterNames, Favourite, Settings, ThemeChoice, TitleBar};
 
 pub use discovery::{ApiCatalog, ResourceKind};
 pub use kube::api::DynamicObject;
