@@ -1,0 +1,16 @@
+[package]
+name = "plancia-core"
+description = "Kubernetes logic for Plancia: kubeconfig, cluster catalog and sessions. No GUI dependency"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kube.workspace = true
+k8s-openapi.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

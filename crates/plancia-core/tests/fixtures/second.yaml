@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Config
+current-context: beta
+clusters:
+  - name: beta
+    cluster:
+      server: https://beta.example.test:6443
+  - name: shared
+    cluster:
+      server: https://shared-from-second.example.test:6443
+contexts:
+  - name: beta
+    context:
+      cluster: beta
+      user: bob
+  - name: shared
+    context:
+      cluster: shared
+      user: bob
+      namespace: ignored
+  - name: orphan
+    context:
+      cluster: does-not-exist
+      user: bob
+users:
+  - name: bob
+    user:
+      token: placeholder-token-bob

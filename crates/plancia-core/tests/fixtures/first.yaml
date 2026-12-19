@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Config
+current-context: alpha
+clusters:
+  - name: alpha
+    cluster:
+      server: https://alpha.example.test:6443
+  - name: shared
+    cluster:
+      server: https://shared-from-first.example.test:6443
+contexts:
+  - name: alpha
+    context:
+      cluster: alpha
+      user: alice
+      namespace: team-a
+  - name: shared
+    context:
+      cluster: shared
+      user: alice
+users:
+  - name: alice
+    user:
+      token: placeholder-token-alice
