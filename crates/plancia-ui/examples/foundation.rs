@@ -12,6 +12,7 @@ use iced::keyboard::{Key, key::Named};
 use iced::widget::{button, column, container, row, text};
 use iced::{Element, Length, Subscription};
 use plancia_ui::focus::{self, Focus, Region};
+use plancia_ui::menu::{self, MenuItem, MenuKey, MenuOutcome};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Btn};
 use plancia_ui::tip::{self, Position};
@@ -19,6 +20,41 @@ use plancia_ui::{Icon, Theme, ThemeKind, font, widget};
 
 pub const REGIONS: [Region; 3] = [Region("first"), Region("second"), Region("third")];
 pub const ITEMS: usize = 3;
+/// The region a pop-up menu is while it has focus.
+pub const MENU: Region = Region("menu");
+pub const WINDOW: iced::Size = iced::Size::new(1000.0, 760.0);
+
+/// The menu shown in place on the page, with the second row highlighted.
+fn card_items() -> Vec<MenuItem<Message>> {
+    vec![
+        MenuItem::action("Connect", Message::Pressed("Connect")).with_icon(Icon::by_name("plug-zap")),
+        MenuItem::action("Add to favourites", Message::Pressed("Star"))
+            .with_icon(Icon::by_name("star"))
+            .with_shortcut(Some("Ctrl+D")),
+        MenuItem::checked("Follow the system", true, Message::Pressed("System")).with_icon(Some(Icon::Monitor)),
+        MenuItem::disabled("Rename...").with_icon(Some(Icon::Pencil)),
+        MenuItem::Separator,
+        MenuItem::action("Delete", Message::Pressed("Delete")).with_icon(Icon::by_name("trash-2")).destructive(),
+    ]
+}
+
+/// A menu with every kind of row.
+pub fn menu_items() -> Vec<MenuItem<Message>> {
+    vec![
+        MenuItem::action("Import kubeconfig...", Message::Pressed("Import")).with_icon(Icon::by_name("import")),
+        MenuItem::action("Reload kubeconfig", Message::Pressed("Reload"))
+            .with_icon(Some(Icon::Refresh))
+            .with_shortcut(Some("Ctrl+R")),
+        MenuItem::Separator,
+        MenuItem::checked("Dark theme", true, Message::Pressed("Dark")).with_icon(Some(Icon::Moon)),
+        MenuItem::disabled("Close cluster").with_icon(Icon::by_name("unplug")),
+        MenuItem::action("Settings", Message::Pressed("Settings"))
+            .with_icon(Some(Icon::Settings))
+            .with_shortcut(Some("Ctrl+,")),
+        MenuItem::Separator,
+        MenuItem::action("Remove", Message::Pressed("Remove")).with_icon(Icon::by_name("trash-2")).destructive(),
+    ]
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
@@ -29,6 +65,10 @@ pub enum Message {
     /// An arrow key: move inside the current region by this much.
     Move(isize),
     Pressed(&'static str),
+    /// Open the menu at this point of the window, or close it.
+    Menu(Option<iced::Point>),
+    /// A key while the menu is open.
+    MenuKey(MenuKey),
 }
 
 pub struct Foundation {
@@ -37,11 +77,21 @@ pub struct Foundation {
     /// The current item of each region.
     pub items: [usize; 3],
     pub last_pressed: Option<&'static str>,
+    /// Where the pop-up menu is open, and its highlighted row.
+    pub menu: Option<iced::Point>,
+    pub highlighted: Option<usize>,
 }
 
 impl Default for Foundation {
     fn default() -> Self {
-        Self { kind: ThemeKind::Dark, focus: Focus::new(REGIONS), items: [0; 3], last_pressed: None }
+        Self {
+            kind: ThemeKind::Dark,
+            focus: Focus::new(REGIONS),
+            items: [0; 3],
+            last_pressed: None,
+            menu: None,
+            highlighted: None,
+        }
     }
 }
 
@@ -69,13 +119,42 @@ impl Foundation {
                     self.focus.forward();
                 }
             }
+            Message::Move(by) if self.menu.is_some() => {
+                self.update(Message::MenuKey(if by > 0 { MenuKey::Down } else { MenuKey::Up }));
+            }
             Message::Move(by) => {
                 if let Some(at) = self.focus.current().and_then(|r| REGIONS.iter().position(|x| *x == r)) {
                     self.items[at] = (self.items[at] as isize + by).rem_euclid(ITEMS as isize) as usize;
                     self.focus.used_keyboard();
                 }
             }
-            Message::Pressed(name) => self.last_pressed = Some(name),
+            Message::Pressed(name) => {
+                self.last_pressed = Some(name);
+                self.close_menu();
+            }
+            Message::Menu(Some(at)) => {
+                self.menu = Some(at);
+                self.highlighted = None;
+                self.focus.enter(MENU);
+            }
+            Message::Menu(None) => self.close_menu(),
+            Message::MenuKey(key) => {
+                if self.menu.is_none() {
+                    return;
+                }
+                match menu::handle_key(&mut self.highlighted, &menu_items(), key) {
+                    MenuOutcome::Moved => {}
+                    MenuOutcome::Close => self.close_menu(),
+                    MenuOutcome::Run(message) => self.update(message),
+                }
+            }
+        }
+    }
+
+    fn close_menu(&mut self) {
+        if self.menu.take().is_some() {
+            self.highlighted = None;
+            self.focus.leave();
         }
     }
 
@@ -83,6 +162,9 @@ impl Foundation {
         iced::event::listen_with(|event, _status, _window| match event {
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
                 Key::Named(Named::Tab) => Some(Message::Tab(modifiers.shift())),
+                Key::Named(Named::Enter) => Some(Message::MenuKey(MenuKey::Enter)),
+                Key::Named(Named::Escape) => Some(Message::MenuKey(MenuKey::Escape)),
+                Key::Character(c) => c.chars().next().map(|c| Message::MenuKey(MenuKey::Char(c))),
                 Key::Named(Named::ArrowDown | Named::ArrowRight) => Some(Message::Move(1)),
                 Key::Named(Named::ArrowUp | Named::ArrowLeft) => Some(Message::Move(-1)),
                 _ => None,
@@ -151,20 +233,43 @@ impl Foundation {
         let toggle = widget::text_button(t, "Switch theme", Btn::Secondary, Some(Message::ToggleTheme));
         let keys =
             row![tip::key_cap(t, "/"), tip::key_caps(t, "Ctrl+K"), tip::key_caps(t, "Ctrl+Shift+N")].spacing(SPACE_3);
-        container(
+        let page = container(
             column![
                 row![widget::title(t, "Foundation"), toggle].spacing(SPACE_4).align_y(iced::Alignment::Center),
                 widget::card(t, widget::heading(t, "Focus regions and the ring"), self.regions()),
                 widget::card(t, widget::heading(t, "Tooltips"), self.tooltips()),
                 widget::card(t, widget::heading(t, "Key caps"), keys),
+                widget::card(
+                    t,
+                    widget::heading(t, "Menu"),
+                    row![
+                        menu::menu(t, card_items(), Some(1)),
+                        widget::text_button(
+                            t,
+                            "Open as a pop-up",
+                            Btn::Secondary,
+                            Some(Message::Menu(Some(iced::Point::new(420.0, 300.0))))
+                        ),
+                    ]
+                    .spacing(SPACE_4),
+                ),
             ]
             .spacing(SPACE_4)
             .padding(SPACE_5),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(style::app_bg(t))
-        .into()
+        .style(style::app_bg(t));
+        match self.menu {
+            Some(at) => {
+                let items = menu_items();
+                let size = iced::Size::new(MENU_WIDTH, menu::height(&items));
+                let at = menu::place(at, size, WINDOW);
+                iced::widget::stack![page, menu::at(at, menu::menu(t, items, self.highlighted), Message::Menu(None))]
+                    .into()
+            }
+            None => page.into(),
+        }
     }
 }
 
@@ -175,6 +280,6 @@ fn main() -> iced::Result {
         .theme(|f: &Foundation| f.theme().iced_theme())
         .subscription(Foundation::subscription)
         .default_font(font::UI)
-        .window_size((1000.0, 640.0));
+        .window_size(WINDOW);
     font::files().fold(app, |app, bytes| app.font(bytes)).run()
 }

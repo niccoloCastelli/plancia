@@ -21,6 +21,7 @@
 //!   segmented control and a read-only code view.
 //! - [`input`]: search field and drop-down.
 //! - [`nav`]: the accordion navigation of the sidebar.
+//! - [`menu`]: the menu, for menu bars, context menus and choosers.
 //! - [`focus`]: which region has keyboard focus, and the focus ring.
 //! - [`tip`]: tooltips and key caps.
 //! - [`chrome`]: the window's own title bar with menus and window buttons,
@@ -34,6 +35,7 @@ pub mod focus;
 pub mod font;
 pub mod icon;
 pub mod input;
+pub mod menu;
 pub mod nav;
 pub mod picker;
 pub mod space;

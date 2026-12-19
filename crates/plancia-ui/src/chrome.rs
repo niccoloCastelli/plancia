@@ -22,43 +22,7 @@ use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
 use crate::widget;
 
-/// One row of a menu.
-#[derive(Debug, Clone)]
-pub enum MenuItem<M> {
-    Action {
-        label: String,
-        /// Shown before the label.
-        icon: Option<Icon>,
-        /// Shows a check mark before the label.
-        checked: bool,
-        /// `None` shows the row disabled.
-        on_press: Option<M>,
-    },
-    Separator,
-}
-
-impl<M> MenuItem<M> {
-    pub fn action(label: impl Into<String>, on_press: M) -> Self {
-        MenuItem::Action { label: label.into(), icon: None, checked: false, on_press: Some(on_press) }
-    }
-
-    /// A row that shows whether an option is on.
-    pub fn checked(label: impl Into<String>, checked: bool, on_press: M) -> Self {
-        MenuItem::Action { label: label.into(), icon: None, checked, on_press: Some(on_press) }
-    }
-
-    pub fn disabled(label: impl Into<String>) -> Self {
-        MenuItem::Action { label: label.into(), icon: None, checked: false, on_press: None }
-    }
-
-    /// The same row with an icon before its label, if there is one.
-    pub fn with_icon(mut self, glyph: Option<Icon>) -> Self {
-        if let MenuItem::Action { icon, .. } = &mut self {
-            *icon = glyph;
-        }
-        self
-    }
-}
+pub use crate::menu::MenuItem;
 
 /// Width of a menu title in the bar, fixed so its drop-down can be placed
 /// under it without measuring text.
@@ -71,46 +35,9 @@ pub fn menu_x(labels: &[&str], index: usize) -> f32 {
     SPACE_1 + labels.iter().take(index).map(|l| menu_title_width(l)).sum::<f32>()
 }
 
-/// The rows of a menu on a floating surface.
+/// The rows of a menu on its floating surface ([`crate::menu::menu`]).
 pub fn menu_list<'a, M: Clone + 'a>(theme: &'a Theme, items: impl IntoIterator<Item = MenuItem<M>>) -> Element<'a, M> {
-    let items: Vec<MenuItem<M>> = items.into_iter().collect();
-    // Where some rows have icons, the others keep the slot.
-    let any_icon = items.iter().any(|item| matches!(item, MenuItem::Action { icon: Some(_), .. }));
-    let any_check = items.iter().any(|item| matches!(item, MenuItem::Action { checked: true, .. }));
-    let mut list = column![].spacing(0);
-    for item in items {
-        list = match item {
-            MenuItem::Separator => {
-                list.push(container(widget::divider_h(theme)).padding(Padding::from([SPACE_1, 0.0])))
-            }
-            MenuItem::Action { label, icon, checked, on_press } => {
-                let mut content = row![].spacing(SPACE_2).height(Length::Fill).align_y(Alignment::Center);
-                // The check mark has its own column only in a menu that
-                // has checked rows; otherwise the icons start the row.
-                if checked {
-                    content = content.push(widget::icon(theme, Icon::Check, ICON_SM, T::Text));
-                } else if any_check || !any_icon {
-                    content = content.push(Space::new().width(ICON_SM));
-                }
-                let token = if on_press.is_some() { T::TextSecondary } else { T::TextMuted };
-                match icon {
-                    Some(glyph) => content = content.push(widget::icon(theme, glyph, ICON_MD, token)),
-                    None if any_icon => content = content.push(Space::new().width(ICON_MD)),
-                    None => {}
-                }
-                let content = content.push(text(label).size(UI).wrapping(Wrapping::None).width(Length::Fill));
-                list.push(
-                    button(content)
-                        .width(Length::Fill)
-                        .height(MENU_ITEM_HEIGHT)
-                        .padding(Padding::from([0.0, SPACE_2]))
-                        .style(style::menu_item(theme))
-                        .on_press_maybe(on_press),
-                )
-            }
-        };
-    }
-    container(list).width(MENU_WIDTH).padding(SPACE_1).style(style::popover(theme, RADIUS_MD)).into()
+    crate::menu::menu(theme, items, None)
 }
 
 /// What the window buttons and the bar itself do. Without these the bar
