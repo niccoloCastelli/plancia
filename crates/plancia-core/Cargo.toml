@@ -1,6 +1,6 @@
 [package]
 name = "plancia-core"
-description = "Kubernetes logic for Plancia: kubeconfig, cluster catalog and sessions. No GUI dependency"
+description = "Kubernetes logic for Plancia: kubeconfig, cluster catalog, sessions, API discovery and the resource store. No GUI dependency"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,10 @@ kube.workspace = true
 k8s-openapi.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["signal"] }

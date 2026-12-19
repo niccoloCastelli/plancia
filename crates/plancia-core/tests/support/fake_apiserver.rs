@@ -1,18 +1,38 @@
-//! A tiny stand-in for a Kubernetes API server, for tests: plain HTTP on a
-//! local port, answering `GET /version` and `GET /api/v1/namespaces` and
-//! nothing else. It lets the happy path run without a cluster.
+//! A small stand-in for a Kubernetes API server, for tests and for trying
+//! the app without a cluster: plain HTTP on a local port. It serves
+//! `/version`, aggregated discovery, and get, list and watch for a handful
+//! of kinds (one of them a custom resource), from objects held in memory
+//! that a test can change while watches are open. Everything else is
+//! answered with 405, so a test that writes fails loudly.
 //!
-//! Shared by the tests of `plancia-core` and `plancia` through `#[path]`.
+//! Shared by the tests of `plancia-core` and `plancia` and by the
+//! `fake_cluster` example through `#[path]`.
 
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
 
 pub const VERSION: &str = "v1.34.1-fake";
 pub const CONTEXT: &str = "fake";
+
+/// `(group, version, kind, plural, namespaced)` of every kind served.
+pub const KINDS: &[(&str, &str, &str, &str, bool)] = &[
+    ("", "v1", "Pod", "pods", true),
+    ("", "v1", "Namespace", "namespaces", false),
+    ("", "v1", "ConfigMap", "configmaps", true),
+    ("", "v1", "Secret", "secrets", true),
+    ("", "v1", "Node", "nodes", false),
+    ("apps", "v1", "Deployment", "deployments", true),
+    ("example.test", "v1", "Widget", "widgets", true),
+    ("apiextensions.k8s.io", "v1", "CustomResourceDefinition", "customresourcedefinitions", false),
+];
 
 /// What the server should answer.
 #[derive(Debug, Clone, Default)]
@@ -23,29 +43,193 @@ pub struct Behaviour {
     pub reject_credentials: bool,
     /// Answer the namespace list with 403.
     pub forbid_namespaces: bool,
+    /// Plural names of kinds whose list and watch are answered with 403.
+    pub forbid: Vec<String>,
+    /// Objects present from the start, as `(plural, object)`.
+    pub objects: Vec<(String, Value)>,
 }
 
 impl Behaviour {
     pub fn with_namespaces(names: &[(&str, &str)]) -> Self {
         Self { namespaces: names.iter().map(|(n, p)| (n.to_string(), p.to_string())).collect(), ..Self::default() }
     }
+
+    /// Add `count` pods spread over a few namespaces and nodes, most of
+    /// them running, some in the states a real cluster shows.
+    pub fn with_pods(mut self, count: usize) -> Self {
+        self.objects.extend((0..count).map(|i| ("pods".to_string(), sample_pod(i))));
+        self
+    }
+
+    pub fn with_object(mut self, plural: &str, object: Value) -> Self {
+        self.objects.push((plural.to_string(), object));
+        self
+    }
+}
+
+/// A pod shaped like a real one: about 3 kB of JSON with labels, owner,
+/// two containers, volumes, conditions and managed fields.
+pub fn sample_pod(index: usize) -> Value {
+    let namespace = ["shop", "payments", "search", "batch", "platform"][index % 5];
+    let app = ["web", "api", "worker", "cache"][index % 4];
+    let node = format!("node-{:02}", index % 20);
+    let name = format!("{app}-{:08x}-{index:05}", (index as u32).wrapping_mul(2_654_435_761));
+    let (phase, ready, state, restarts) = match index % 50 {
+        7 => ("Pending", false, json!({"waiting": {"reason": "ContainerCreating"}}), 0),
+        19 => (
+            "Running",
+            false,
+            json!({"waiting": {"reason": "CrashLoopBackOff", "message": "back-off 5m0s restarting failed container"}}),
+            12 + index % 30,
+        ),
+        33 => ("Succeeded", false, json!({"terminated": {"reason": "Completed", "exitCode": 0}}), 0),
+        _ => ("Running", true, json!({"running": {"startedAt": "2026-12-01T08:00:05Z"}}), index % 3),
+    };
+    let container = |name: &str, image: &str, ready: bool, state: &Value, restarts: usize| {
+        json!({
+            "name": name, "image": image, "imageID": format!("{image}@sha256:{:064x}", index),
+            "containerID": format!("containerd://{:064x}", index * 31 + name.len()),
+            "ready": ready, "started": ready, "restartCount": restarts, "state": state,
+        })
+    };
+    let running = json!({"running": {"startedAt": "2026-12-01T08:00:04Z"}});
+    json!({
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": name,
+            "namespace": namespace,
+            "generateName": format!("{app}-"),
+            "creationTimestamp": format!("2026-12-{:02}T{:02}:{:02}:00Z", 1 + index % 18, index % 24, index % 60),
+            "labels": {
+                "app.kubernetes.io/name": app,
+                "app.kubernetes.io/instance": format!("{app}-{namespace}"),
+                "pod-template-hash": format!("{:08x}", index % 97),
+            },
+            "annotations": {"prometheus.io/scrape": "true", "prometheus.io/port": "9090"},
+            "ownerReferences": [{
+                "apiVersion": "apps/v1", "kind": "ReplicaSet", "name": format!("{app}-{:08x}", index % 97),
+                "uid": format!("00000000-0000-4000-9000-{:012x}", index % 97), "controller": true,
+            }],
+            "managedFields": [{
+                "manager": "kube-controller-manager", "operation": "Update", "apiVersion": "v1",
+                "time": "2026-12-01T08:00:00Z", "fieldsType": "FieldsV1",
+                "fieldsV1": {"f:metadata": {"f:labels": {".": {}, "f:app.kubernetes.io/name": {}}},
+                             "f:spec": {"f:containers": {}, "f:volumes": {}}, "f:status": {"f:conditions": {}}},
+            }],
+        },
+        "spec": {
+            "nodeName": node,
+            "serviceAccountName": app,
+            "restartPolicy": "Always",
+            "containers": [
+                {"name": app, "image": format!("registry.example.test/{namespace}/{app}:1.{}.0", index % 9),
+                 "ports": [{"containerPort": 8080, "name": "http", "protocol": "TCP"}],
+                 "env": [{"name": "LOG_LEVEL", "value": "info"}, {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}],
+                 "resources": {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
+                 "volumeMounts": [{"name": "config", "mountPath": "/etc/app"}, {"name": "tmp", "mountPath": "/tmp"}]},
+                {"name": "proxy", "image": "registry.example.test/platform/proxy:2.4.1",
+                 "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}}},
+            ],
+            "volumes": [{"name": "config", "configMap": {"name": format!("{app}-config")}}, {"name": "tmp", "emptyDir": {}}],
+        },
+        "status": {
+            "phase": phase,
+            "podIP": format!("10.42.{}.{}", index / 250 % 250, 2 + index % 250),
+            "hostIP": format!("10.0.0.{}", 10 + index % 20),
+            "startTime": "2026-12-01T08:00:00Z",
+            "conditions": [
+                {"type": "PodScheduled", "status": "True", "lastTransitionTime": "2026-12-01T08:00:00Z"},
+                {"type": "Initialized", "status": "True", "lastTransitionTime": "2026-12-01T08:00:02Z"},
+                {"type": "ContainersReady", "status": if ready { "True" } else { "False" }, "lastTransitionTime": "2026-12-01T08:00:06Z"},
+                {"type": "Ready", "status": if ready { "True" } else { "False" }, "lastTransitionTime": "2026-12-01T08:00:06Z"},
+            ],
+            "containerStatuses": [
+                container(app, "registry.example.test/app", ready, &state, restarts),
+                container("proxy", "registry.example.test/platform/proxy", true, &running, 0),
+            ],
+        },
+    })
+}
+
+/// The CustomResourceDefinition of the `Widget` kind the server serves.
+pub fn widget_crd() -> Value {
+    json!({
+        "apiVersion": "apiextensions.k8s.io/v1",
+        "kind": "CustomResourceDefinition",
+        "metadata": {"name": "widgets.example.test"},
+        "spec": {
+            "group": "example.test",
+            "names": {"kind": "Widget", "plural": "widgets"},
+            "scope": "Namespaced",
+            "versions": [{"name": "v1", "served": true, "storage": true, "additionalPrinterColumns": [
+                {"name": "Size", "type": "integer", "jsonPath": ".spec.size"},
+                {"name": "Ready", "type": "string", "jsonPath": ".status.conditions[?(@.type==\"Ready\")].status"},
+            ]}],
+        },
+    })
+}
+
+struct Cluster {
+    behaviour: Behaviour,
+    state: Mutex<State>,
+    events: broadcast::Sender<Arc<Change>>,
+    open_watches: AtomicUsize,
+}
+
+#[derive(Default)]
+struct State {
+    /// The objects of each kind, by plural, in insertion order.
+    objects: Vec<(String, Vec<Value>)>,
+    resource_version: u64,
+    /// Every change so far, so a watch can start from a resource version.
+    log: Vec<Arc<Change>>,
+    requests: Vec<String>,
+}
+
+struct Change {
+    resource_version: u64,
+    plural: String,
+    namespace: Option<String>,
+    /// One line of a watch response.
+    line: String,
 }
 
 pub struct FakeApiServer {
     pub url: String,
     dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
+    cluster: Arc<Cluster>,
 }
 
 impl FakeApiServer {
     /// Start serving on a free local port. Must be called inside a tokio
     /// runtime, which has to stay alive for as long as the server is used.
     pub async fn start(behaviour: Behaviour) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a local port");
+        Self::start_on(behaviour, 0).await
+    }
+
+    /// Like [`FakeApiServer::start`], on a chosen port (0 for any).
+    pub async fn start_on(behaviour: Behaviour, port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("bind a local port");
         let url = format!("http://{}", listener.local_addr().expect("local address"));
+        let cluster = Arc::new(Cluster {
+            state: Mutex::new(State::default()),
+            events: broadcast::channel(16_384).0,
+            open_watches: AtomicUsize::new(0),
+            behaviour: behaviour.clone(),
+        });
+        for (name, phase) in &behaviour.namespaces {
+            cluster.change("namespaces", json!({"metadata": {"name": name}, "status": {"phase": phase}}), false);
+        }
+        cluster.change("customresourcedefinitions", widget_crd(), false);
+        for (plural, object) in behaviour.objects {
+            cluster.change(&plural, object, false);
+        }
+        let serving = cluster.clone();
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                tokio::spawn(serve(socket, behaviour.clone()));
+                tokio::spawn(serve(socket, serving.clone()));
             }
         });
         let dir = tempfile::tempdir().expect("temporary directory");
@@ -56,12 +240,37 @@ impl FakeApiServer {
              users:\n  - name: tester\n    user:\n      token: placeholder-token-tester\n"
         );
         std::fs::write(dir.path().join("config"), kubeconfig).expect("write the kubeconfig");
-        Self { url, dir, task }
+        Self { url, dir, task, cluster }
     }
 
     /// A kubeconfig file with one context, [`CONTEXT`], pointing at this server.
     pub fn kubeconfig(&self) -> PathBuf {
         self.dir.path().join("config")
+    }
+
+    /// Add an object of the kind with this plural name, or replace the one
+    /// with the same namespace and name. Open watches see the change.
+    pub fn apply(&self, plural: &str, object: Value) {
+        self.cluster.change(plural, object, false);
+    }
+
+    /// Delete an object. Open watches see the deletion.
+    pub fn delete(&self, plural: &str, namespace: Option<&str>, name: &str) {
+        let mut metadata = json!({"name": name});
+        if let Some(namespace) = namespace {
+            metadata["namespace"] = json!(namespace);
+        }
+        self.cluster.change(plural, json!({"metadata": metadata}), true);
+    }
+
+    /// How many watch connections are open right now.
+    pub fn open_watches(&self) -> usize {
+        self.cluster.open_watches.load(Ordering::SeqCst)
+    }
+
+    /// Every request so far, as `METHOD target`.
+    pub fn requests(&self) -> Vec<String> {
+        self.cluster.state.lock().unwrap().requests.clone()
     }
 }
 
@@ -71,7 +280,123 @@ impl Drop for FakeApiServer {
     }
 }
 
-async fn serve(mut socket: TcpStream, behaviour: Behaviour) {
+fn key(object: &Value) -> (Option<&str>, &str) {
+    (object["metadata"]["namespace"].as_str(), object["metadata"]["name"].as_str().unwrap_or_default())
+}
+
+impl Cluster {
+    fn change(&self, plural: &str, mut object: Value, delete: bool) {
+        let &(group, version, kind, _, _) =
+            KINDS.iter().find(|k| k.3 == plural).unwrap_or_else(|| panic!("the fake server has no kind {plural}"));
+        let mut state = self.state.lock().unwrap();
+        state.resource_version += 1;
+        let resource_version = state.resource_version;
+        let index = match state.objects.iter().position(|(p, _)| p == plural) {
+            Some(index) => index,
+            None => {
+                state.objects.push((plural.to_string(), Vec::new()));
+                state.objects.len() - 1
+            }
+        };
+        let objects = &mut state.objects[index].1;
+        let existing = objects.iter().position(|o| key(o) == key(&object));
+        let kind_of_event = match (delete, existing) {
+            (true, Some(at)) => {
+                object = objects.remove(at);
+                object["metadata"]["resourceVersion"] = json!(resource_version.to_string());
+                "DELETED"
+            }
+            (true, None) => return,
+            (false, _) => {
+                object["apiVersion"] =
+                    json!(if group.is_empty() { version.to_string() } else { format!("{group}/{version}") });
+                object["kind"] = json!(kind);
+                let name = object["metadata"]["name"].as_str().unwrap_or_default().to_string();
+                let metadata = object["metadata"].as_object_mut().expect("metadata");
+                metadata.entry("uid").or_insert_with(|| json!(format!("uid-{plural}-{name}")));
+                metadata.entry("creationTimestamp").or_insert_with(|| json!("2026-12-01T00:00:00Z"));
+                metadata.insert("resourceVersion".to_string(), json!(resource_version.to_string()));
+                match existing {
+                    Some(at) => {
+                        objects[at] = object.clone();
+                        "MODIFIED"
+                    }
+                    None => {
+                        objects.push(object.clone());
+                        "ADDED"
+                    }
+                }
+            }
+        };
+        let change = Arc::new(Change {
+            resource_version,
+            plural: plural.to_string(),
+            namespace: object["metadata"]["namespace"].as_str().map(str::to_string),
+            line: format!("{}\n", json!({"type": kind_of_event, "object": object})),
+        });
+        state.log.push(change.clone());
+        let _ = self.events.send(change);
+    }
+}
+
+/// What a request path names below `/api/v1` or `/apis/<group>/<version>`.
+struct Target<'a> {
+    plural: &'a str,
+    namespace: Option<&'a str>,
+    name: Option<&'a str>,
+}
+
+fn target<'a>(path: &'a str) -> Option<Target<'a>> {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let rest = match parts.as_slice() {
+        ["api", "v1", rest @ ..] => rest,
+        ["apis", _, _, rest @ ..] => rest,
+        _ => return None,
+    };
+    let (plural, namespace, name) = match rest {
+        [plural] => (*plural, None, None),
+        ["namespaces", name] => ("namespaces", None, Some(*name)),
+        ["namespaces", namespace, plural] => (*plural, Some(*namespace), None),
+        ["namespaces", namespace, plural, name] => (*plural, Some(*namespace), Some(*name)),
+        [plural, name] => (*plural, None, Some(*name)),
+        _ => return None,
+    };
+    KINDS.iter().any(|k| k.3 == plural).then_some(Target { plural, namespace, name })
+}
+
+/// The aggregated discovery document for `/api` (core) or `/apis`.
+fn discovery(core: bool) -> String {
+    let mut groups: Vec<&str> = KINDS.iter().map(|k| k.0).filter(|g| g.is_empty() == core).collect();
+    groups.dedup();
+    let items: Vec<Value> = groups
+        .into_iter()
+        .map(|group| {
+            let version = KINDS.iter().find(|k| k.0 == group).map(|k| k.1).unwrap_or("v1");
+            let resources: Vec<Value> = KINDS
+                .iter()
+                .filter(|k| k.0 == group)
+                .map(|&(group, version, kind, plural, namespaced)| {
+                    json!({
+                        "resource": plural,
+                        "responseKind": {"group": group, "version": version, "kind": kind},
+                        "scope": if namespaced { "Namespaced" } else { "Cluster" },
+                        "singularResource": kind.to_lowercase(),
+                        "verbs": ["get", "list", "watch"],
+                    })
+                })
+                .collect();
+            let mut item = json!({"versions": [{"version": version, "resources": resources, "freshness": "Current"}]});
+            if !core {
+                item["metadata"] = json!({"name": group});
+            }
+            item
+        })
+        .collect();
+    json!({"kind": "APIGroupDiscoveryList", "apiVersion": "apidiscovery.k8s.io/v2", "metadata": {}, "items": items})
+        .to_string()
+}
+
+async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
     let mut request = Vec::new();
     let mut buffer = [0u8; 2048];
     while !request.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -80,14 +405,18 @@ async fn serve(mut socket: TcpStream, behaviour: Behaviour) {
             Ok(n) => request.extend_from_slice(&buffer[..n]),
         }
     }
-    let head = String::from_utf8_lossy(&request);
+    let head = String::from_utf8_lossy(&request).into_owned();
     let mut parts = head.lines().next().unwrap_or_default().split_whitespace();
-    let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-    let path = target.split('?').next().unwrap_or_default();
+    let (method, uri) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+    let param =
+        |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v);
+    cluster.state.lock().unwrap().requests.push(format!("{method} {uri}"));
+    let behaviour = &cluster.behaviour;
 
-    let (status, body) = match (method, path) {
-        ("GET", "/version") if behaviour.reject_credentials => (401, failure(401, "Unauthorized", "Unauthorized")),
-        ("GET", "/version") => (
+    let (status, body) = match (method, path, target(path)) {
+        ("GET", "/version", _) if behaviour.reject_credentials => (401, failure(401, "Unauthorized", "Unauthorized")),
+        ("GET", "/version", _) => (
             200,
             format!(
                 "{{\"major\":\"1\",\"minor\":\"34\",\"gitVersion\":\"{VERSION}\",\"gitCommit\":\"0\",\
@@ -95,35 +424,46 @@ async fn serve(mut socket: TcpStream, behaviour: Behaviour) {
                  \"compiler\":\"gc\",\"platform\":\"linux/amd64\"}}"
             ),
         ),
-        ("GET", "/api/v1/namespaces") if behaviour.forbid_namespaces => (
-            403,
-            failure(
-                403,
-                "Forbidden",
-                "namespaces is forbidden: User \\\"tester\\\" cannot list resource \\\"namespaces\\\"",
-            ),
-        ),
-        ("GET", "/api/v1/namespaces") => {
-            let items: Vec<String> = behaviour
-                .namespaces
-                .iter()
-                .map(|(name, phase)| {
-                    format!("{{\"metadata\":{{\"name\":\"{name}\"}},\"status\":{{\"phase\":\"{phase}\"}}}}")
-                })
-                .collect();
-            (
-                200,
-                format!(
-                    "{{\"kind\":\"NamespaceList\",\"apiVersion\":\"v1\",\"metadata\":{{\"resourceVersion\":\"1\"}},\"items\":[{}]}}",
-                    items.join(",")
-                ),
-            )
+        ("GET", "/api", _) => (200, discovery(true)),
+        ("GET", "/apis", _) => (200, discovery(false)),
+        ("GET", _, Some(target))
+            if target.name.is_none()
+                && (behaviour.forbid.iter().any(|p| p == target.plural)
+                    || (behaviour.forbid_namespaces && target.plural == "namespaces")) =>
+        {
+            let message =
+                format!("{0} is forbidden: User \\\"tester\\\" cannot list resource \\\"{0}\\\"", target.plural);
+            (403, failure(403, "Forbidden", &message))
         }
-        // Anything that is not a read of these two paths is a test bug.
-        _ => (
-            405,
-            failure(405, "MethodNotAllowed", "the fake server only serves GET /version and GET /api/v1/namespaces"),
-        ),
+        ("GET", _, Some(target)) if target.name.is_none() && matches!(param("watch"), Some("true" | "1")) => {
+            let from = param("resourceVersion").and_then(|v| v.parse().ok()).unwrap_or(0);
+            watch(socket, cluster.clone(), target, from).await;
+            return;
+        }
+        ("GET", _, Some(target)) => {
+            let state = cluster.state.lock().unwrap();
+            let empty = Vec::new();
+            let objects = state.objects.iter().find(|(p, _)| p == target.plural).map(|(_, o)| o).unwrap_or(&empty);
+            let in_scope = |o: &&Value| target.namespace.is_none() || key(o).0 == target.namespace;
+            match target.name {
+                None => {
+                    let items: Vec<&Value> = objects.iter().filter(in_scope).collect();
+                    let kind = KINDS.iter().find(|k| k.3 == target.plural).map(|k| k.2).unwrap_or_default();
+                    let list = json!({
+                        "kind": format!("{kind}List"), "apiVersion": "v1",
+                        "metadata": {"resourceVersion": state.resource_version.to_string()},
+                        "items": items,
+                    });
+                    (200, list.to_string())
+                }
+                Some(name) => match objects.iter().filter(in_scope).find(|o| key(o).1 == name) {
+                    Some(object) => (200, object.to_string()),
+                    None => (404, failure(404, "NotFound", &format!("{} \\\"{name}\\\" not found", target.plural))),
+                },
+            }
+        }
+        // Anything that is not a read is a test bug: Plancia only reads.
+        _ => (405, failure(405, "MethodNotAllowed", "the fake server only serves reads of the kinds it knows")),
     };
     let response = format!(
         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -131,6 +471,50 @@ async fn serve(mut socket: TcpStream, behaviour: Behaviour) {
     );
     let _ = socket.write_all(response.as_bytes()).await;
     let _ = socket.shutdown().await;
+}
+
+/// A watch response: changes after resource version `from`, then every
+/// change as it happens, until the client goes away.
+async fn watch(mut socket: TcpStream, cluster: Arc<Cluster>, target: Target<'_>, from: u64) {
+    let wanted = |change: &Change| {
+        change.plural == target.plural
+            && (target.namespace.is_none() || change.namespace.as_deref() == target.namespace)
+    };
+    let mut events = cluster.events.subscribe();
+    let backlog: Vec<Arc<Change>> = {
+        let state = cluster.state.lock().unwrap();
+        state.log.iter().filter(|c| c.resource_version > from && wanted(c)).cloned().collect()
+    };
+    let mut sent = backlog.last().map_or(from, |c| c.resource_version);
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n";
+    if socket.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    cluster.open_watches.fetch_add(1, Ordering::SeqCst);
+    for change in backlog {
+        if socket.write_all(change.line.as_bytes()).await.is_err() {
+            break;
+        }
+    }
+    let mut closed = [0u8; 64];
+    loop {
+        tokio::select! {
+            change = events.recv() => match change {
+                Ok(change) if change.resource_version > sent && wanted(&change) => {
+                    sent = change.resource_version;
+                    if socket.write_all(change.line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            read = socket.read(&mut closed) => if matches!(read, Ok(0) | Err(_)) {
+                break;
+            },
+        }
+    }
+    cluster.open_watches.fetch_sub(1, Ordering::SeqCst);
 }
 
 fn failure(code: u16, reason: &str, message: &str) -> String {

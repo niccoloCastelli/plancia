@@ -3315,6 +3315,7 @@ dependencies = [
  "plancia-helm",
  "plancia-ui",
  "png 0.18.1",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
@@ -3337,8 +3338,11 @@ dependencies = [
 name = "plancia-core"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "k8s-openapi",
  "kube",
+ "serde-saphyr",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

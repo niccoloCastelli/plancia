@@ -4,12 +4,16 @@
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::Namespace;
-use kube::api::{Api, ListParams};
+use kube::api::{Api, DynamicObject, ListParams};
 use kube::config::{KubeConfigOptions, KubeconfigError};
 use kube::{Client, Config};
 
 use crate::catalog::Catalog;
+use crate::discovery::{self, ApiCatalog, ResourceKind};
 use crate::kubeconfig::error_chain;
+use crate::object::ObjKey;
+use crate::store::{ResourceStore, StoreOptions};
+use crate::view::{PrinterColumn, printer_columns};
 
 /// Time limits for talking to a cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +111,8 @@ pub struct ClusterSession {
     version: ServerVersion,
     options: ConnectOptions,
     client: Client,
+    /// The tokio runtime the session was opened on; watches run there.
+    runtime: tokio::runtime::Handle,
 }
 
 impl std::fmt::Debug for ClusterSession {
@@ -150,7 +156,8 @@ impl ClusterSession {
             minor: info.minor,
             platform: info.platform,
         };
-        Ok(Self { context: context.to_string(), server, version, options, client })
+        let runtime = tokio::runtime::Handle::current();
+        Ok(Self { context: context.to_string(), server, version, options, client, runtime })
     }
 
     pub fn context(&self) -> &str {
@@ -193,6 +200,51 @@ impl ClusterSession {
         namespaces.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(namespaces)
     }
+
+    /// Ask the server which kinds it serves ([`ApiCatalog`]).
+    pub async fn discover(&self) -> Result<ApiCatalog, SessionError> {
+        bounded(&self.server, self.options.request_timeout, discovery::discover(&self.client))
+            .await?
+            .map_err(|err| classify(err, &self.server, "discover the API"))
+    }
+
+    /// A resource store for this cluster. Each call makes a new, empty
+    /// store; keep one per open cluster.
+    pub fn store(&self, options: StoreOptions) -> ResourceStore {
+        ResourceStore::new(self.client.clone(), self.runtime.clone(), options)
+    }
+
+    /// Read one object in full.
+    pub async fn fetch(&self, kind: &ResourceKind, key: &ObjKey) -> Result<DynamicObject, SessionError> {
+        let resource = kind.api_resource();
+        let api: Api<DynamicObject> = match &key.namespace {
+            Some(namespace) if kind.namespaced => Api::namespaced_with(self.client.clone(), namespace, &resource),
+            _ => Api::all_with(self.client.clone(), &resource),
+        };
+        let action = format!("read {} {key}", kind.kind);
+        let mut object = bounded(&self.server, self.options.request_timeout, api.get(&key.name))
+            .await?
+            .map_err(|err| classify(err, &self.server, &action))?;
+        object.metadata.managed_fields = None;
+        Ok(object)
+    }
+
+    /// The printer columns the CustomResourceDefinition of `kind` declares
+    /// for the served version. Empty for built-in kinds, without a request.
+    pub async fn printer_columns(&self, kind: &ResourceKind) -> Result<Vec<PrinterColumn>, SessionError> {
+        if !kind.custom {
+            return Ok(Vec::new());
+        }
+        let definitions = ResourceKind::new(
+            "apiextensions.k8s.io",
+            "v1",
+            "CustomResourceDefinition",
+            "customresourcedefinitions",
+            false,
+        );
+        let crd = self.fetch(&definitions, &ObjKey::new(None, &kind.id())).await?;
+        Ok(printer_columns(&crd, &kind.version))
+    }
 }
 
 async fn bounded<T>(server: &str, limit: Duration, fut: impl Future<Output = T>) -> Result<T, SessionError> {
@@ -206,7 +258,7 @@ fn config_error(context: &str, err: &KubeconfigError) -> SessionError {
 }
 
 fn classify(err: kube::Error, server: &str, action: &str) -> SessionError {
-    match err {
+    match &err {
         kube::Error::Api(status) => {
             let message = status.message.clone();
             match status.code {
@@ -218,7 +270,27 @@ fn classify(err: kube::Error, server: &str, action: &str) -> SessionError {
         kube::Error::HyperError(_) | kube::Error::Service(_) => {
             SessionError::Unreachable { server: server.to_string(), message: root_cause(&err) }
         }
-        other => SessionError::Other { action: action.to_string(), message: error_chain(&other) },
+        other => SessionError::Other { action: action.to_string(), message: error_chain(other) },
+    }
+}
+
+/// A client error as a sentence for the user, where the server is known
+/// from the context (a watch of an open cluster).
+pub(crate) fn describe(err: &kube::Error, action: &str) -> String {
+    match err {
+        kube::Error::Api(status) => {
+            let message = status.message.clone();
+            match status.code {
+                401 => SessionError::Unauthorized { message },
+                403 => SessionError::Forbidden { action: action.to_string(), message },
+                code => SessionError::Api { action: action.to_string(), code, message },
+            }
+            .to_string()
+        }
+        kube::Error::HyperError(_) | kube::Error::Service(_) => {
+            format!("could not {action}: {}", root_cause(err))
+        }
+        other => format!("could not {action}: {}", error_chain(other)),
     }
 }
 
