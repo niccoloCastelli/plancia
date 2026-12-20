@@ -24,14 +24,14 @@ static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
 
 fn columns() -> Vec<Column> {
     vec![
-        Column::new("Name", ColumnWidth::Fill(3)).at_least(120.0),
-        Column::new("Target", ColumnWidth::Fill(3)).at_least(120.0),
-        Column::new("Namespace", ColumnWidth::Fill(2)).at_least(80.0),
-        Column::new("Port", ColumnWidth::Fixed(64.0)).right(),
-        Column::new("Local address", ColumnWidth::Fixed(136.0)),
-        Column::new("Status", ColumnWidth::Fixed(104.0)),
-        Column::new("Detail", ColumnWidth::Fill(5)).at_least(120.0),
-        Column::new("On connect", ColumnWidth::Fixed(96.0)),
+        Column::new("Name", ColumnWidth::Fill(2)).at_least(100.0),
+        Column::new("Target", ColumnWidth::Fill(3)).at_least(140.0),
+        Column::new("Port", ColumnWidth::Fixed(56.0)).right(),
+        Column::new("Local address", ColumnWidth::Fixed(132.0)),
+        Column::new("Status", ColumnWidth::Fixed(96.0)),
+        Column::new("On connect", ColumnWidth::Fixed(92.0)),
+        // What does not fit is whole in the cell's tooltip.
+        Column::new("Detail", ColumnWidth::Fill(6)).at_least(100.0),
     ]
 }
 
@@ -70,18 +70,18 @@ fn cells(entry: &Entry) -> Vec<Cell<'_>> {
         (true, true) => "Starts",
         (true, false) => "Manual",
     };
+    let target = &spec.target;
     vec![
         Cell::Text(Cow::Borrowed(entry.name())),
-        Cell::Text(Cow::Owned(format!("{} {}", spec.target.kind.word(), spec.target.name))),
-        Cell::Secondary(Cow::Borrowed(spec.target.namespace.as_str())),
+        Cell::Text(Cow::Owned(format!("{} {}/{}", target.kind.word(), target.namespace, target.name))),
         Cell::Number(Cow::Owned(spec.port.to_string())),
         match entry.address() {
             Some(address) => Cell::Mono(Cow::Owned(address)),
             None => Cell::Secondary(Cow::Borrowed("Any free port")),
         },
         Cell::Status(forward_status(&entry.state), Cow::Borrowed(entry.state.word())),
-        Cell::Secondary(Cow::Owned(detail_of(entry))),
         Cell::Secondary(Cow::Borrowed(starts)),
+        Cell::Secondary(Cow::Owned(detail_of(entry))),
     ]
 }
 

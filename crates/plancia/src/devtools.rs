@@ -39,10 +39,11 @@
 //!   list and shows that tab of its side panel, or asks Argo CD for that
 //!   as the buttons do (a sync is confirmed as the dialog offers it);
 //!   `PLANCIA_WAIT` then says when the picture is taken.
-//! - `PLANCIA_FORWARD=<pod|svc>/<namespace>/<name>:<port>[:<local port>][:save][:open]`
+//! - `PLANCIA_FORWARD=<pod|svc>/<namespace>/<name>:<port>[:<local port>][:save][:open][:edit]`
 //!   with `PLANCIA_SHOW=portforwards` forwards that port as the side
 //!   panel's button does, then saves the forward, gives it that fixed
-//!   local port (which saves it too) or opens it in the browser;
+//!   local port (which saves it too), opens it in the browser or leaves
+//!   its edit dialog open;
 //!   `PLANCIA_WAIT` then says when the picture is taken.
 //! - `PLANCIA_RANGE=1h|6h|24h|7d` starts with that range chosen for the
 //!   charts of Prometheus.
@@ -445,7 +446,7 @@ mod enabled {
                     // `PLANCIA_HELM=<row>[:<tab>]` then opens a release.
                     None if !section.browses() => {
                         let open_section = |tab, section| Task::done(Message::SelectSection(tab, section));
-                        let mut steps = open.chain(later(Duration::from_millis(1500), Msg::Ready(tab)));
+                        let mut steps = open.chain(later(wait(1500), Msg::Ready(tab)));
                         if let Some(choice) = env("PLANCIA_HELM") {
                             let (row, shown) = choice.split_once(':').unwrap_or((&choice, ""));
                             let select = crate::helm::Event::Select(row.parse().unwrap_or(0));
@@ -516,6 +517,7 @@ mod enabled {
                                 match option {
                                     "save" => events.push(Event::Save(row)),
                                     "open" => events.push(Event::Open(row)),
+                                    "edit" => events.push(Event::Edit(row)),
                                     local => events.extend([
                                         Event::Edit(row),
                                         Event::Local(local.to_string()),

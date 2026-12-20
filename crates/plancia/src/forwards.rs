@@ -267,12 +267,14 @@ impl Forwards {
         self.entries.iter().filter(|entry| entry.state.is_running())
     }
 
+    /// The forward the buttons of the view act on: the row that was
+    /// chosen, or the first one while none was.
     pub fn selected_entry(&self) -> Option<&Entry> {
-        self.selected.and_then(|id| self.entry(id))
+        self.selected.and_then(|id| self.entry(id)).or(self.entries.first())
     }
 
     pub fn selected_position(&self) -> Option<usize> {
-        let id = self.selected?;
+        let id = self.selected_entry()?.id;
         self.entries.iter().position(|entry| entry.id == id)
     }
 
@@ -473,11 +475,7 @@ impl Forwards {
                     return Effect::None;
                 }
                 let last = self.entries.len() as i64 - 1;
-                let at = match self.selected_position() {
-                    Some(at) => (at as i64 + i64::from(by)).clamp(0, last),
-                    None if by < 0 => last,
-                    None => 0,
-                };
+                let at = (self.selected_position().unwrap_or(0) as i64 + i64::from(by)).clamp(0, last);
                 self.selected = Some(self.entries[at as usize].id);
                 Effect::None
             }
@@ -524,7 +522,14 @@ impl Forwards {
                     }
                     Err(reason) => {
                         let said = plancia_ui::widget::sentence(reason.clone());
-                        entry.state = State::Failed(reason);
+                        // The row has its target beside it: it keeps
+                        // what went wrong, without "could not forward
+                        // a port to ...".
+                        let brief = match reason.split_once(": ") {
+                            Some((start, rest)) if start.starts_with("could not forward a port to") => rest,
+                            _ => reason.as_str(),
+                        };
+                        entry.state = State::Failed(brief.to_string());
                         entry.forward = None;
                         entry.local = None;
                         toasts.push(toast::Kind::Failure, said, now);
@@ -723,7 +728,7 @@ mod tests {
         let refused = "could not forward a port to svc/shop/web: the local port 8080 is already in use";
         let effect = forwards.update(Event::Started(0, 1, Err(refused.to_string())), "dev", &mut toasts, 0);
         assert_eq!((effects.len(), effect), (1, Effect::None));
-        assert_eq!(forwards.entries[0].state, State::Failed(refused.to_string()));
+        assert_eq!(forwards.entries[0].state, State::Failed("the local port 8080 is already in use".to_string()));
         assert_eq!(forwards.entries[0].url(), None);
         assert!(texts(&toasts).iter().any(|text| text.contains("the local port 8080 is already in use")));
         // It stays in the list, failed, and can be started again by hand.
@@ -885,7 +890,7 @@ mod tests {
             let _ = forwards.update(Event::Step(by), "dev", &mut toasts, 0);
             forwards.selected_position()
         };
-        assert_eq!(step(&mut forwards, 1), Some(0), "the first step selects the first row");
+        assert_eq!(forwards.selected_position(), Some(0), "the first row, while none was chosen");
         assert_eq!(step(&mut forwards, 1), Some(1));
         assert_eq!(step(&mut forwards, 5), Some(2), "it stops at the last row");
         assert_eq!(step(&mut forwards, -1), Some(1));

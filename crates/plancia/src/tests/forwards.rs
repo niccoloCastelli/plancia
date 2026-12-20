@@ -75,7 +75,7 @@ fn saved_forwards_start_with_the_connection_and_again_after_a_reconnect() {
     // Before the cluster answers they are there, stopped.
     assert_eq!(states(&app, id), [State::Stopped, State::Stopped]);
     let _ = app.update(Message::SelectSection(id, Section::PortForwards));
-    shows(&app, &["Port forwards", "Shop front", "Service web", "localhost:8080", "Stopped", "Starts", "Manual"]);
+    shows(&app, &["Port forwards", "Shop front", "Service shop/web", "localhost:8080", "Stopped", "Starts", "Manual"]);
 
     connect(&runtime, &mut app, id);
     assert_eq!(states(&app, id), [State::Starting, State::Stopped], "only the one with autostart on");
@@ -99,7 +99,7 @@ fn saved_forwards_start_with_the_connection_and_again_after_a_reconnect() {
     let entry = &app.tab(id).unwrap().forwards.entries[0];
     let (entry, run) = (entry.id, entry.run());
     send(&mut app, id, Event::Started(entry, run, Err(refused.to_string())));
-    assert_eq!(states(&app, id)[0], State::Failed(refused.to_string()));
+    assert_eq!(states(&app, id)[0], State::Failed("the local port 8080 is already in use".to_string()));
     shows(&app, &["Failed"]);
     shows_notice(&app, "Could not forward a port to svc/shop/web: the local port 8080 is already in use");
     assert_eq!(app.tab(id).unwrap().forwards.entries[0].local, None);
@@ -124,12 +124,11 @@ fn the_view_is_in_the_network_group_and_its_buttons_act_on_the_selected_forward(
     drive(&mut app, |ui| ui.click("Port forwards").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::PortForwards);
     assert_eq!(app.window_title(), format!("{} \u{b7} Port forwards", fake_apiserver::CONTEXT));
-    shows(&app, &["Shop front", "Active", "Start", "Open in browser", "Copy address", "Edit", "Delete"]);
+    shows(&app, &["Shop front", "Active", "Stop", "Open in browser", "Copy address", "Edit", "Delete"]);
 
     // A row is selected with the pointer; the buttons act on it.
     drive(&mut app, |ui| ui.click("Shop front").map(drop));
-    assert_eq!(app.tab(id).unwrap().forwards.selected_position(), Some(0));
-    shows(&app, &["Stop"]);
+    assert_eq!(app.tab(id).unwrap().forwards.selected, Some(0));
     OPENED.with_borrow_mut(Vec::clear);
     drive(&mut app, |ui| ui.click("Open in browser").map(drop));
     assert_eq!(OPENED.with_borrow(Clone::clone), ["http://localhost:8080"]);
@@ -195,7 +194,10 @@ fn the_list_of_forwards_is_walked_with_the_keyboard() {
     }
     assert!(app.shows_ring(crate::keys::TABLE), "F6 reaches the list");
     let selected = |app: &App| app.tab(id).unwrap().forwards.selected_position();
+    assert_eq!(selected(&app), Some(0), "the first row, while none was chosen");
     key(&mut app, Named::ArrowDown);
+    assert_eq!(selected(&app), Some(1));
+    key(&mut app, Named::ArrowUp);
     assert_eq!(selected(&app), Some(0));
     // Enter opens a running forward in the browser.
     OPENED.with_borrow_mut(Vec::clear);

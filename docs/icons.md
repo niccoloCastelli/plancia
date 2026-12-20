@@ -229,6 +229,15 @@ Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain uses
 `drain`, drawn for Plancia: a node open at the bottom with an arrow
 carrying its contents out.
 
+### Port forwards
+
+The Port forwards entry of the Network group and its empty state use
+`cable`. The buttons of the view: `play` Start, `square` Stop,
+`external-link` Open in browser, `copy` Copy address, `pencil` Edit,
+`trash-2` Delete. In the side panel of a pod or a Service: `external-link`
+and `square` beside the local address, `rotate-cw` to try a failed forward
+again. Save has a label and no icon: the set has none for it.
+
 ## Gaps
 
 No use in the app is without an icon in the set any more: the stand-ins
