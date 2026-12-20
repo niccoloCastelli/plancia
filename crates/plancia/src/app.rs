@@ -17,6 +17,7 @@ use plancia_core::{
     ApiCatalog, Catalog, ClusterSession, ConnectOptions, ConnectionState, DynamicObject, NamespaceInfo, ObjKey,
     PrinterColumn, ResourceKind, ResourceStore, SessionError, Settings, StoreOptions, Update, WatchStatus, object,
 };
+use plancia_ui::space::{BORDER_WIDTH, TITLE_BAR};
 use plancia_ui::{Theme, ThemeKind, drawer, picker};
 
 use crate::browser::{Action, Api, Browser, DetailTab, Effect};
@@ -140,6 +141,9 @@ pub struct ClusterTab {
     /// The automations of the cluster and their runs, for as long as the
     /// tab is open.
     pub automations: crate::automations::Automations,
+    /// The shells and logs open under the page, for as long as the tab is
+    /// open.
+    pub dock: crate::dock::Dock,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// When the cluster page last asked Prometheus for its history.
@@ -196,8 +200,10 @@ pub enum Message {
     EditLoaded(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
     /// What the server said to edited YAML: a dry run (`true`) or an apply.
     Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
-    /// Lines from the log streams of the side panel, of this generation.
-    LogItems(TabId, u64, u64, Vec<crate::browser::logs::Item>),
+    /// Lines from the log streams of a tab of the dock, of this generation.
+    LogItems(TabId, u64, crate::dock::DockId, u64, Vec<crate::browser::logs::Item>),
+    /// The dock of a cluster: its tabs, its edge, the logs in it.
+    Dock(TabId, crate::dock::Event),
     /// Something the user did in the Helm section, or a `helm` command
     /// that ended.
     Helm(TabId, crate::helm::Event),
@@ -316,6 +322,9 @@ pub struct App {
     pub now: i64,
     /// The width of the detail drawer, kept while the app runs.
     pub drawer: drawer::State,
+    /// The height of the dock, kept while the app runs and shared by
+    /// every cluster.
+    pub dock: plancia_ui::dock::State,
 }
 
 /// The identity of a tab's store subscription: it restarts when the tab
@@ -332,11 +341,12 @@ impl Hash for Feed {
     }
 }
 
-/// The identity of the log streams of a tab's side panel: they restart
-/// when what is read changes, and end when the Logs tab is left.
+/// The identity of the log streams of a tab of a cluster's dock: they
+/// restart when what is read changes, and end when the tab is closed.
 struct LogFeed {
     tab: TabId,
     connection: u64,
+    dock: crate::dock::DockId,
     generation: u64,
     session: ClusterSession,
     sources: Vec<crate::browser::logs::Source>,
@@ -345,7 +355,7 @@ struct LogFeed {
 
 impl Hash for LogFeed {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.tab, self.connection, self.generation, &self.sources, &self.options).hash(state);
+        (self.tab, self.connection, self.dock, self.generation, &self.sources, &self.options).hash(state);
     }
 }
 
@@ -353,7 +363,7 @@ impl Hash for LogFeed {
 /// hundred at most, in one message, so a burst is not a burst of redraws.
 fn log_feed(feed: &LogFeed) -> impl Stream<Item = Message> + use<> {
     use crate::browser::logs::Item;
-    let (tab, connection, generation) = (feed.tab, feed.connection, feed.generation);
+    let (tab, connection, dock, generation) = (feed.tab, feed.connection, feed.dock, feed.generation);
     let streams = feed.sources.iter().enumerate().map(|(index, source)| {
         let index = index as u16;
         feed.session.logs(&source.pod, &source.container, &feed.options).map(move |line| match line {
@@ -364,12 +374,12 @@ fn log_feed(feed: &LogFeed) -> impl Stream<Item = Message> + use<> {
     iced::futures::stream::select_all(streams)
         .chain(iced::futures::stream::once(async { Item::Ended }))
         .ready_chunks(512)
-        .map(move |items| Message::LogItems(tab, connection, generation, items))
+        .map(move |items| Message::LogItems(tab, connection, dock, generation, items))
 }
 
-/// The id of the scrolling body of the log view in the detail drawer.
+/// The id of the scrolling body of the log view in the dock.
 pub fn log_id() -> Id {
-    Id::new("detail-log")
+    Id::new("dock-log")
 }
 
 /// The store's batches as messages: at most one every 100 ms per cluster.
@@ -420,6 +430,7 @@ impl App {
             first_frame_seen: false,
             now: object::now(),
             drawer: drawer::State::default(),
+            dock: plancia_ui::dock::State::default(),
         };
         app.iced_theme = app.theme().iced_theme();
         devtools::boot(&mut app);
@@ -482,37 +493,33 @@ impl App {
                 subs.push(Subscription::run_with(data, feed));
             }
         }
-        // The logs are read while the Logs tab of the active cluster shows.
-        if let Some(tab) = self.active_tab()
-            && let (Some(session), Some(detail)) = (&tab.session, &tab.browser.detail)
-            && detail.tab == DetailTab::Logs
-            && let Some(logs) = &detail.logs
-        {
-            let data = LogFeed {
-                tab: tab.id,
-                connection: tab.connection,
-                generation: logs.generation,
-                session: session.clone(),
-                sources: logs.sources.clone(),
-                options: logs.options(),
-            };
-            subs.push(Subscription::run_with(data, log_feed));
+        // The logs of every tab of every dock are read for as long as the
+        // tab is open, whatever is on screen: a log is followed in the
+        // background, as in a terminal left open.
+        for tab in &self.tabs {
+            let Some(session) = &tab.session else { continue };
+            for (dock, logs) in tab.dock.tabs.iter().filter_map(|open| open.logs().map(|logs| (open.id, logs))) {
+                let data = LogFeed {
+                    tab: tab.id,
+                    connection: tab.connection,
+                    dock,
+                    generation: logs.generation,
+                    session: session.clone(),
+                    sources: logs.sources.clone(),
+                    options: logs.options(),
+                };
+                subs.push(Subscription::run_with(data, log_feed));
+            }
         }
         // The cluster page reads usage and readiness every few seconds.
         if let Some(tab) = self.active_tab().filter(|tab| tab.overview.is_some()) {
             let every = std::time::Duration::from_secs(crate::overview::POLL_SECONDS);
             subs.push(iced::time::every(every).with(tab.id).map(|(id, _)| Message::Poll(id)));
         }
-        // The terminal of the Shell tab reports what its shell writes.
-        if let Some(tab) = self.active_tab()
-            && let Some(terminal) = tab.browser.detail.as_ref().and_then(|detail| detail.terminal.as_ref())
-        {
-            subs.push(terminal.term.subscription().with(tab.id).map(|(id, event)| Message::Term(id, event)));
-        }
-        // The terminals of the automations that run, in every tab: a run
-        // goes on while the user looks elsewhere.
+        // The terminals of the automations that run and of the shells of
+        // the dock, in every tab: they go on while the user looks elsewhere.
         for tab in &self.tabs {
-            for terminal in tab.automations.terminals() {
+            for terminal in tab.automations.terminals().chain(tab.dock.terminals()) {
                 subs.push(terminal.term.subscription().with(tab.id).map(|(id, event)| Message::Term(id, event)));
             }
         }
@@ -594,6 +601,8 @@ impl App {
             | Message::Maximized(_)
             // A menu that opens over the honeycomb takes the pointer off it.
             | Message::Comb(_, plancia_ui::honeycomb::Event::Hover(_))
+            // So does one that opens over the edge of the dock.
+            | Message::Dock(_, crate::dock::Event::Edge(plancia_ui::dock::Event::Hover(_)))
             | Message::Shell(_) => {}
             #[cfg(feature = "screenshot")]
             Message::Dev(_) => {}
@@ -782,10 +791,10 @@ impl App {
                 Task::none()
             }
             Message::ShowDetailTab(id, shown) => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
-                tab.browser.context_name.clone_from(&tab.context);
-                let effect = tab.browser.show_tab(shown);
-                self.run(id, effect)
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.browser.show_tab(shown);
+                }
+                Task::none()
             }
             Message::Fetched(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
@@ -793,13 +802,14 @@ impl App {
                 }
                 Task::none()
             }
-            Message::LogItems(id, connection, generation, items) => {
+            Message::LogItems(id, connection, dock, generation, items) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
                     return Task::none();
                 };
-                let effect = tab.browser.log_items(generation, items);
-                self.run(id, effect)
+                let effect = tab.dock.log_items(dock, generation, items);
+                self.run_dock(id, effect)
             }
+            Message::Dock(id, event) => self.update_dock(id, event),
             Message::ArgoScrolled(id, offset) => {
                 if let Some(argo) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.argo.as_mut()) {
                     argo.table_offset = offset;
@@ -972,7 +982,7 @@ impl App {
                     if tab.automations.owns_terminal(*terminal) {
                         tab.automations.terminal_event(event);
                     } else {
-                        tab.browser.terminal_event(event);
+                        tab.dock.terminal_event(event);
                     }
                 }
                 Task::none()
@@ -1213,6 +1223,7 @@ impl App {
             helm: None,
             argo: None,
             automations,
+            dock: crate::dock::Dock::default(),
             prometheus: Prometheus::Unknown,
             history_asked: 0,
             request: 0,
@@ -1359,6 +1370,7 @@ impl App {
         tab.namespaces = Namespaces::NotLoaded;
         tab.discovery = None;
         tab.browser.disconnect();
+        tab.dock.reconnect();
         tab.overview = None;
         tab.helm = None;
         tab.argo = None;
@@ -1550,6 +1562,51 @@ impl App {
         Task::batch([self.run_effect(id, effect), events, usage])
     }
 
+    /// What the user did with the dock of a cluster.
+    fn update_dock(&mut self, id: TabId, event: crate::dock::Event) -> Task<Message> {
+        use crate::dock::Event;
+        let room = self.dock_room();
+        match &event {
+            // The height is the app's: every cluster's dock has it.
+            Event::Edge(edge) => {
+                self.dock.update(*edge, room);
+                return Task::none();
+            }
+            // Scrolling a log does not move the keyboard.
+            Event::Logs(_, crate::browser::logs::Event::Scrolled(_)) => {}
+            _ => self.focus_dock(),
+        }
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        let effect = tab.dock.update(event, &tab.context);
+        self.run_dock(id, effect)
+    }
+
+    /// The height of the area a cluster's page and its dock share.
+    pub(crate) fn dock_room(&self) -> f32 {
+        self.shell.window_height() - TITLE_BAR - BORDER_WIDTH
+    }
+
+    /// Start what a change to a cluster's dock asks for. What is about
+    /// the content on screen is dropped for a cluster that is not shown.
+    pub(crate) fn run_dock(&mut self, id: TabId, effect: crate::dock::Effect) -> Task<Message> {
+        use crate::dock::Effect;
+        let shown = self.active == Active::Cluster(id);
+        match effect {
+            Effect::None => Task::none(),
+            Effect::Copy(text) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.browser.toasts.push(plancia_ui::toast::Kind::Success, "Copied the log".to_string(), self.now);
+                }
+                iced::clipboard::write(text)
+            }
+            // To the last line, without moving sideways: a snap to the end
+            // would show the ends of the lines instead of their starts.
+            Effect::FollowLog if shown => operation::scroll_to(log_id(), AbsoluteOffset { x: None, y: Some(f32::MAX) }),
+            Effect::FocusShell(terminal) if shown => iced_term::TerminalView::focus(terminal),
+            Effect::FollowLog | Effect::FocusShell(_) => Task::none(),
+        }
+    }
+
     fn run_effect(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         // What needs no cluster first.
         let effect = match effect {
@@ -1561,12 +1618,18 @@ impl App {
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
             Effect::FocusEditor => return operation::focus(plancia_ui::code::EDITOR_ID),
-            // To the last line, without moving sideways: a snap to the end
-            // would show the ends of the lines instead of their starts.
-            Effect::FollowLog => {
-                return operation::scroll_to(log_id(), AbsoluteOffset { x: None, y: Some(f32::MAX) });
+            Effect::OpenLogs(title, sources) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let effect = tab.dock.open_logs(title, sources);
+                self.focus_dock();
+                return self.run_dock(id, effect);
             }
-            Effect::FocusShell(terminal) => return iced_term::TerminalView::focus(terminal),
+            Effect::OpenShell(title, pod, container) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let effect = tab.dock.open_shell(&tab.context, title, pod, container);
+                self.focus_dock();
+                return self.run_dock(id, effect);
+            }
             Effect::FocusScale => {
                 return Task::batch([
                     operation::focus(crate::browser::SCALE_ID),
@@ -1588,8 +1651,8 @@ impl App {
             | Effect::FocusPicker
             | Effect::FocusScale
             | Effect::FocusEditor
-            | Effect::FollowLog
-            | Effect::FocusShell(_)
+            | Effect::OpenLogs(..)
+            | Effect::OpenShell(..)
             | Effect::FocusFilter => Task::none(),
             Effect::Automate(name, target) => {
                 self.update(Message::Automations(id, crate::automations::Event::RunOn(name, target)))

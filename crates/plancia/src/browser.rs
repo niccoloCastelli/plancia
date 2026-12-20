@@ -48,59 +48,6 @@ pub enum Api {
 pub enum DetailTab {
     Summary,
     Yaml,
-    /// The logs of the object's containers; only for what has pods.
-    Logs,
-    /// A shell in a container of the pod; only for pods.
-    Shell,
-}
-
-/// The terminal of the Shell tab. It runs Plancia itself with `--attach`
-/// in a pseudo-terminal, which carries a shell in the container.
-pub struct Terminal {
-    pub term: iced_term::Terminal,
-    /// The shell ended: the terminal shows its last screen.
-    pub ended: bool,
-}
-
-impl std::fmt::Debug for Terminal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Terminal").field("id", &self.term.id).field("ended", &self.ended).finish()
-    }
-}
-
-impl Terminal {
-    /// Start a shell in `container` of `pod` in the cluster of `context`.
-    /// `None` when the terminal cannot be started (and in tests, which
-    /// start no processes).
-    fn open(context: &str, pod: &ObjKey, container: &str) -> Option<Self> {
-        let mut args: Vec<String> =
-            ["--attach", &pod.name, "--container", container, "--context", context].map(str::to_string).to_vec();
-        if let Some(namespace) = &pod.namespace {
-            args.extend(["--namespace".to_string(), namespace.clone()]);
-        }
-        Self::start(args)
-    }
-
-    /// A terminal that runs Plancia itself with these arguments. `None`
-    /// when it cannot be started (and in tests, which start no processes).
-    pub fn start(args: Vec<String>) -> Option<Self> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        if cfg!(test) {
-            return None;
-        }
-        let program = std::env::current_exe().ok()?.to_string_lossy().into_owned();
-        let settings = iced_term::settings::Settings {
-            font: iced_term::settings::FontSettings {
-                size: plancia_ui::typography::MONO,
-                font_type: plancia_ui::font::MONO,
-                ..Default::default()
-            },
-            backend: iced_term::settings::BackendSettings { program, args, ..Default::default() },
-            ..Default::default()
-        };
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(Self { term: iced_term::Terminal::new(id, settings).ok()?, ended: false })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,13 +144,13 @@ pub struct Detail {
     /// The container a shell opens in: the selected one, or the pod's
     /// first that is not an init container. `None` for what is not a pod.
     pub shell_in: Option<String>,
-    /// The terminal, once the Shell tab was opened.
-    pub terminal: Option<Terminal>,
-    /// The containers whose logs the Logs tab reads: none for an object
-    /// without pods, which then has no such tab.
+    /// The containers whose logs can be read: none for an object without
+    /// pods, which then has no Logs action.
     pub log_sources: Vec<logs::Source>,
-    /// The logs, once the Logs tab was opened.
-    pub logs: Option<logs::Logs>,
+    /// The panel is about one container of a pod: its name.
+    container: Option<String>,
+    /// How many containers the pod has; 0 for what is not a pod.
+    containers: usize,
     /// The events about the object: not asked yet, or what came back.
     pub events: Option<Result<Vec<plancia_core::ObjectEvent>, String>>,
     /// What the object used over the last day, from Prometheus: not
@@ -224,18 +171,19 @@ pub struct Detail {
 }
 
 impl Detail {
-    /// Show a tab of the panel. The Logs tab starts reading the logs when
-    /// it is first shown, and an object without pods falls back to its
-    /// summary.
-    pub fn show_tab(&mut self, tab: DetailTab) {
-        self.tab = match tab {
-            DetailTab::Logs if self.log_sources.is_empty() => DetailTab::Summary,
-            DetailTab::Shell if self.shell_in.is_none() => DetailTab::Summary,
-            other => other,
-        };
-        if self.tab == DetailTab::Logs && self.logs.is_none() {
-            self.logs = Some(logs::Logs::new(self.log_sources.clone()));
-        }
+    /// The logs of the object, for a tab of the dock: its name and the
+    /// containers to read. `None` for an object without pods.
+    pub fn logs_tab(&self) -> Option<(String, Vec<logs::Source>)> {
+        let title = crate::dock::title(&self.key.name, self.container.as_deref(), self.containers);
+        (!self.log_sources.is_empty()).then(|| (title, self.log_sources.clone()))
+    }
+
+    /// A shell in the pod, for a tab of the dock: its name, the pod and
+    /// the container. `None` for what is not a pod.
+    pub fn shell_tab(&self) -> Option<(String, ObjKey, String)> {
+        let container = self.shell_in.clone()?;
+        let title = crate::dock::title(&self.key.name, Some(&container), self.containers);
+        Some((title, self.key.clone(), container))
     }
 
     /// Whether the object is a Secret: its values are not shown in passing.
@@ -259,10 +207,10 @@ impl Detail {
             deleted: false,
             edit: None,
             shell_in: None,
-            terminal: None,
             ports: Vec::new(),
             log_sources: Vec::new(),
-            logs: None,
+            container: None,
+            containers: 0,
             events: None,
             usage: None,
             usage_asked: false,
@@ -1003,9 +951,9 @@ pub enum FocusWant {
 pub enum Command {
     CopyName,
     CopyKubectl,
-    /// Open the side panel on the logs of the selected object.
+    /// Open the logs of the selected object in a tab of the dock.
     Logs,
-    /// Open the side panel on a shell in the selected pod or container.
+    /// Open a shell in the selected pod or container in a tab of the dock.
     Shell,
     /// Ask for a number of replicas, then scale.
     Scale,
@@ -1085,12 +1033,13 @@ pub enum Effect {
     ApplyYaml(ResourceKind, ObjKey, String, bool),
     /// Give the keyboard to the YAML editor.
     FocusEditor,
-    /// Take the log view to the end of the log.
-    FollowLog,
     /// Forward a free local port to this port of the pod.
     Forward(ObjKey, u16),
-    /// Give the keyboard to the terminal of the Shell tab.
-    FocusShell(iced::widget::Id),
+    /// Open a tab of the dock with this name on the logs of these containers.
+    OpenLogs(String, Vec<logs::Source>),
+    /// Open a tab of the dock with this name on a shell in this container
+    /// of this pod.
+    OpenShell(String, ObjKey, String),
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
     /// Run the automation of this name on this object.
@@ -1161,14 +1110,14 @@ pub enum Action {
     CopyYaml,
     /// The YAML editor of the side panel.
     Edit(EditEvent),
-    /// The log view of the side panel.
-    Logs(logs::Event),
+    /// Open the logs of the object in the side panel in the dock.
+    OpenLogs,
+    /// Open a shell in the pod of the side panel in the dock.
+    OpenShell,
     /// Forward a local port to this port of the pod in the side panel.
     Forward(u16),
     /// Stop the forward at this position of the list of forwards.
     StopForward(usize),
-    /// Open the shell of the side panel again after it ended.
-    ReopenShell,
     /// Show or hide the values of the Secret in the side panel.
     Reveal(bool),
     /// A cursor or selection action in a value of the data section.
@@ -1425,7 +1374,8 @@ impl Browser {
                 | Action::Chooser(_)
                 | Action::ToggleColumn(_)
                 | Action::YamlScrolled(_)
-                | Action::Logs(logs::Event::Scrolled(_))
+                | Action::OpenLogs
+                | Action::OpenShell
                 | Action::Woke
                 | Action::Refresh
                 | Action::DismissToast(_)
@@ -1582,7 +1532,6 @@ impl Browser {
                 Effect::None
             }
             Action::Edit(event) => self.edit(event),
-            Action::ReopenShell => self.reopen_shell(),
             Action::Forward(port) => match self.detail.as_ref().filter(|detail| detail.kind.is("", "Pod")) {
                 Some(detail) if !self.forwards.iter().any(|f| *f.pod() == detail.key && f.port() == port) => {
                     Effect::Forward(detail.key.clone(), port)
@@ -1596,16 +1545,14 @@ impl Browser {
                 }
                 Effect::None
             }
-            Action::Logs(event) => {
-                let Some(logs) = self.detail.as_mut().and_then(|detail| detail.logs.as_mut()) else {
-                    return Effect::None;
-                };
-                if matches!(event, logs::Event::Copy) {
-                    let text = logs.text();
-                    return self.copy("the log", text, now);
-                }
-                if logs.update(event) { Effect::FollowLog } else { Effect::None }
-            }
+            Action::OpenLogs => match self.detail.as_ref().and_then(Detail::logs_tab) {
+                Some((title, sources)) => Effect::OpenLogs(title, sources),
+                None => Effect::None,
+            },
+            Action::OpenShell => match self.detail.as_ref().and_then(Detail::shell_tab) {
+                Some((title, pod, container)) => Effect::OpenShell(title, pod, container),
+                None => Effect::None,
+            },
             Action::Reveal(revealed) => {
                 if let Some(detail) = &mut self.detail {
                     detail.revealed = revealed;
@@ -1811,9 +1758,9 @@ impl Browser {
             let containers = plancia_core::relation::containers(line.object);
             let first = containers.iter().find(|container| !container.init).or(containers.first());
             detail.shell_in = line.container.map(str::to_string).or(first.map(|container| container.name.clone()));
+            detail.container = line.container.map(str::to_string);
+            detail.containers = containers.len();
         }
-        // A shell is opened on purpose, not by moving to another pod.
-        detail.show_tab(if tab == DetailTab::Shell { DetailTab::Summary } else { tab });
         detail.status = list.view_of(line.kind).and_then(|view| row_status(view, &view.cells(line.object)));
         let effect = if detail.partial {
             // Show what the list knows while the whole object is read.
@@ -2189,23 +2136,29 @@ impl Browser {
         self.context = None;
         let Some(list) = &self.list else { return Effect::None };
         match command {
+            // Logs and shells open in the dock; the side panel stays as it is.
             Command::Logs => {
-                self.panel_open = true;
-                self.focus_want = Some(FocusWant::PanelByPointer);
-                let effect = self.sync_detail(now);
-                if let Some(detail) = &mut self.detail {
-                    detail.show_tab(DetailTab::Logs);
+                let Some(line) = list.only_selected() else { return Effect::None };
+                let sources = list.log_sources(&line);
+                if sources.is_empty() {
+                    return Effect::None;
                 }
-                effect
+                let containers = plancia_core::relation::containers(line.object).len();
+                let pod = line.kind.is("", "Pod");
+                let title = crate::dock::title(&line.key.name, line.container.filter(|_| pod), containers);
+                Effect::OpenLogs(title, sources)
             }
             Command::Shell => {
-                self.panel_open = true;
-                self.focus_want = Some(FocusWant::PanelByPointer);
-                match (self.sync_detail(now), self.show_tab(DetailTab::Shell)) {
-                    (Effect::None, shell) => shell,
-                    // The whole pod is read first; the shell needs only its name.
-                    (fetch, _) => fetch,
-                }
+                let Some(line) = list.only_selected().filter(|line| line.kind.is("", "Pod")) else {
+                    return Effect::None;
+                };
+                let containers = plancia_core::relation::containers(line.object);
+                let first = containers.iter().find(|container| !container.init).or(containers.first());
+                let Some(container) = line.container.map(str::to_string).or(first.map(|c| c.name.clone())) else {
+                    return Effect::None;
+                };
+                let title = crate::dock::title(&line.key.name, Some(&container), containers.len());
+                Effect::OpenShell(title, line.key.clone(), container)
             }
             Command::Automate(at) => match (self.recipes.get(at as usize), self.automation_target()) {
                 (Some(recipe), Some(target)) => Effect::Automate(recipe.name.clone(), target),
@@ -2515,44 +2468,11 @@ impl Browser {
         stale.then(|| (detail.kind.clone(), detail.key.clone()))
     }
 
-    /// Show a tab of the side panel. The Shell tab starts its terminal
-    /// when it is first shown, and takes the keyboard.
-    pub fn show_tab(&mut self, tab: DetailTab) -> Effect {
-        let Some(detail) = &mut self.detail else { return Effect::None };
-        detail.show_tab(tab);
-        if detail.tab != DetailTab::Shell {
-            return Effect::None;
-        }
-        if detail.terminal.is_none()
-            && let Some(container) = &detail.shell_in
-        {
-            detail.terminal = Terminal::open(&self.context_name, &detail.key, container);
-        }
-        match &detail.terminal {
-            Some(terminal) => Effect::FocusShell(terminal.term.widget_id().clone()),
-            None => Effect::None,
-        }
-    }
-
-    /// Something happened in the terminal of the Shell tab: a key, output,
-    /// a resize, the end of the shell.
-    pub fn terminal_event(&mut self, event: iced_term::Event) {
-        let iced_term::Event::BackendCall(id, command) = event;
-        let Some(terminal) = self.detail.as_mut().and_then(|detail| detail.terminal.as_mut()) else { return };
-        if terminal.term.id != id {
-            return;
-        }
-        if terminal.term.handle(iced_term::Command::ProxyToBackend(command)) == iced_term::actions::Action::Shutdown {
-            terminal.ended = true;
-        }
-    }
-
-    /// Open the shell of the side panel again after it ended.
-    pub fn reopen_shell(&mut self) -> Effect {
+    /// Show a tab of the side panel.
+    pub fn show_tab(&mut self, tab: DetailTab) {
         if let Some(detail) = &mut self.detail {
-            detail.terminal = None;
+            detail.tab = tab;
         }
-        self.show_tab(DetailTab::Shell)
     }
 
     /// A port-forward was started, or could not be.
@@ -2567,16 +2487,6 @@ impl Browser {
                 self.toasts.push(toast::Kind::Failure, plancia_ui::widget::sentence(error), now);
             }
         }
-    }
-
-    /// Lines arrived from the log streams of generation `generation`.
-    pub fn log_items(&mut self, generation: u64, items: Vec<logs::Item>) -> Effect {
-        let Some(logs) = self.detail.as_mut().and_then(|detail| detail.logs.as_mut()) else { return Effect::None };
-        if logs.generation != generation {
-            return Effect::None;
-        }
-        logs.receive(items);
-        if logs.follow { Effect::FollowLog } else { Effect::None }
     }
 
     /// The object whose events the side panel should read now, if any: a

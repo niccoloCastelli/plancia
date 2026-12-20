@@ -880,9 +880,9 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::FocusPicker
         | Effect::FocusScale
         | Effect::FocusEditor
-        | Effect::FollowLog
         | Effect::Forward(..)
-        | Effect::FocusShell(_)
+        | Effect::OpenLogs(..)
+        | Effect::OpenShell(..)
         | Effect::FocusFilter => {}
         Effect::Automate(name, target) => {
             let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, target)));
@@ -3033,12 +3033,48 @@ fn events_are_listed_and_shown_for_the_selected_object() {
     shows(&app, &["No events."]);
 }
 
-/// The Logs tab of the side panel reads the containers of what is
-/// selected: one container, a pod, or every pod under a workload.
+/// The log on screen in the dock of a cluster.
+fn front_log(app: &App, id: TabId) -> &crate::browser::logs::Logs {
+    let dock = &app.tab(id).unwrap().dock;
+    dock.active_tab().and_then(|tab| tab.logs()).expect("a log in front of the dock")
+}
+
+/// What the app's subscription does for the log on screen: read every
+/// source once, deliver the lines.
+fn read_front_log(runtime: &Runtime, app: &mut App, id: TabId) {
+    use crate::browser::logs::Item;
+    let session = app.tab(id).unwrap().session.clone().unwrap();
+    let dock = app.tab(id).unwrap().dock.active.expect("a tab in front");
+    let logs = front_log(app, id);
+    let options = plancia_core::LogOptions { follow: false, ..logs.options() };
+    let (generation, sources) = (logs.generation, logs.sources.clone());
+    let mut items = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        let lines: Vec<_> = runtime.block_on(session.logs(&source.pod, &source.container, &options).collect());
+        items.extend(lines.into_iter().map(|line| match line {
+            Ok(line) => Item::Line(index as u16, line),
+            Err(error) => Item::Failed(error.to_string()),
+        }));
+    }
+    items.push(Item::Ended);
+    let _ = app.update(Message::LogItems(id, app.connection(id), dock, generation, items));
+}
+
+/// The titles of the tabs of a cluster's dock, the one in front last
+/// named again after an arrow.
+fn dock_tabs(app: &App, id: TabId) -> Vec<String> {
+    let dock = &app.tab(id).unwrap().dock;
+    let mut titles: Vec<String> = dock.tabs.iter().map(|tab| tab.title.clone()).collect();
+    titles.extend(dock.active_tab().map(|tab| format!("> {}", tab.title)));
+    titles
+}
+
+/// Logs open from the side panel as tabs of the dock: the containers of
+/// what is selected, be it one pod or a whole workload, searched, wrapped
+/// and copied there.
 #[test]
 fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
-    use crate::browser::logs::{Event, Item};
-    use iced::futures::StreamExt;
+    use crate::browser::logs::Event;
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
     server.log("web-new-a/main", "listening on :8080");
@@ -3046,38 +3082,26 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     server.log("web-new-b/main", "out of memory");
     server.log("web-new-b/main/previous", "the run before");
     let (mut app, id) = connected(&runtime, &server);
-    // What the app's subscription does: read every source, deliver the lines.
-    let read = |runtime: &Runtime, app: &mut App| {
-        let session = app.tab(id).unwrap().session.clone().unwrap();
-        let logs = app.tab(id).unwrap().browser.detail.as_ref().unwrap().logs.as_ref().expect("the Logs tab is open");
-        let options = plancia_core::LogOptions { follow: false, ..logs.options() };
-        let (generation, sources) = (logs.generation, logs.sources.clone());
-        let mut items = Vec::new();
-        for (index, source) in sources.iter().enumerate() {
-            let lines: Vec<_> = runtime.block_on(session.logs(&source.pod, &source.container, &options).collect());
-            items.extend(lines.into_iter().map(|line| match line {
-                Ok(line) => Item::Line(index as u16, line),
-                Err(error) => Item::Failed(error.to_string()),
-            }));
-        }
-        items.push(Item::Ended);
-        let _ = app.update(Message::LogItems(id, app.connection(id), generation, items));
-    };
     let logs = |app: &App| -> Vec<String> {
-        let logs = app.tab(id).unwrap().browser.detail.as_ref().unwrap().logs.as_ref().unwrap();
+        let logs = front_log(app, id);
         (0..logs.len()).map(|at| logs.line(at).unwrap().1.text.clone()).collect()
     };
     let log = |app: &mut App, event| {
-        let _ = app.update(Message::Browse(id, Action::Logs(event)));
+        let dock = app.tab(id).unwrap().dock.active.unwrap();
+        let _ = app.update(Message::Dock(id, crate::dock::Event::Logs(dock, event)));
     };
 
     // A Deployment: the containers of all its pods, each line with its pod.
     open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
     pump(&runtime, &mut app, id, "the roll-up", |app| cell(app, id, 1, "Status") != "Progressing");
     select_row(&runtime, &mut app, id, 1);
+    // The side panel has two tabs; Logs is an action that opens the dock.
     shows(&app, &["Summary", "YAML", "Logs"]);
-    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Logs));
-    read(&runtime, &mut app);
+    assert!(app.tab(id).unwrap().dock.is_empty());
+    drive(&mut app, |ui| ui.click("Logs").map(drop));
+    assert_eq!(dock_tabs(&app, id), ["web", "> web"]);
+    assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().tab, DetailTab::Summary, "the panel stays");
+    read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["listening on :8080", "starting", "out of memory"]);
     shows(&app, &["2 containers, ended \u{b7} 3 lines", "web-new-a", "web-new-b", "out of memory", "10:00:00"]);
     // Searching keeps the lines that match.
@@ -3092,10 +3116,13 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     shows(&app, &["listening on :8080", "out of memory"]);
     // A shell is for one pod, not for a Deployment.
     hides(&app, &["Shell"]);
-    // An object without pods has no Logs tab.
+    // Asking again for the same logs shows the tab that reads them.
+    drive(&mut app, |ui| ui.click("Logs").map(drop));
+    assert_eq!(dock_tabs(&app, id), ["web", "> web"]);
+    // An object without pods has no Logs action; the log stays in the dock.
     select_row(&runtime, &mut app, id, 0);
     hides(&app, &["Logs"]);
-    assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().tab, DetailTab::Summary);
+    shows(&app, &["out of memory"]);
 
     // A pod: its own containers; the previous run is another log.
     open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
@@ -3106,23 +3133,244 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     assert_eq!(list(&app, id).len(), 3);
     let position = (0..3).find(|&at| list(&app, id).row(at).unwrap().key.name == "web-new-b").unwrap();
     select_row(&runtime, &mut app, id, position);
-    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Logs));
-    read(&runtime, &mut app);
+    drive(&mut app, |ui| ui.click("Logs").map(drop));
+    // A pod with one container is named by itself.
+    assert_eq!(dock_tabs(&app, id), ["web", "web-new-b", "> web-new-b"]);
+    read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["starting", "out of memory"]);
     shows(&app, &["main, ended \u{b7} 2 lines"]);
-    // A pod also has a Shell tab, in its first container that is not an
-    // init container; a test starts no terminal.
+    // A pod also has a Shell action, for its first container that is not
+    // an init container.
     shows(&app, &["Shell"]);
     assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().shell_in.as_deref(), Some("main"));
     log(&mut app, Event::Previous(true));
     assert!(logs(&app).is_empty());
-    read(&runtime, &mut app);
+    read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["the run before"]);
     shows(&app, &["main, the previous run \u{b7} 1 lines"]);
     // Copying takes the lines that show.
-    let section = app.tab(id).unwrap().section;
-    let copied = app.tabs[0].browser.act(section, Action::Logs(Event::Copy), Vec::new(), 0);
-    assert_eq!(copied, Effect::Copy("2026-12-01T10:00:00.000000000Z the run before\n".into()));
+    let dock = app.tab(id).unwrap().dock.active.unwrap();
+    let copied = app.tabs[0].dock.update(crate::dock::Event::Logs(dock, Event::Copy), "fake");
+    assert_eq!(copied, crate::dock::Effect::Copy("2026-12-01T10:00:00.000000000Z the run before\n".into()));
+}
+
+/// Press a key as the window reports it; `captured` when a widget took it.
+fn press_key(app: &mut App, key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, captured: bool) {
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(key, modifiers, captured)));
+}
+
+/// Shells and logs are tabs of a dock under the page: they open from the
+/// menu of a row and from the side panel, stay while other kinds and
+/// sections are browsed, and close one by one; the last takes the dock.
+#[test]
+fn the_dock_keeps_shells_and_logs_as_tabs_under_the_page() {
+    use crate::browser::Command;
+    use crate::dock::Event;
+    use crate::dock_view::tab_key;
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key, Modifiers};
+    use plancia_ui::dock::{COLLAPSE_ID, HANDLE_ID, MAXIMISE_ID, Mode};
+    use plancia_ui::widget::{tab_close_id, tab_id};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    server.log("web-new-a/main", "listening on :8080");
+    let (mut app, id) = connected(&runtime, &server);
+    fn dock(app: &App) -> &crate::dock::Dock {
+        &app.tabs[0].dock
+    }
+    let focused = |app: &App| app.shell.focus.is_current(crate::keys::DOCK);
+    let run = |app: &mut App, command| {
+        let _ = app.update(Message::Browse(id, Action::Run(command)));
+    };
+
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let position = (0..3).find(|&at| list(&app, id).row(at).unwrap().key.name == "web-new-a").unwrap();
+    // No tab, no dock: nothing under the list.
+    assert!(!has(&app, HANDLE_ID) && !has(&app, COLLAPSE_ID));
+
+    // From the menu of a row: the logs, then a shell, each in a tab of its
+    // own, the newest in front and with the keyboard. The side panel does
+    // not open for them.
+    let _ = app.update(Message::Browse(id, Action::Context(position)));
+    pump(&runtime, &mut app, id, "the row's menu", |app| menu_labels(app, id).contains(&"Shell".to_string()));
+    run(&mut app, Command::Logs);
+    assert_eq!(dock_tabs(&app, id), ["web-new-a", "> web-new-a"]);
+    assert!(focused(&app) && app.tab(id).unwrap().browser.detail.is_none());
+    read_front_log(&runtime, &mut app, id);
+    shows(&app, &["listening on :8080", "Search the log", "Follow", "Previous", "Times", "Wrap"]);
+    let _ = app.update(Message::Browse(id, Action::Context(position)));
+    run(&mut app, Command::Shell);
+    assert_eq!(dock_tabs(&app, id), ["web-new-a", "web-new-a", "> web-new-a"]);
+    assert!(dock(&app).active_tab().unwrap().is_shell());
+    // A test starts no process: the tab says so, with a way to try again.
+    shows(&app, &["A shell in container main of pod web-new-a in shop.", "Open again"]);
+    hides(&app, &["listening on :8080"]);
+    // Each tab has its icon's slot, its name and a close button.
+    for tab in [1, 2] {
+        assert!(has(&app, tab_id(&tab_key(tab))) && has(&app, tab_close_id(&tab_key(tab))), "tab {tab}");
+    }
+
+    // The dock stays under another kind, under another section, and comes
+    // back with the cluster.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+    shows(&app, &["A shell in container main of pod web-new-a in shop.", "idle"]);
+    let _ = app.update(Message::SelectSection(id, Section::Cluster));
+    shows(&app, &["A shell in container main of pod web-new-a in shop.", "Connection"]);
+    let _ = app.update(Message::ShowCatalog);
+    assert!(!has(&app, HANDLE_ID));
+    let _ = app.update(Message::SelectTab(id));
+    assert!(has(&app, HANDLE_ID));
+    assert_eq!(dock(&app).tabs.len(), 2);
+
+    // Pressing a tab brings it to the front.
+    drive(&mut app, |ui| ui.click(selector::id(tab_id(&tab_key(1)))).map(drop));
+    assert_eq!(dock(&app).active, Some(1));
+    shows(&app, &["listening on :8080"]);
+
+    // Ctrl+PageDown and Ctrl+PageUp go round the tabs.
+    let ctrl = Modifiers::CTRL;
+    press_key(&mut app, Key::Named(Named::PageDown), ctrl, false);
+    assert_eq!(dock(&app).active, Some(2));
+    press_key(&mut app, Key::Named(Named::PageDown), ctrl, false);
+    assert_eq!(dock(&app).active, Some(1));
+    press_key(&mut app, Key::Named(Named::PageUp), ctrl, false);
+    assert_eq!(dock(&app).active, Some(2));
+    // The keys leave the ring on the tab in front; with the dock focused,
+    // Left and Right move too.
+    assert!(app.shows_ring(crate::keys::DOCK));
+    press_key(&mut app, Key::Named(Named::ArrowLeft), Modifiers::empty(), false);
+    assert_eq!(dock(&app).active, Some(1));
+    press_key(&mut app, Key::Named(Named::ArrowRight), Modifiers::empty(), false);
+    assert_eq!(dock(&app).active, Some(2));
+
+    // In a shell the keys it takes are the shell's: Ctrl+W deletes a word
+    // there, and Tab completes. Ctrl+PageUp still leaves the tab, and
+    // Ctrl+Shift+W closes it.
+    press_key(&mut app, Key::Character("w".into()), ctrl, true);
+    press_key(&mut app, Key::Named(Named::Tab), Modifiers::empty(), true);
+    assert!(dock(&app).tabs.len() == 2 && focused(&app));
+    press_key(&mut app, Key::Named(Named::PageUp), ctrl, true);
+    assert_eq!(dock(&app).active, Some(1));
+    press_key(&mut app, Key::Named(Named::PageDown), ctrl, true);
+    press_key(&mut app, Key::Character("W".into()), ctrl | Modifiers::SHIFT, true);
+    assert_eq!(dock_tabs(&app, id), ["web-new-a", "> web-new-a"]);
+    assert!(!dock(&app).active_tab().unwrap().is_shell(), "the shell went, the log stays");
+
+    // A press in the dock gives it the keyboard; a press on the page
+    // takes it back.
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    select_row(&runtime, &mut app, id, 0);
+    assert!(!focused(&app));
+    drive(&mut app, |ui| ui.click("listening on :8080").map(drop));
+    assert!(focused(&app) && !app.shows_ring(crate::keys::DOCK), "by the pointer: no ring");
+    let _ = app.update(Message::CloseDetail(id));
+
+    // Collapsed, the dock is its strip; a press on a tab opens it again.
+    drive(&mut app, |ui| ui.click(selector::id(COLLAPSE_ID)).map(drop));
+    assert_eq!(dock(&app).mode, Mode::Collapsed);
+    hides(&app, &["listening on :8080", "Search the log"]);
+    assert!(has(&app, tab_id(&tab_key(1))) && !has(&app, HANDLE_ID));
+    drive(&mut app, |ui| ui.click(selector::id(tab_id(&tab_key(1)))).map(drop));
+    assert_eq!(dock(&app).mode, Mode::Open);
+    shows(&app, &["listening on :8080"]);
+    // Maximised, it takes the page's place; the same button restores it.
+    shows(&app, &["Filter this list"]);
+    drive(&mut app, |ui| ui.click(selector::id(MAXIMISE_ID)).map(drop));
+    assert_eq!(dock(&app).mode, Mode::Maximised);
+    hides(&app, &["Filter this list"]);
+    shows(&app, &["listening on :8080"]);
+    drive(&mut app, |ui| ui.click(selector::id(MAXIMISE_ID)).map(drop));
+    assert_eq!(dock(&app).mode, Mode::Open);
+    shows(&app, &["Filter this list", "listening on :8080"]);
+
+    // Ctrl+W closes the tab in front; the last one takes the dock with it.
+    press_key(&mut app, Key::Character("w".into()), ctrl, false);
+    assert!(dock(&app).is_empty() && !focused(&app));
+    assert!(!has(&app, HANDLE_ID) && !has(&app, COLLAPSE_ID));
+    hides(&app, &["listening on :8080"]);
+    // With no tab the key does nothing.
+    press_key(&mut app, Key::Character("w".into()), ctrl, false);
+
+    // The close button of a tab closes that tab, in front or not.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let _ = app.update(Message::Browse(id, Action::Context(position)));
+    run(&mut app, Command::Logs);
+    let _ = app.update(Message::Browse(id, Action::Context(position)));
+    run(&mut app, Command::Shell);
+    let (log, shell) = (dock(&app).tabs[0].id, dock(&app).tabs[1].id);
+    drive(&mut app, |ui| ui.click(selector::id(tab_close_id(&tab_key(log)))).map(drop));
+    assert_eq!((dock(&app).tabs.len(), dock(&app).active), (1, Some(shell)));
+    let _ = app.update(Message::Dock(id, Event::Close(shell)));
+    assert!(dock(&app).is_empty());
+}
+
+/// The top edge of the dock resizes it between its minimum and what
+/// leaves the page its own; the height is the same in every cluster.
+#[test]
+fn the_dock_is_resized_by_its_top_edge_within_its_limits() {
+    use crate::dock::Event;
+    use plancia_ui::dock::{self, HANDLE_ID};
+    use plancia_ui::space::{DOCK_HEIGHT, DOCK_MIN_HEIGHT, DOCK_PAGE_MIN, TAB_HEIGHT};
+    let mut app = app_with(&["first.yaml", "second.yaml"]);
+    let alpha = open(&mut app, "alpha");
+    let source =
+        |pod: &str| crate::browser::logs::Source { pod: ObjKey::new(Some("shop"), pod), container: "main".into() };
+    app.tabs[0].dock.open_logs("web-a".into(), vec![source("web-a")]);
+    let edge = |app: &mut App, event| {
+        let _ = app.update(Message::Dock(alpha, Event::Edge(event)));
+    };
+    // Where the edge is on screen: the window is 800 px tall.
+    let top = |app: &App| simulator(app).find(selector::id(HANDLE_ID)).expect("the edge").bounds().y;
+    assert_eq!(app.dock.height(), DOCK_HEIGHT);
+    assert_eq!(top(&app), 800.0 - DOCK_HEIGHT);
+    // The strip is under the edge and the log under the strip.
+    let strip = simulator(&app).find(selector::id(plancia_ui::widget::tab_id(&crate::dock_view::tab_key(1)))).unwrap();
+    assert!(strip.bounds().y >= top(&app) && strip.bounds().y < top(&app) + TAB_HEIGHT);
+
+    // Dragging up makes it taller; the first move only says where the
+    // pointer is.
+    for event in [dock::Event::Grab, dock::Event::Drag(500.0), dock::Event::Drag(400.0)] {
+        edge(&mut app, event);
+    }
+    assert!(app.dock.is_dragging());
+    assert_eq!(app.dock.height(), DOCK_HEIGHT + 100.0);
+    assert_eq!(top(&app), 800.0 - DOCK_HEIGHT - 100.0);
+    // The page above keeps a usable height, however far the pointer goes.
+    edge(&mut app, dock::Event::Drag(-2000.0));
+    let room = app.dock_room();
+    assert_eq!(app.dock.height(), room - DOCK_PAGE_MIN);
+    assert_eq!(top(&app), 800.0 - room + DOCK_PAGE_MIN);
+    // And the dock keeps its own.
+    edge(&mut app, dock::Event::Drag(5000.0));
+    assert_eq!(app.dock.height(), DOCK_MIN_HEIGHT);
+    assert_eq!(top(&app), 800.0 - DOCK_MIN_HEIGHT);
+    edge(&mut app, dock::Event::Drop);
+    assert!(!app.dock.is_dragging());
+    // A move without a grab does nothing.
+    edge(&mut app, dock::Event::Drag(300.0));
+    assert_eq!(app.dock.height(), DOCK_MIN_HEIGHT);
+
+    // Every cluster keeps its own tabs; the height is shared.
+    let beta = open(&mut app, "beta");
+    assert!(!has(&app, HANDLE_ID), "beta has no tab, so no dock");
+    hides(&app, &["web-a"]);
+    app.tabs[1].dock.open_shell("beta", "db-0".into(), ObjKey::new(Some("shop"), "db-0"), "main".into());
+    assert_eq!(dock_tabs(&app, beta), ["db-0", "> db-0"]);
+    shows(&app, &["db-0"]);
+    hides(&app, &["web-a"]);
+    assert_eq!(top(&app), 800.0 - DOCK_MIN_HEIGHT);
+    let _ = app.update(Message::SelectTab(alpha));
+    assert_eq!(dock_tabs(&app, alpha), ["web-a", "> web-a"]);
+    shows(&app, &["web-a"]);
+    hides(&app, &["db-0"]);
+    // Closing a cluster closes its dock with it.
+    let _ = app.update(Message::CloseTab(beta));
+    assert_eq!(app.tabs.len(), 1);
+
+    // A double click on the edge goes back to the usual height.
+    edge(&mut app, dock::Event::Reset);
+    assert_eq!(app.dock.height(), DOCK_HEIGHT);
+    assert_eq!(top(&app), 800.0 - DOCK_HEIGHT);
 }
 
 /// A pod's declared ports can be forwarded; the forwards that are open

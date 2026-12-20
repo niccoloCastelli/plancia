@@ -158,14 +158,15 @@ pub fn btn(theme: &Theme, kind: Btn) -> impl Fn(&iced::Theme, button::Status) ->
 }
 
 /// A tab in the tab strip. The active tab takes the page background; the
-/// caller draws the accent line under it.
+/// others fill with `chrome-hover` under the pointer. The caller draws the
+/// accent line on the active tab's top edge.
 pub fn tab(theme: &Theme, active: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let bg = if active {
             theme.color(T::Bg)
         } else if hovered {
-            theme.color(T::SurfaceRaised)
+            theme.color(T::ChromeHover)
         } else {
             theme.color(T::BgSubtle)
         };
@@ -179,7 +180,16 @@ pub fn tab(theme: &Theme, active: bool) -> impl Fn(&iced::Theme, button::Status)
     }
 }
 
-/// The 2 px line under the active tab.
+/// The pixel under a tab: `bg` under the active one, which so joins the
+/// content below; under the others the strip's hairline shows through.
+pub fn tab_join(theme: &Theme, active: bool) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(if active { theme.color(T::Bg) } else { Color::TRANSPARENT }.into()),
+        ..Default::default()
+    }
+}
+
+/// The 2 px line on the top edge of the active tab.
 pub fn accent_line(theme: &Theme, on: bool) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
         background: Some(if on { theme.color(T::Accent) } else { Color::TRANSPARENT }.into()),
@@ -231,14 +241,6 @@ pub fn icon(theme: &Theme, token: T) -> impl Fn(&iced::Theme, svg::Status) -> sv
 /// takes its direction from [`crate::scroll`], which sets the 8 px width.
 pub fn scroll(theme: &Theme) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style + '_ {
     crate::scroll::style(theme)
-}
-
-/// The background of a whole tab (label and close button).
-pub fn tab_surface(theme: &Theme, active: bool) -> impl Fn(&iced::Theme) -> container::Style + '_ {
-    move |_| container::Style {
-        background: Some(theme.color(if active { T::Bg } else { T::BgSubtle }).into()),
-        ..Default::default()
-    }
 }
 
 /// The fill of a table row: the selected row is tinted, and selection

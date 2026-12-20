@@ -1,0 +1,453 @@
+//! The dock of a cluster: shells and logs as tabs under the page, the way
+//! Lens has them. A tab is opened from the menu of a row or from the side
+//! panel and stays, whatever is browsed above it, until it is closed or
+//! the cluster is. Closing a shell ends it; closing a log stops reading it.
+
+use plancia_core::ObjKey;
+use plancia_ui::dock::Mode;
+
+use crate::browser::logs::{self, Logs, Source};
+
+/// Names a tab of a dock for as long as the dock lives.
+pub type DockId = u64;
+
+/// A terminal that runs Plancia itself in a pseudo-terminal: with
+/// `--attach` for a shell in a container, with `--run-plan` for an
+/// automation.
+pub struct Terminal {
+    pub term: iced_term::Terminal,
+    /// The process ended: the terminal shows its last screen.
+    pub ended: bool,
+}
+
+impl std::fmt::Debug for Terminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Terminal").field("id", &self.term.id).field("ended", &self.ended).finish()
+    }
+}
+
+impl Terminal {
+    /// Start a shell in `container` of `pod` in the cluster of `context`.
+    /// `None` when the terminal cannot be started (and in tests, which
+    /// start no processes).
+    fn open(context: &str, pod: &ObjKey, container: &str) -> Option<Self> {
+        let mut args: Vec<String> =
+            ["--attach", &pod.name, "--container", container, "--context", context].map(str::to_string).to_vec();
+        if let Some(namespace) = &pod.namespace {
+            args.extend(["--namespace".to_string(), namespace.clone()]);
+        }
+        Self::start(args)
+    }
+
+    /// A terminal that runs Plancia itself with these arguments. `None`
+    /// when it cannot be started (and in tests, which start no processes).
+    pub fn start(args: Vec<String>) -> Option<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if cfg!(test) {
+            return None;
+        }
+        let program = std::env::current_exe().ok()?.to_string_lossy().into_owned();
+        let settings = iced_term::settings::Settings {
+            font: iced_term::settings::FontSettings {
+                size: plancia_ui::typography::MONO,
+                font_type: plancia_ui::font::MONO,
+                ..Default::default()
+            },
+            backend: iced_term::settings::BackendSettings { program, args, ..Default::default() },
+            ..Default::default()
+        };
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(Self { term: iced_term::Terminal::new(id, settings).ok()?, ended: false })
+    }
+}
+
+/// What a tab holds.
+#[derive(Debug)]
+pub enum Content {
+    /// The logs of one container, of a pod, or of every pod under a workload.
+    Logs(Logs),
+    /// A shell in a container of a pod. Without a terminal it could not
+    /// be started.
+    Shell { pod: ObjKey, container: String, terminal: Option<Box<Terminal>> },
+}
+
+#[derive(Debug)]
+pub struct Tab {
+    pub id: DockId,
+    /// The name on the tab: the pod, with the container when the pod has
+    /// several; for the logs of a workload, the workload.
+    pub title: String,
+    pub content: Content,
+}
+
+impl Tab {
+    pub fn is_shell(&self) -> bool {
+        matches!(self.content, Content::Shell { .. })
+    }
+
+    pub fn logs(&self) -> Option<&Logs> {
+        match &self.content {
+            Content::Logs(logs) => Some(logs),
+            Content::Shell { .. } => None,
+        }
+    }
+
+    pub fn terminal(&self) -> Option<&Terminal> {
+        match &self.content {
+            Content::Shell { terminal, .. } => terminal.as_deref(),
+            Content::Logs(_) => None,
+        }
+    }
+}
+
+/// What the user does with the dock.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Select(DockId),
+    Close(DockId),
+    /// Collapse to the strip, maximise, or back to the open dock.
+    Mode(Mode),
+    /// The top edge, which resizes the dock.
+    Edge(plancia_ui::dock::Event),
+    /// The controls and the scrolling of the log of a tab.
+    Logs(DockId, logs::Event),
+    /// Open the shell of a tab again after it ended.
+    Reopen(DockId),
+    /// The left button was pressed somewhere in the dock.
+    Pressed,
+}
+
+/// What the app has to do after a change to the dock.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    None,
+    /// Take the log on screen to its end.
+    FollowLog,
+    /// Give the keyboard to this terminal.
+    FocusShell(iced::widget::Id),
+    /// Put this text on the clipboard.
+    Copy(String),
+}
+
+/// The tabs of one cluster. Its height is the app's, shared by every
+/// cluster; whether it is collapsed or maximised is its own.
+#[derive(Debug, Default)]
+pub struct Dock {
+    pub tabs: Vec<Tab>,
+    /// The tab on screen; one is, whenever there are tabs.
+    pub active: Option<DockId>,
+    pub mode: Mode,
+    next: DockId,
+}
+
+/// The name of a tab: the object's, with the container after a slash when
+/// the tab is about one container of a pod that has several.
+pub fn title(name: &str, container: Option<&str>, containers: usize) -> String {
+    match container {
+        Some(container) if containers > 1 => format!("{name}/{container}"),
+        _ => name.to_string(),
+    }
+}
+
+impl Dock {
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn tab(&self, id: DockId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn tab_mut(&mut self, id: DockId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.active.and_then(|id| self.tab(id))
+    }
+
+    /// The content of the active tab shows: there is one and the dock is
+    /// not collapsed to its strip.
+    pub fn shows_content(&self) -> bool {
+        self.mode != Mode::Collapsed && self.active_tab().is_some()
+    }
+
+    /// A shell is on screen that has not ended: the keys it takes are
+    /// its own.
+    pub fn shell_on_screen(&self) -> bool {
+        self.active_tab().filter(|_| self.shows_content()).is_some_and(|tab| match &tab.content {
+            Content::Shell { terminal, .. } => terminal.as_ref().is_none_or(|terminal| !terminal.ended),
+            Content::Logs(_) => false,
+        })
+    }
+
+    fn push(&mut self, title: String, content: Content) -> DockId {
+        self.next += 1;
+        let id = self.next;
+        self.tabs.push(Tab { id, title, content });
+        self.show(id);
+        id
+    }
+
+    /// Bring a tab to the front; a collapsed dock opens for it.
+    fn show(&mut self, id: DockId) -> Effect {
+        if self.tab(id).is_none() {
+            return Effect::None;
+        }
+        self.active = Some(id);
+        if self.mode == Mode::Collapsed {
+            self.mode = Mode::Open;
+        }
+        self.arrive()
+    }
+
+    /// What the tab that just came on screen needs: a shell takes the
+    /// keyboard, a log that follows goes to its end.
+    fn arrive(&self) -> Effect {
+        match self.active_tab().filter(|_| self.shows_content()).map(|tab| &tab.content) {
+            Some(Content::Shell { terminal: Some(terminal), .. }) => {
+                Effect::FocusShell(terminal.term.widget_id().clone())
+            }
+            Some(Content::Logs(logs)) if logs.follow => Effect::FollowLog,
+            _ => Effect::None,
+        }
+    }
+
+    /// Open the logs of `sources` in a tab called `title` and show it. A
+    /// tab that already reads the same containers is shown instead of a
+    /// second one.
+    pub fn open_logs(&mut self, title: String, sources: Vec<Source>) -> Effect {
+        let logs = Logs::new(sources);
+        let open = self.tabs.iter().find(|tab| tab.logs().is_some_and(|other| other.sources == logs.sources));
+        match open.map(|tab| tab.id) {
+            Some(id) => self.show(id),
+            None => {
+                self.push(title, Content::Logs(logs));
+                self.arrive()
+            }
+        }
+    }
+
+    /// Open a shell in `container` of `pod` in a new tab called `title`
+    /// and show it. Every call is a shell of its own.
+    pub fn open_shell(&mut self, context: &str, title: String, pod: ObjKey, container: String) -> Effect {
+        let terminal = Terminal::open(context, &pod, &container).map(Box::new);
+        self.push(title, Content::Shell { pod, container, terminal });
+        self.arrive()
+    }
+
+    /// Close a tab: its shell ends, its log is no longer read. The tab
+    /// that takes its place comes on screen, else the one before it; with
+    /// the last tab the dock goes.
+    pub fn close(&mut self, id: DockId) -> Effect {
+        let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else { return Effect::None };
+        self.tabs.remove(at);
+        if self.tabs.is_empty() {
+            self.active = None;
+            self.mode = Mode::Open;
+            return Effect::None;
+        }
+        if self.active != Some(id) {
+            return Effect::None;
+        }
+        self.active = self.tabs.get(at).or(self.tabs.last()).map(|tab| tab.id);
+        self.arrive()
+    }
+
+    /// Close the tab on screen.
+    pub fn close_active(&mut self) -> Effect {
+        match self.active {
+            Some(id) => self.close(id),
+            None => Effect::None,
+        }
+    }
+
+    /// Go to the next tab, or the one before; round at the ends.
+    pub fn step(&mut self, forward: bool) -> Effect {
+        let count = self.tabs.len();
+        let Some(at) = self.tabs.iter().position(|tab| Some(tab.id) == self.active) else { return Effect::None };
+        let next = if forward { (at + 1) % count } else { (at + count - 1) % count };
+        let id = self.tabs[next].id;
+        self.show(id)
+    }
+
+    /// Apply what the user did, except to the top edge, which is the
+    /// app's. `context` is the cluster's, for a shell that is opened again.
+    pub fn update(&mut self, event: Event, context: &str) -> Effect {
+        match event {
+            Event::Select(id) => self.show(id),
+            Event::Close(id) => self.close(id),
+            Event::Mode(mode) => {
+                self.mode = mode;
+                self.arrive()
+            }
+            Event::Edge(_) | Event::Pressed => Effect::None,
+            Event::Logs(id, event) => {
+                let on_screen = self.active == Some(id) && self.shows_content();
+                let Some(Content::Logs(logs)) = self.tab_mut(id).map(|tab| &mut tab.content) else {
+                    return Effect::None;
+                };
+                if matches!(event, logs::Event::Copy) {
+                    return Effect::Copy(logs.text());
+                }
+                if logs.update(event) && on_screen { Effect::FollowLog } else { Effect::None }
+            }
+            Event::Reopen(id) => {
+                if let Some(Content::Shell { pod, container, terminal }) = self.tab_mut(id).map(|tab| &mut tab.content)
+                {
+                    *terminal = Terminal::open(context, pod, container).map(Box::new);
+                }
+                self.show(id)
+            }
+        }
+    }
+
+    /// Lines arrived from the log streams of a tab, of this generation.
+    pub fn log_items(&mut self, id: DockId, generation: u64, items: Vec<logs::Item>) -> Effect {
+        let on_screen = self.active == Some(id) && self.shows_content();
+        let Some(Content::Logs(logs)) = self.tab_mut(id).map(|tab| &mut tab.content) else { return Effect::None };
+        if logs.generation != generation {
+            return Effect::None;
+        }
+        logs.receive(items);
+        if logs.follow && on_screen { Effect::FollowLog } else { Effect::None }
+    }
+
+    /// The connection is opened again: every log starts over, so that the
+    /// lines the new streams begin with are not there twice.
+    pub fn reconnect(&mut self) {
+        for tab in &mut self.tabs {
+            if let Content::Logs(logs) = &mut tab.content {
+                logs.restart();
+            }
+        }
+    }
+
+    /// The terminals of the shells, which must be listened to while they run.
+    pub fn terminals(&self) -> impl Iterator<Item = &Terminal> {
+        self.tabs.iter().filter_map(Tab::terminal)
+    }
+
+    /// Something happened in the terminal of a shell: a key, output, a
+    /// resize, the end of the shell.
+    pub fn terminal_event(&mut self, event: iced_term::Event) {
+        let iced_term::Event::BackendCall(id, command) = event;
+        let terminal = self.tabs.iter_mut().find_map(|tab| match &mut tab.content {
+            Content::Shell { terminal: Some(terminal), .. } if terminal.term.id == id => Some(terminal),
+            _ => None,
+        });
+        let Some(terminal) = terminal else { return };
+        if terminal.term.handle(iced_term::Command::ProxyToBackend(command)) == iced_term::actions::Action::Shutdown {
+            terminal.ended = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(pod: &str, container: &str) -> Source {
+        Source { pod: ObjKey::new(Some("shop"), pod), container: container.into() }
+    }
+
+    fn titles(dock: &Dock) -> Vec<&str> {
+        dock.tabs.iter().map(|tab| tab.title.as_str()).collect()
+    }
+
+    fn active(dock: &Dock) -> &str {
+        dock.active_tab().map_or("", |tab| tab.title.as_str())
+    }
+
+    #[test]
+    fn a_tab_is_named_after_the_pod_and_the_container_when_there_are_several() {
+        assert_eq!(title("web-a", None, 2), "web-a");
+        assert_eq!(title("web-a", Some("main"), 1), "web-a");
+        assert_eq!(title("web-a", Some("proxy"), 2), "web-a/proxy");
+    }
+
+    #[test]
+    fn tabs_open_come_to_the_front_and_close() {
+        let mut dock = Dock::default();
+        assert!(dock.is_empty() && !dock.shows_content());
+        // A log that follows goes to its end as it comes on screen.
+        assert_eq!(dock.open_logs("web-a".into(), vec![source("web-a", "main")]), Effect::FollowLog);
+        dock.open_shell("dev", "web-a".into(), ObjKey::new(Some("shop"), "web-a"), "main".into());
+        dock.open_logs("web".into(), vec![source("web-a", "main"), source("web-b", "main")]);
+        assert_eq!(titles(&dock), ["web-a", "web-a", "web"]);
+        assert_eq!(active(&dock), "web");
+
+        // The same containers again: the tab that reads them, not another.
+        dock.open_logs("web-a".into(), vec![source("web-a", "main")]);
+        assert_eq!((dock.tabs.len(), dock.active), (3, Some(1)));
+        // A second shell in the same container is a shell of its own.
+        dock.open_shell("dev", "web-a".into(), ObjKey::new(Some("shop"), "web-a"), "main".into());
+        assert_eq!((dock.tabs.len(), dock.active), (4, Some(4)));
+        assert!(dock.active_tab().unwrap().is_shell());
+
+        // Next and previous go round.
+        dock.step(true);
+        assert_eq!(dock.active, Some(1));
+        dock.step(false);
+        assert_eq!(dock.active, Some(4));
+        dock.step(false);
+        assert_eq!(dock.active, Some(3));
+
+        // Closing a tab in the background leaves the one on screen.
+        dock.close(1);
+        assert_eq!((dock.tabs.len(), dock.active), (3, Some(3)));
+        // Closing the one on screen shows the tab that takes its place,
+        // else the one before.
+        dock.close(3);
+        assert_eq!(dock.active, Some(4));
+        dock.close_active();
+        assert_eq!(dock.active, Some(2));
+        // With the last tab the dock goes.
+        dock.mode = Mode::Maximised;
+        dock.close_active();
+        assert!(dock.is_empty() && dock.active.is_none());
+        assert_eq!(dock.mode, Mode::Open, "the next tab opens a dock of the usual size");
+        assert_eq!(dock.close_active(), Effect::None);
+    }
+
+    #[test]
+    fn a_collapsed_dock_opens_for_a_tab_and_logs_follow_only_on_screen() {
+        let mut dock = Dock::default();
+        dock.open_logs("web-a".into(), vec![source("web-a", "main")]);
+        dock.open_logs("web-b".into(), vec![source("web-b", "main")]);
+        let line = |text: &str| logs::Item::Line(0, plancia_core::LogLine { time: String::new(), text: text.into() });
+
+        // Lines for the tab on screen take the view to the end; lines for
+        // a tab in the background are kept without moving anything.
+        assert_eq!(dock.log_items(2, 0, vec![line("b1")]), Effect::FollowLog);
+        assert_eq!(dock.log_items(1, 0, vec![line("a1"), line("a2")]), Effect::None);
+        assert_eq!(dock.tab(1).unwrap().logs().unwrap().total(), 2);
+        // Lines of an earlier generation are dropped.
+        assert_eq!(dock.log_items(2, 7, vec![line("stale")]), Effect::None);
+        assert_eq!(dock.tab(2).unwrap().logs().unwrap().total(), 1);
+
+        dock.update(Event::Mode(Mode::Collapsed), "dev");
+        assert!(!dock.shows_content());
+        assert_eq!(dock.log_items(2, 0, vec![line("b2")]), Effect::None, "nothing to scroll while collapsed");
+        // Choosing a tab opens the dock again, and so does a new tab.
+        assert_eq!(dock.update(Event::Select(1), "dev"), Effect::FollowLog);
+        assert_eq!((dock.mode, dock.active), (Mode::Open, Some(1)));
+        dock.update(Event::Mode(Mode::Collapsed), "dev");
+        dock.open_logs("web-c".into(), vec![source("web-c", "main")]);
+        assert_eq!(dock.mode, Mode::Open);
+        // A maximised dock stays so when another tab is chosen.
+        dock.update(Event::Mode(Mode::Maximised), "dev");
+        dock.update(Event::Select(2), "dev");
+        assert_eq!(dock.mode, Mode::Maximised);
+
+        // The controls of a log act on its tab; copying takes its lines.
+        dock.update(Event::Logs(1, logs::Event::Search("a2".into())), "dev");
+        assert_eq!(dock.tab(1).unwrap().logs().unwrap().len(), 1);
+        assert_eq!(dock.update(Event::Logs(1, logs::Event::Copy), "dev"), Effect::Copy("a2\n".into()));
+
+        // After a reconnect every log starts over.
+        dock.reconnect();
+        let logs = dock.tab(1).unwrap().logs().unwrap();
+        assert_eq!((logs.total(), logs.generation), (0, 1));
+    }
+}

@@ -1,5 +1,5 @@
-//! The logs of the object in the side panel: the lines read so far from
-//! one container or from every container under a workload, what of them
+//! The logs of a tab of the dock: the lines read so far from one
+//! container or from every container under a workload, what of them
 //! shows, and how the view follows them.
 
 use plancia_core::{LogLine, LogOptions, ObjKey};
@@ -93,7 +93,7 @@ impl Logs {
     }
 
     /// Start over: the streams are opened again.
-    fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         self.generation += 1;
         self.lines.clear();
         self.shown.clear();

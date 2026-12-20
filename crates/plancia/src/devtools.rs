@@ -270,8 +270,9 @@ mod enabled {
         }
         match env("PLANCIA_DETAIL").as_deref() {
             Some("yaml") => steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml)),
-            Some("logs") => steps.push(Message::ShowDetailTab(tab, DetailTab::Logs)),
-            Some("shell") => steps.push(Message::ShowDetailTab(tab, DetailTab::Shell)),
+            // Logs and shells open in the dock.
+            Some("logs") => steps.push(Message::Browse(tab, Action::OpenLogs)),
+            Some("shell") => steps.push(Message::Browse(tab, Action::OpenShell)),
             Some("edit") => {
                 steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml));
                 steps.push(Message::Browse(tab, Action::Edit(crate::browser::EditEvent::Begin)));

@@ -20,7 +20,7 @@ use plancia_ui::{ColorToken as T, Icon, detail, font, input};
 use crate::app::{Active, App, Appearance, Dialog, Message, REPOSITORY, WindowCmd};
 use crate::clusters::{ClusterDialog, ClusterMsg};
 use crate::icons::{action, named};
-use crate::keys::{self, CLUSTER_BAR, Command, LEFT_MENU, POD_COMB, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
+use crate::keys::{self, CLUSTER_BAR, Command, DOCK, LEFT_MENU, POD_COMB, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
 use crate::section::Section;
 use crate::view::connection_status;
 
@@ -593,6 +593,13 @@ pub struct State {
     window_height: f32,
 }
 
+impl State {
+    /// The height of the window, as last reported.
+    pub(crate) fn window_height(&self) -> f32 {
+        self.window_height
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -635,6 +642,10 @@ impl App {
                 if self.pod_comb_on_screen().is_some_and(|pods| !pods.is_empty()) {
                     regions.push(POD_COMB);
                 }
+                // The dock, under whatever page shows, while it has tabs.
+                if !tab.dock.is_empty() {
+                    regions.push(DOCK);
+                }
                 regions
             }
         }
@@ -651,6 +662,27 @@ impl App {
                 detail.pods.as_ref().filter(|_| detail.tab == crate::browser::DetailTab::Summary)
             }
         }
+    }
+
+    /// Give the dock the keyboard focus the regions share: with the ring
+    /// when the keyboard asked for it, without when the pointer did.
+    pub(crate) fn focus_dock(&mut self) {
+        self.sync_focus();
+        if self.shell.focus.in_popup() || !self.shell.focus.order().contains(&DOCK) {
+            return;
+        }
+        if self.shell.from_keyboard {
+            self.shell.focus.keyboard(DOCK);
+        } else {
+            self.shell.focus.pointer(DOCK);
+        }
+    }
+
+    /// Whether the keyboard is in a shell of the dock: the dock has the
+    /// focus and the tab on screen is a terminal. A key the terminal took
+    /// is then for the shell in the container.
+    fn in_terminal(&self) -> bool {
+        self.shell.focus.is_current(DOCK) && self.active_tab().is_some_and(|tab| tab.dock.shell_on_screen())
     }
 
     /// Bring the focus state in line with what is on screen: the regions
@@ -857,14 +889,16 @@ impl App {
     }
 
     fn key_pressed(&mut self, key: Key, modifiers: Modifiers, captured: bool) -> Task<Message> {
-        // A key the terminal of the Shell tab took is for the shell in the
-        // container, whatever it is: Ctrl+D and Ctrl+L mean something there.
-        let in_terminal = self
-            .active_tab()
-            .and_then(|tab| tab.browser.detail.as_ref())
-            .is_some_and(|detail| detail.tab == crate::browser::DetailTab::Shell && detail.terminal.is_some());
-        if captured && in_terminal && !self.popup_open() {
-            return Task::none();
+        // A key the terminal of a shell took is for the shell in the
+        // container, whatever it is: Ctrl+D, Ctrl+L and Ctrl+W mean
+        // something there. Only the keys that leave the tab are the app's:
+        // Ctrl+PageUp and Ctrl+PageDown, and Ctrl+Shift+W to close it.
+        if captured && self.in_terminal() && !self.popup_open() {
+            return match keys::command_of(&key, modifiers) {
+                Some(command @ (Command::NextDockTab | Command::PreviousDockTab)) => self.run_command(command),
+                Some(Command::CloseDockTab) if modifiers.shift() => self.run_command(Command::CloseDockTab),
+                _ => Task::none(),
+            };
         }
         // A shortcut of the app closes an open menu and then runs, as it
         // does over a pop-up of the resource view. (A dialog keeps the keys.)
@@ -955,6 +989,19 @@ impl App {
                     Some(id) => self.update(Message::SelectTab(id)),
                     None => Task::none(),
                 }
+            }
+            Command::CloseDockTab | Command::NextDockTab | Command::PreviousDockTab => {
+                let Active::Cluster(id) = self.active else { return Task::none() };
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Task::none() };
+                let effect = match command {
+                    Command::CloseDockTab => tab.dock.close_active(),
+                    other => tab.dock.step(other == Command::NextDockTab),
+                };
+                // The keyboard stays in the dock while it has a tab.
+                self.shell.from_keyboard = true;
+                self.focus_dock();
+                self.shell.from_keyboard = false;
+                self.run_dock(id, effect)
             }
             Command::ToggleSidebar => self.update_shell(Msg::ToggleSidebar),
             Command::ShortcutsHelp => {
@@ -1180,8 +1227,45 @@ impl App {
     fn key_in_region(&mut self, region: plancia_ui::focus::Region, key: &Key, modifiers: Modifiers) -> Task<Message> {
         match region {
             _ if region == TABLE || region == SIDE_PANEL => self.key_in_browser_region(region, key, modifiers),
+            _ if region == DOCK => self.key_in_dock(key),
             _ => Task::none(),
         }
+    }
+
+    /// Keys while the dock has focus and nothing in it took the key: Left
+    /// and Right move between the tabs, Enter gives the keyboard to what
+    /// the tab holds (the shell, or the search field of a log), Delete
+    /// closes the tab, Up and Down move the top edge.
+    fn key_in_dock(&mut self, key: &Key) -> Task<Message> {
+        use crate::dock::Event;
+        let Some(tab) = self.active_tab() else { return Task::none() };
+        let (id, active) = (tab.id, tab.dock.active);
+        let event = match key.as_ref() {
+            Key::Named(Named::ArrowRight) => return self.run_command(Command::NextDockTab),
+            Key::Named(Named::ArrowLeft) => return self.run_command(Command::PreviousDockTab),
+            Key::Named(Named::Delete) => return self.run_command(Command::CloseDockTab),
+            Key::Named(Named::ArrowUp) => Event::Edge(plancia_ui::dock::Event::Step(DOCK_KEY_STEP)),
+            Key::Named(Named::ArrowDown) => Event::Edge(plancia_ui::dock::Event::Step(-DOCK_KEY_STEP)),
+            Key::Named(Named::Enter) => {
+                let task = match tab.dock.active_tab().filter(|_| tab.dock.shows_content()) {
+                    Some(open) if open.is_shell() => match open.terminal() {
+                        Some(terminal) => iced_term::TerminalView::focus(terminal.term.widget_id().clone()),
+                        None => Task::none(),
+                    },
+                    Some(_) => iced::widget::operation::focus(crate::dock_view::LOG_SEARCH_ID),
+                    // A collapsed dock opens.
+                    None => match active {
+                        Some(active) => self.run_from_keyboard(Message::Dock(id, Event::Select(active))),
+                        None => Task::none(),
+                    },
+                };
+                self.shell.focus.used_keyboard();
+                return task;
+            }
+            _ => return Task::none(),
+        };
+        self.shell.focus.used_keyboard();
+        self.run_from_keyboard(Message::Dock(id, event))
     }
 
     /// Write the settings after the left menu changed.

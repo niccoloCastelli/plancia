@@ -21,6 +21,8 @@
 //!   segmented control and a read-only code view.
 //! - [`honeycomb`]: many things of one kind as hexagon cells in the colour
 //!   of their state: the pods of a cluster or a node.
+//! - [`dock`]: a panel under a page, below a strip of tabs, that resizes,
+//!   collapses and maximises.
 //! - [`input`]: search field and drop-down.
 //! - [`nav`]: the accordion navigation of the sidebar.
 //! - [`menu`]: the menu, for menu bars, context menus and choosers.
@@ -34,6 +36,7 @@ pub mod chrome;
 pub mod code;
 pub mod confirm;
 pub mod detail;
+pub mod dock;
 pub mod drawer;
 pub mod empty;
 pub mod focus;

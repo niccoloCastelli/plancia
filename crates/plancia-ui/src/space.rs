@@ -108,3 +108,17 @@ pub const COPY_BUTTON: f32 = 20.0;
 
 /// How far Left and Right move the edge of the side panel.
 pub const DRAWER_KEY_STEP: f32 = 16.0;
+
+/// Side of the close button of a tab.
+pub const TAB_CLOSE: f32 = 20.0;
+/// The line on the top edge of the active tab.
+pub const TAB_ACCENT: f32 = 2.0;
+/// A dock under a page: its height when it first opens, the lowest it can
+/// be dragged, and the height it always leaves to the page above it.
+pub const DOCK_HEIGHT: f32 = 280.0;
+pub const DOCK_MIN_HEIGHT: f32 = 120.0;
+pub const DOCK_PAGE_MIN: f32 = 160.0;
+/// Height of the strip on a dock's top edge that resizes it.
+pub const DOCK_HANDLE: f32 = 5.0;
+/// How far Up and Down move the top edge of the dock.
+pub const DOCK_KEY_STEP: f32 = 16.0;

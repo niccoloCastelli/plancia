@@ -14,6 +14,8 @@ mod browser_view;
 mod cli;
 mod clusters;
 mod devtools;
+mod dock;
+mod dock_view;
 mod helm;
 mod helm_view;
 mod icons;

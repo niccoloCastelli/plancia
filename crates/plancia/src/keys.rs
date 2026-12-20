@@ -20,6 +20,9 @@ pub const SIDE_PANEL: Region = Region("side-panel");
 /// The pod honeycomb, on the cluster page or in a node's side panel: the
 /// arrow keys move between its cells and Enter opens one.
 pub const POD_COMB: Region = Region("pod-comb");
+/// The dock under the page: Left and Right move between its tabs, Enter
+/// gives the keyboard to what the tab holds, Up and Down move its edge.
+pub const DOCK: Region = Region("dock");
 /// A menu or dialog while it holds focus.
 pub const POPUP: Region = Region("popup");
 
@@ -35,6 +38,10 @@ pub enum Command {
     ShortcutsHelp,
     NextRegion,
     PreviousRegion,
+    /// Close the tab of the dock that is on screen.
+    CloseDockTab,
+    NextDockTab,
+    PreviousDockTab,
     /// Reserved: the namespace checklist belongs to the resource views.
     NamespaceChecklist,
     /// Reserved: the command palette comes later.
@@ -86,6 +93,13 @@ pub const SHORTCUTS: &[Shortcut] = &[
     reserved(Command::FocusFilter, "Ctrl+F", "Filter the list (also /)"),
     reserved(Command::FoldYaml, "Ctrl+Shift+[", "Fold the YAML block at the caret"),
     reserved(Command::UnfoldYaml, "Ctrl+Shift+]", "Unfold the YAML block at the caret"),
+    shortcut(
+        Command::CloseDockTab,
+        "Ctrl+W",
+        "Close the shell or log on screen in the dock (Ctrl+Shift+W while typing in a shell)",
+    ),
+    shortcut(Command::NextDockTab, "Ctrl+PageDown", "Go to the next tab of the dock"),
+    shortcut(Command::PreviousDockTab, "Ctrl+PageUp", "Go to the previous tab of the dock"),
     shortcut(Command::NextRegion, "Tab", "Move to the next part of the window (also F6)"),
     shortcut(Command::PreviousRegion, "Shift+Tab", "Move to the previous part of the window (also Shift+F6)"),
     shortcut(Command::Quit, "Ctrl+Q", "Quit"),
@@ -130,6 +144,8 @@ pub fn command_of(key: &Key, modifiers: Modifiers) -> Option<Command> {
         Key::Named(Named::Tab) => Some(Command::NextRegion),
         Key::Named(Named::F6) if modifiers.shift() => Some(Command::PreviousRegion),
         Key::Named(Named::F6) => Some(Command::NextRegion),
+        Key::Named(Named::PageDown) if primary => Some(Command::NextDockTab),
+        Key::Named(Named::PageUp) if primary => Some(Command::PreviousDockTab),
         Key::Character(c) if primary => match c {
             "b" | "B" if !modifiers.shift() => Some(Command::ToggleSidebar),
             "n" | "N" if modifiers.shift() => Some(Command::NamespaceChecklist),
@@ -137,6 +153,7 @@ pub fn command_of(key: &Key, modifiers: Modifiers) -> Option<Command> {
             "]" | "}" if modifiers.shift() => Some(Command::UnfoldYaml),
             "," => Some(Command::Settings),
             "k" | "K" => Some(Command::Palette),
+            "w" | "W" => Some(Command::CloseDockTab),
             "/" => Some(Command::ShortcutsHelp),
             "f" | "F" => Some(Command::FocusFilter),
             "q" | "Q" => Some(Command::Quit),
@@ -182,12 +199,18 @@ mod tests {
         assert_eq!(command_of(&tab, Modifiers::SHIFT), Some(Command::PreviousRegion));
         assert_eq!(command_of(&Key::Named(Named::F6), Modifiers::empty()), Some(Command::NextRegion));
         assert_eq!(command_of(&Key::Named(Named::F6), Modifiers::SHIFT), Some(Command::PreviousRegion));
+        // The dock: close the tab on screen, go to the next or the previous.
+        assert_eq!(press("w", ctrl), Some(Command::CloseDockTab));
+        assert_eq!(press("W", ctrl | Modifiers::SHIFT), Some(Command::CloseDockTab));
+        assert_eq!(command_of(&Key::Named(Named::PageDown), ctrl), Some(Command::NextDockTab));
+        assert_eq!(command_of(&Key::Named(Named::PageUp), ctrl), Some(Command::PreviousDockTab));
+        assert_eq!(command_of(&Key::Named(Named::PageDown), Modifiers::empty()), None);
     }
 
     #[test]
     fn plain_letters_and_the_slash_are_never_shortcuts() {
         // L, S, E and / belong to the table, tree and side panel.
-        for c in ["l", "s", "e", "/", "b", "1", "q", "L", "S", "E"] {
+        for c in ["l", "s", "e", "/", "b", "1", "q", "w", "L", "S", "E"] {
             assert_eq!(press(c, Modifiers::empty()), None, "{c}");
             assert_eq!(press(c, Modifiers::SHIFT), None, "Shift+{c}");
         }

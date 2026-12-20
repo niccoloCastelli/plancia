@@ -55,12 +55,10 @@ fn key_value_shows_labels_and_values() -> Result<(), Error> {
 #[test]
 fn tab_bar_selects_and_closes() -> Result<(), Error> {
     let tabs = |active: usize| {
-        ["one", "two"].into_iter().enumerate().map(move |(i, label)| Tab {
-            label: label.to_string(),
-            status: Some(Status::Ok),
-            active: i == active,
-            on_select: format!("select {label}"),
-            on_close: (i > 0).then(|| format!("close {label}")),
+        ["one", "two"].into_iter().enumerate().map(move |(i, label)| {
+            Tab::new(label, i == active, format!("select {label}"))
+                .status(Some(Status::Ok))
+                .on_close((i > 0).then(|| format!("close {label}")))
         })
     };
     let mut ui = simulator(widget::tab_bar(Theme::dark(), tabs(0), None));
@@ -69,6 +67,96 @@ fn tab_bar_selects_and_closes() -> Result<(), Error> {
     assert!(ui.find(id(widget::tab_close_id("one"))).is_err(), "a tab without on_close has no close button");
     let messages: Vec<String> = ui.into_messages().collect();
     assert_eq!(messages, ["select two", "close two"]);
+    Ok(())
+}
+
+#[test]
+fn tabs_show_icons_cut_long_names_and_join_the_content() -> Result<(), Error> {
+    use plancia_ui::Icon;
+    use plancia_ui::space::{BORDER_WIDTH, TAB_CLOSE, TAB_HEIGHT};
+    // A crowded strip cuts names in the middle: both ends of a pod's name stay.
+    assert_eq!(widget::tab_label_room(1), 36);
+    assert_eq!(widget::tab_label_room(8), 21);
+    assert_eq!(widget::tab_label_room(40), 10);
+    assert_eq!(widget::tab_label("web-7d9f8b6c5d-x2x4q", 36), ("web-7d9f8b6c5d-x2x4q".to_string(), false));
+    assert_eq!(widget::tab_label("web-7d9f8b6c5d-x2x4q", 11), ("web-7\u{2026}x2x4q".to_string(), true));
+
+    let tabs = (0..3).map(|i| {
+        Tab::new("web-a", i == 1, format!("select {i}"))
+            .key(format!("t{i}"))
+            .icon(Some(if i == 0 { Icon::Terminal } else { Icon::ScrollText }))
+            .focused(i == 1)
+            .on_close(Some(format!("close {i}")))
+    });
+    let mut ui = simulator(widget::tab_bar(Theme::light(), tabs, None));
+    // The strip is one tab-height tall, with its hairline under it.
+    let first = ui.find(id(widget::tab_id("t0")))?.bounds();
+    let close = ui.find(id(widget::tab_close_id("t0")))?.bounds();
+    assert!(first.y >= 2.0 && first.y + first.height <= TAB_HEIGHT, "{first:?}");
+    assert_eq!((close.width, close.height), (TAB_CLOSE, TAB_CLOSE));
+    assert!(close.x >= first.x + first.width - TAB_CLOSE - 8.0, "the close button is at the tab's right end");
+    assert!(close.y + close.height <= TAB_HEIGHT + BORDER_WIDTH);
+    // Tabs with the same name are told apart by their keys.
+    ui.click(id(widget::tab_id("t2")))?;
+    ui.click(id(widget::tab_close_id("t1")))?;
+    let messages: Vec<String> = ui.into_messages().collect();
+    assert_eq!(messages, ["select 2", "close 1"]);
+    Ok(())
+}
+
+#[test]
+fn a_dock_lies_under_the_page_collapses_and_maximises() -> Result<(), Error> {
+    use plancia_ui::dock::{self, Mode};
+    use plancia_ui::space::{BORDER_WIDTH, DOCK_HEIGHT, TAB_HEIGHT};
+    #[derive(Debug, Clone, PartialEq)]
+    enum Said {
+        Edge(dock::Event),
+        Mode(Mode),
+        Pressed,
+    }
+    let t = Theme::dark();
+    let build = |state: dock::State, mode: Mode| -> Element<'_, Said> {
+        let strip =
+            widget::tab_bar(t, [Tab::new("web-a", true, Said::Pressed)], Some(dock::controls(t, mode, Said::Mode)));
+        let content = dock::pressed(widget::muted(t, "the log"), Said::Pressed);
+        dock::dock(t, &state, mode, 640.0, Said::Edge, widget::muted(t, "the page"), strip, content)
+    };
+    // Open: the page, then the dock at its height from the bottom edge.
+    let mut ui = simulator(build(dock::State::default(), Mode::Open));
+    let edge = ui.find(id(dock::HANDLE_ID))?.bounds();
+    assert_eq!(edge.y, 640.0 - DOCK_HEIGHT);
+    let log = ui.find("the log")?.bounds();
+    assert!(log.y >= edge.y + TAB_HEIGHT + BORDER_WIDTH, "the content is under the strip: {log:?}");
+    assert!(ui.find("the page")?.bounds().y < edge.y);
+    // A press on the edge starts a drag; a press in the content is heard
+    // by the application; the buttons ask for the other modes.
+    ui.click(id(dock::HANDLE_ID))?;
+    ui.click("the log")?;
+    ui.click(id(dock::COLLAPSE_ID))?;
+    ui.click(id(dock::MAXIMISE_ID))?;
+    let said: Vec<Said> =
+        ui.into_messages().filter(|said| !matches!(said, Said::Edge(dock::Event::Hover(_)))).collect();
+    assert_eq!(
+        said,
+        [Said::Edge(dock::Event::Grab), Said::Pressed, Said::Mode(Mode::Collapsed), Said::Mode(Mode::Maximised)]
+    );
+
+    // Collapsed: the page down to the strip, no content, no edge.
+    let mut ui = simulator(build(dock::State::default(), Mode::Collapsed));
+    assert!(ui.find("the log").is_err() && ui.find(id(dock::HANDLE_ID)).is_err());
+    let strip = ui.find("web-a")?.bounds();
+    assert!(strip.y > 640.0 - TAB_HEIGHT - BORDER_WIDTH, "{strip:?}");
+    ui.find("the page")?;
+    ui.click(id(dock::COLLAPSE_ID))?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Said::Mode(Mode::Open)]);
+
+    // Maximised: the strip at the top, the page not shown.
+    let mut ui = simulator(build(dock::State::default(), Mode::Maximised));
+    assert!(ui.find("the page").is_err());
+    assert!(ui.find("web-a")?.bounds().y < TAB_HEIGHT);
+    ui.find("the log")?;
+    ui.click(id(dock::MAXIMISE_ID))?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Said::Mode(Mode::Open)]);
     Ok(())
 }
 

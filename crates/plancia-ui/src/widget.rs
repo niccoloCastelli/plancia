@@ -2,7 +2,7 @@
 //! to an [`Element`], generic over the application's message type.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, row, scrollable, svg, text};
+use iced::widget::{Space, button, column, container, row, scrollable, stack, svg, text};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::font;
@@ -298,63 +298,165 @@ pub fn key_value<'a, M: 'a>(theme: &'a Theme, fields: impl IntoIterator<Item = F
 #[derive(Debug, Clone)]
 pub struct Tab<M> {
     pub label: String,
+    /// Names the tab's widgets ([`tab_id`], [`tab_close_id`]); the label
+    /// unless [`Tab::key`] sets another, for tabs that share a label.
+    pub key: String,
+    /// A 16 px icon before the label: what kind of thing the tab holds.
+    pub icon: Option<Icon>,
     /// A status dot before the label.
     pub status: Option<Status>,
     pub active: bool,
+    /// The tab wears the keyboard focus ring.
+    pub focused: bool,
     pub on_select: M,
     /// Shows a close button when set.
     pub on_close: Option<M>,
 }
 
-/// The widget id of the close button of the tab with this label, for tests.
-pub fn tab_close_id(label: &str) -> String {
-    format!("tab-close:{label}")
+impl<M> Tab<M> {
+    pub fn new(label: impl Into<String>, active: bool, on_select: M) -> Self {
+        let label = label.into();
+        Self { key: label.clone(), label, icon: None, status: None, active, focused: false, on_select, on_close: None }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+
+    pub fn icon(mut self, icon: Option<Icon>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    pub fn status(mut self, status: Option<Status>) -> Self {
+        self.status = status;
+        self
+    }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn on_close(mut self, on_close: Option<M>) -> Self {
+        self.on_close = on_close;
+        self
+    }
 }
 
-/// A strip of tabs with an optional trailing element on the right.
+/// The widget id of the tab with this key, for tests.
+pub fn tab_id(key: &str) -> String {
+    format!("tab:{key}")
+}
+
+/// The widget id of the close button of the tab with this key, for tests.
+pub fn tab_close_id(key: &str) -> String {
+    format!("tab-close:{key}")
+}
+
+/// The most characters of a label a tab shows when `count` tabs share the
+/// strip: the more tabs, the shorter, so that a dozen still fit.
+pub fn tab_label_room(count: usize) -> usize {
+    (168 / count.max(1)).clamp(10, 36)
+}
+
+/// `label` cut in the middle to `room` characters, and whether it was cut.
+/// Names of pods differ at their ends, so both ends stay.
+pub fn tab_label(label: &str, room: usize) -> (String, bool) {
+    let count = label.chars().count();
+    if count <= room.max(3) {
+        return (label.to_string(), false);
+    }
+    let keep = room.max(3) - 1;
+    let (head, tail) = (keep.div_ceil(2), keep / 2);
+    let start: String = label.chars().take(head).collect();
+    let end: String = label.chars().skip(count - tail).collect();
+    (format!("{start}\u{2026}{end}"), true)
+}
+
+/// A strip of tabs with an optional trailing element on the right. The
+/// strip is `tab-height` tall on `bg-subtle` with a hairline under it. The
+/// active tab takes `bg`, so it joins the content below, with a 2 px
+/// accent line on its top edge; the others are `text-secondary` and fill
+/// with `chrome-hover` under the pointer. A tab shows its icon, its name
+/// (cut in the middle when the strip is crowded, whole in a tooltip) and a
+/// 20 px close button.
 pub fn tab_bar<'a, M: Clone + 'a>(
     theme: &'a Theme,
     tabs: impl IntoIterator<Item = Tab<M>>,
     trailing: Option<Element<'a, M>>,
 ) -> Element<'a, M> {
-    let mut strip = row![].height(TAB_HEIGHT).align_y(Alignment::Center);
+    let tabs: Vec<Tab<M>> = tabs.into_iter().collect();
+    let room = tab_label_room(tabs.len());
+    let mut strip = row![].height(Length::Fill);
     for tab in tabs {
+        let token = if tab.active { T::Text } else { T::TextSecondary };
         let mut label = row![].spacing(SPACE_2).align_y(Alignment::Center);
+        if let Some(glyph) = tab.icon {
+            label = label.push(icon(theme, glyph, ICON_MD, token));
+        }
         if let Some(status) = tab.status {
             label = label.push(status_dot(theme, status));
         }
-        let weight = if tab.active { font::UI_SEMIBOLD } else { font::UI_MEDIUM };
-        label = label.push(text(tab.label.clone()).size(UI).font(weight).wrapping(Wrapping::None));
-        let closable = tab.on_close.is_some();
-        let select = button(container(label).center_y(Length::Fill))
+        let weight = if tab.active { font::UI_MEDIUM } else { font::UI };
+        let (shown, cut) = tab_label(&tab.label, room);
+        label = label.push(text(shown).size(UI).font(weight).wrapping(Wrapping::None));
+        // The close button lies over the tab, not in it, so the whole tab
+        // fills under the pointer; the label leaves it its room.
+        let right = if tab.on_close.is_some() { SPACE_1 + TAB_CLOSE + SPACE_2 } else { SPACE_3 };
+        let select = button(container(label).id(tab_id(&tab.key)).center_y(Length::Fill))
             .height(Length::Fill)
-            .padding(Padding { top: 0.0, bottom: 0.0, left: SPACE_3, right: if closable { SPACE_1 } else { SPACE_3 } })
+            .padding(Padding { top: 0.0, bottom: 0.0, left: SPACE_3, right })
             .style(style::tab(theme, tab.active))
             .on_press(tab.on_select);
-        let mut body = row![select].align_y(Alignment::Center);
-        if let Some(on_close) = tab.on_close {
-            let close = button(
-                container(icon(theme, Icon::Close, 12.0, T::TextSecondary))
-                    .id(tab_close_id(&tab.label))
-                    .center(Length::Fill),
-            )
-            .width(20)
-            .height(20)
-            .padding(0)
-            .style(style::btn(theme, Btn::Ghost))
-            .on_press(on_close);
-            body = body.push(close).push(Space::new().width(SPACE_2));
-        }
-        let surface = container(body).height(Length::Fill).style(style::tab_surface(theme, tab.active));
-        let line = container(Space::new()).width(Length::Fill).height(2).style(style::accent_line(theme, tab.active));
-        strip = strip.push(column![surface, line].width(Length::Shrink));
-        strip = strip.push(divider_v(theme));
+        let select: Element<'a, M> =
+            if cut { crate::tip::tip(theme, select, tab.label.clone()) } else { select.into() };
+        let body: Element<'a, M> = match tab.on_close {
+            Some(on_close) => {
+                let close = button(
+                    container(icon(theme, Icon::Close, ICON_XS, T::TextSecondary))
+                        .id(tab_close_id(&tab.key))
+                        .center(Length::Fill),
+                )
+                .width(TAB_CLOSE)
+                .height(TAB_CLOSE)
+                .padding(0)
+                .style(style::btn(theme, Btn::Ghost))
+                .on_press(on_close);
+                let close = container(close)
+                    .align_right(Length::Fill)
+                    .center_y(Length::Fill)
+                    .padding(Padding { right: SPACE_2, ..Padding::ZERO });
+                stack![select, close].height(Length::Fill).into()
+            }
+            None => select,
+        };
+        let accent =
+            container(Space::new()).width(Length::Fill).height(TAB_ACCENT).style(style::accent_line(theme, tab.active));
+        // Under the active tab the strip's hairline gives way to `bg`.
+        let join =
+            container(Space::new()).width(Length::Fill).height(BORDER_WIDTH).style(style::tab_join(theme, tab.active));
+        let whole = column![accent, body, join].width(Length::Shrink).height(Length::Fill);
+        strip = strip.push(crate::focus::ring(theme, whole, tab.focused, 0.0));
+        strip = strip.push(container(divider_v(theme)).padding(Padding { bottom: BORDER_WIDTH, ..Padding::ZERO }));
     }
     strip = strip.push(Space::new().width(Length::Fill));
     if let Some(trailing) = trailing {
-        strip = strip.push(container(trailing).padding(Padding::from([0.0, SPACE_2])));
+        strip = strip.push(container(trailing).center_y(Length::Fill).padding(Padding {
+            left: SPACE_2,
+            right: SPACE_2,
+            bottom: BORDER_WIDTH,
+            top: 0.0,
+        }));
     }
-    column![container(strip).width(Length::Fill).style(style::chrome(theme)), divider_h(theme)].into()
+    // The hairline runs under the whole strip; the tabs lie over it.
+    let line = column![Space::new().height(Length::Fill), divider_h(theme)];
+    container(stack![line, container(strip).clip(true)])
+        .width(Length::Fill)
+        .height(TAB_HEIGHT + BORDER_WIDTH)
+        .style(style::chrome(theme))
+        .into()
 }
 
 /// One row of a [`nav_list`].

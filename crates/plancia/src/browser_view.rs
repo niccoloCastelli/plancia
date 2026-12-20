@@ -46,9 +46,6 @@ pub fn panel_layout(drawer: &drawer::State, page: f32) -> (f32, bool) {
 /// The widget id of the list's text filter, which `/` and Ctrl+F focus.
 pub const FILTER_ID: &str = "list-filter";
 
-/// The widget id of the search field of the log view.
-pub const LOG_SEARCH_ID: &str = "log-search";
-
 /// The height of the bar with the tabs of the side panel.
 const PANEL_BAR_HEIGHT: f32 = 36.0;
 
@@ -656,17 +653,10 @@ impl App {
     ) -> Element<'a, Message> {
         let t = self.theme();
         let id = tab.id;
-        let mut choices = vec![
+        let choices = [
             ("Summary", panel.tab == DetailTab::Summary, Message::ShowDetailTab(id, DetailTab::Summary)),
             ("YAML", panel.tab == DetailTab::Yaml, Message::ShowDetailTab(id, DetailTab::Yaml)),
         ];
-        // What has containers has logs.
-        if !panel.log_sources.is_empty() {
-            choices.push(("Logs", panel.tab == DetailTab::Logs, Message::ShowDetailTab(id, DetailTab::Logs)));
-        }
-        if panel.shell_in.is_some() {
-            choices.push(("Shell", panel.tab == DetailTab::Shell, Message::ShowDetailTab(id, DetailTab::Shell)));
-        }
         let tabs = detail::segmented(t, choices);
         // One height on every tab, so the control does not move when the
         // YAML tab adds its buttons.
@@ -706,19 +696,28 @@ impl App {
                         Some(Message::Browse(id, Action::CopyYaml)),
                     ));
             }
-            (None, DetailTab::Summary) => {}
-            (None, DetailTab::Shell) => {
-                if panel.terminal.as_ref().is_some_and(|terminal| terminal.ended) {
-                    bar = bar.push(widget::text_button(
+            // What has containers has logs, and a pod has a shell: both
+            // open as tabs of the dock under the page.
+            (None, DetailTab::Summary) => {
+                if !panel.log_sources.is_empty() {
+                    bar = bar.push(widget::labelled_button(
                         t,
-                        "Open again",
-                        Btn::Secondary,
-                        Some(Message::Browse(id, Action::ReopenShell)),
+                        Some(Icon::ScrollText),
+                        "Logs",
+                        Btn::Ghost,
+                        Some(Message::Browse(id, Action::OpenLogs)),
+                    ));
+                }
+                if panel.shell_in.is_some() {
+                    bar = bar.push(widget::labelled_button(
+                        t,
+                        Some(Icon::Terminal),
+                        "Shell",
+                        Btn::Ghost,
+                        Some(Message::Browse(id, Action::OpenShell)),
                     ));
                 }
             }
-            // The log has its own controls, beside its search field.
-            (None, DetailTab::Logs) => {}
         }
         let mut head =
             column![bar].spacing(SPACE_2).padding(Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });
@@ -754,22 +753,6 @@ impl App {
                 .height(Length::Fill)
                 .into()
             }
-            DetailTab::Logs => self.detail_logs(id, panel),
-            DetailTab::Shell => {
-                let container_name = panel.shell_in.clone().unwrap_or_default();
-                let said = widget::muted(t, format!("A shell in container {container_name}."));
-                let body: Element<'a, Message> = match &panel.terminal {
-                    Some(terminal) => {
-                        iced_term::TerminalView::show(&terminal.term).map(move |event| Message::Term(id, event))
-                    }
-                    None => widget::muted(t, "The terminal could not be started."),
-                };
-                column![said, container(body).height(Length::Fill).width(Length::Fill)]
-                    .spacing(SPACE_2)
-                    .padding(SPACE_4)
-                    .height(Length::Fill)
-                    .into()
-            }
             DetailTab::Summary => self.detail_summary(id, panel, width),
             DetailTab::Yaml => container(code::code_view(
                 t,
@@ -795,71 +778,6 @@ impl App {
             panel.status.clone().map(|(level, word)| (status_of(level), word)),
         );
         detail::side_panel(t, panel.key.name.clone(), meta, width, Message::CloseDetail(id), column![head, content])
-    }
-
-    /// The Logs tab: a search field and what is being read, then the lines.
-    fn detail_logs<'a>(&'a self, id: TabId, panel: &'a Detail) -> Element<'a, Message> {
-        use crate::browser::logs::Event;
-        let t = self.theme();
-        let Some(logs) = &panel.logs else { return widget::muted(t, "No logs.") };
-        let log = move |event| Message::Browse(id, Action::Logs(event));
-        let search = input::filter(t, "Search the log", &logs.search, Some(LOG_SEARCH_ID), None, move |value| {
-            log(Event::Search(value))
-        });
-        let from = match logs.sources.as_slice() {
-            [only] => only.container.clone(),
-            several => format!("{} containers", several.len()),
-        };
-        let lines = if logs.len() == logs.total() {
-            format!("{} lines", logs.total())
-        } else {
-            format!("{} of {} lines", logs.len(), logs.total())
-        };
-        let state = match (logs.previous, logs.ended) {
-            (true, _) => "the previous run",
-            (false, true) => "ended",
-            (false, false) => "live",
-        };
-        let said = text(format!("{from}, {state} \u{b7} {lines}")).size(UI_SMALL).color(t.color(T::TextSecondary));
-        let toggle = |label: &'static str, on: bool, event: Event| {
-            widget::text_button(t, label, if on { Btn::Secondary } else { Btn::Ghost }, Some(log(event)))
-        };
-        let controls = row![
-            container(search).width(Length::Fill),
-            toggle("Follow", logs.follow, Event::Follow(!logs.follow)),
-            toggle("Previous", logs.previous, Event::Previous(!logs.previous)),
-            toggle("Times", logs.timestamps, Event::Timestamps(!logs.timestamps)),
-            toggle("Wrap", logs.wrap, Event::Wrap(!logs.wrap)),
-            widget::icon_button(t, Icon::Copy, "Copy the lines shown", Some(log(Event::Copy))),
-        ]
-        .spacing(SPACE_1)
-        .align_y(Alignment::Center);
-        let mut head = column![controls, said].spacing(SPACE_2);
-        if logs.left_out > 0 {
-            let note = format!("{} more containers are not read: open one of the pods for its own.", logs.left_out);
-            head = head.push(widget::muted(t, note));
-        }
-        if let Some(error) = logs.failures.first() {
-            head = head.push(widget::banner(t, Banner::Error, widget::sentence(error.clone()), None));
-        }
-        let view = plancia_ui::log::log_view(
-            t,
-            logs.len(),
-            move |position| {
-                let (source, line) = logs.line(position).expect("a line in view");
-                plancia_ui::log::Line {
-                    clock: logs.timestamps.then(|| line.clock()).filter(|clock| !clock.is_empty()),
-                    source: logs.label(*source).map(Cow::Owned),
-                    text: &line.text,
-                }
-            },
-            logs.longest,
-            logs.wrap,
-            logs.offset,
-            crate::app::log_id(),
-            move |scrolled| log(Event::Scrolled(scrolled)),
-        );
-        column![head, view].spacing(SPACE_3).padding(SPACE_4).height(Length::Fill).into()
     }
 
     fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {

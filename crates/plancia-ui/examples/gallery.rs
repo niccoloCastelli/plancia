@@ -601,12 +601,12 @@ impl Gallery {
             .into()
         }))
         .spacing(SPACE_4);
-        let tabs = self.tabs.iter().enumerate().map(|(i, (label, status))| Tab {
-            label: label.to_string(),
-            status: Some(*status),
-            active: i == self.active_tab,
-            on_select: Message::SelectTab(i),
-            on_close: Some(Message::CloseTab(i)),
+        let tabs = self.tabs.iter().enumerate().map(|(i, (label, status))| {
+            let icon = if i % 2 == 0 { Icon::Terminal } else { Icon::ScrollText };
+            Tab::new(*label, i == self.active_tab, Message::SelectTab(i))
+                .icon(Some(icon))
+                .status(Some(*status))
+                .on_close(Some(Message::CloseTab(i)))
         });
         column![
             widget::muted(

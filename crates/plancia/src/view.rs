@@ -211,7 +211,8 @@ impl App {
         let t = self.theme();
         let sidebar =
             container(self.sidebar(tab)).width(self.sidebar_width()).height(Length::Fill).style(style::chrome(t));
-        let page = match (tab.section, tab.section.planned()) {
+        // The dock lies under the page of whatever section shows.
+        let page = self.with_dock(tab, move || match (tab.section, tab.section.planned()) {
             (section, Some(milestone)) => widget::placeholder(
                 t,
                 section.label(),
@@ -222,7 +223,7 @@ impl App {
             (Section::ArgoCd, None) => self.argo_page(tab),
             (Section::Automations, None) => self.automations_page(tab),
             (_, None) => self.browser_page(tab),
-        };
+        });
         self.with_namespace_menu(tab, row![sidebar, widget::divider_v(t), page].height(Length::Fill).into())
     }
 

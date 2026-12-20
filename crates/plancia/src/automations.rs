@@ -18,7 +18,7 @@ use plancia_automation::{Automation, Input, Plan, Target};
 use plancia_ui::confirm::Confirm;
 use plancia_ui::toast::{self, Toasts};
 
-use crate::browser::Terminal;
+use crate::dock::Terminal;
 
 /// What the page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
