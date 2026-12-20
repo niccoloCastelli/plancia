@@ -185,7 +185,7 @@ impl Slot {
     fn everywhere(&self, slots: &[Slot]) -> Option<(&'static str, usize)> {
         self.relations.iter().zip(&self.children).find_map(|(relation, child)| {
             let child = (*child)?;
-            Some((relation.everywhere?, child)).filter(|_| slots[child].kind.namespaced)
+            slots[child].kind.namespaced.then_some((relation.everywhere?, child))
         })
     }
 
