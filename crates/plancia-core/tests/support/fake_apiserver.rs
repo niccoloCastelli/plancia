@@ -3,7 +3,10 @@
 //! `/version`, aggregated discovery, and get, list and watch for a handful
 //! of kinds (one of them a custom resource), from objects held in memory
 //! that a test can change while watches are open. Everything else is
-//! answered with 405, so a test that writes fails loudly.
+//! answered with 405, so a test that writes fails loudly, unless the
+//! behaviour is [`Behaviour::writable`]: then it also takes delete, merge
+//! patch (and the `scale` subresource), replace (with `dryRun` and a check
+//! of the resource version), create, and the eviction of a pod.
 //!
 //! Shared by the tests of `plancia-core` and `plancia` and by the
 //! `fake_cluster` example through `#[path]`.
@@ -51,6 +54,8 @@ pub struct Behaviour {
     pub forbid: Vec<String>,
     /// Objects present from the start, as `(plural, object)`.
     pub objects: Vec<(String, Value)>,
+    /// Take writes as well as reads.
+    pub writable: bool,
 }
 
 impl Behaviour {
@@ -62,6 +67,12 @@ impl Behaviour {
     /// them running, some in the states a real cluster shows.
     pub fn with_pods(mut self, count: usize) -> Self {
         self.objects.extend((0..count).map(|i| ("pods".to_string(), sample_pod(i))));
+        self
+    }
+
+    /// Let the server take writes.
+    pub fn writable(mut self) -> Self {
+        self.writable = true;
         self
     }
 
@@ -267,6 +278,11 @@ impl FakeApiServer {
         self.cluster.change(plural, json!({"metadata": metadata}), true);
     }
 
+    /// The object of the kind with this plural name, as the server holds it.
+    pub fn object(&self, plural: &str, namespace: Option<&str>, name: &str) -> Option<Value> {
+        self.cluster.get(plural, namespace, name)
+    }
+
     /// How many watch connections are open right now.
     pub fn open_watches(&self) -> usize {
         self.cluster.open_watches.load(Ordering::SeqCst)
@@ -288,7 +304,103 @@ fn key(object: &Value) -> (Option<&str>, &str) {
     (object["metadata"]["namespace"].as_str(), object["metadata"]["name"].as_str().unwrap_or_default())
 }
 
+/// A JSON merge patch (RFC 7386): objects merge, `null` removes.
+fn merge(target: &mut Value, patch: &Value) {
+    let Value::Object(patch) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    let map = target.as_object_mut().expect("an object");
+    for (key, value) in patch {
+        if value.is_null() {
+            map.remove(key);
+        } else {
+            merge(map.entry(key.clone()).or_insert(Value::Null), value);
+        }
+    }
+}
+
 impl Cluster {
+    fn get(&self, plural: &str, namespace: Option<&str>, name: &str) -> Option<Value> {
+        let state = self.state.lock().unwrap();
+        let objects = &state.objects.iter().find(|(p, _)| p == plural)?.1;
+        objects.iter().find(|o| key(o) == (namespace, name)).cloned()
+    }
+
+    /// Answer a write. `None` when the request is not one the server takes.
+    fn write(&self, method: &str, target: &Target<'_>, dry_run: bool, body: &[u8]) -> Option<(u16, String)> {
+        let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let gone = |name: &str| (404, failure(404, "NotFound", &format!("{} \\\"{name}\\\" not found", target.plural)));
+        let success =
+            (200, json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Success"}).to_string());
+        let with_namespace = |mut object: Value| {
+            if let Some(namespace) = target.namespace {
+                object["metadata"]["namespace"] = json!(namespace);
+            }
+            object
+        };
+        Some(match (method, target.name, target.sub) {
+            ("DELETE", Some(name), None) | ("POST", Some(name), Some("eviction")) => {
+                if self.get(target.plural, target.namespace, name).is_none() {
+                    return Some(gone(name));
+                }
+                self.change(target.plural, with_namespace(json!({"metadata": {"name": name}})), true);
+                success
+            }
+            ("PATCH", Some(name), sub @ (None | Some("scale"))) => {
+                let Some(mut object) = self.get(target.plural, target.namespace, name) else { return Some(gone(name)) };
+                merge(&mut object, &body);
+                if !dry_run {
+                    self.change(target.plural, object.clone(), false);
+                }
+                let stored = self.get(target.plural, target.namespace, name).unwrap_or(object);
+                match sub {
+                    Some(_) => {
+                        let replicas = stored["spec"]["replicas"].clone();
+                        let scale = json!({"kind": "Scale", "apiVersion": "autoscaling/v1",
+                            "metadata": stored["metadata"], "spec": {"replicas": replicas}, "status": {"replicas": replicas}});
+                        (200, scale.to_string())
+                    }
+                    None => (200, stored.to_string()),
+                }
+            }
+            ("PUT", Some(name), None) => {
+                let Some(held) = self.get(target.plural, target.namespace, name) else { return Some(gone(name)) };
+                let sent = &body["metadata"]["resourceVersion"];
+                if !sent.is_null() && *sent != held["metadata"]["resourceVersion"] {
+                    let message = format!(
+                        "Operation cannot be fulfilled on {} \\\"{name}\\\": the object has been modified; please apply your changes to the latest version and try again",
+                        target.plural
+                    );
+                    return Some((409, failure(409, "Conflict", &message)));
+                }
+                if dry_run {
+                    return Some((200, body.to_string()));
+                }
+                self.change(target.plural, body, false);
+                (200, self.get(target.plural, target.namespace, name).unwrap_or(Value::Null).to_string())
+            }
+            ("POST", None, None) => {
+                let object = with_namespace(body);
+                let name = object["metadata"]["name"].as_str().unwrap_or_default().to_string();
+                if self.get(target.plural, target.namespace, &name).is_some() {
+                    return Some((
+                        409,
+                        failure(409, "AlreadyExists", &format!("{} \\\"{name}\\\" already exists", target.plural)),
+                    ));
+                }
+                if !dry_run {
+                    self.change(target.plural, object.clone(), false);
+                }
+                (201, self.get(target.plural, target.namespace, &name).unwrap_or(object).to_string())
+            }
+            _ => return None,
+        })
+    }
+
     fn change(&self, plural: &str, mut object: Value, delete: bool) {
         let &(group, version, kind, _, _) =
             KINDS.iter().find(|k| k.3 == plural).unwrap_or_else(|| panic!("the fake server has no kind {plural}"));
@@ -348,6 +460,8 @@ struct Target<'a> {
     plural: &'a str,
     namespace: Option<&'a str>,
     name: Option<&'a str>,
+    /// A subresource of the object: `scale`, `eviction`.
+    sub: Option<&'a str>,
 }
 
 fn target<'a>(path: &'a str) -> Option<Target<'a>> {
@@ -357,15 +471,17 @@ fn target<'a>(path: &'a str) -> Option<Target<'a>> {
         ["apis", _, _, rest @ ..] => rest,
         _ => return None,
     };
-    let (plural, namespace, name) = match rest {
-        [plural] => (*plural, None, None),
-        ["namespaces", name] => ("namespaces", None, Some(*name)),
-        ["namespaces", namespace, plural] => (*plural, Some(*namespace), None),
-        ["namespaces", namespace, plural, name] => (*plural, Some(*namespace), Some(*name)),
-        [plural, name] => (*plural, None, Some(*name)),
+    let (plural, namespace, name, sub) = match rest {
+        [plural] => (*plural, None, None, None),
+        ["namespaces", name] => ("namespaces", None, Some(*name), None),
+        ["namespaces", namespace, plural] => (*plural, Some(*namespace), None, None),
+        ["namespaces", namespace, plural, name] => (*plural, Some(*namespace), Some(*name), None),
+        ["namespaces", namespace, plural, name, sub] => (*plural, Some(*namespace), Some(*name), Some(*sub)),
+        [plural, name] => (*plural, None, Some(*name), None),
+        [plural, name, sub] => (*plural, None, Some(*name), Some(*sub)),
         _ => return None,
     };
-    KINDS.iter().any(|k| k.3 == plural).then_some(Target { plural, namespace, name })
+    KINDS.iter().any(|k| k.3 == plural).then_some(Target { plural, namespace, name, sub })
 }
 
 /// The aggregated discovery document for `/api` (core) or `/apis`.
@@ -417,8 +533,30 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
         |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v);
     cluster.state.lock().unwrap().requests.push(format!("{method} {uri}"));
     let behaviour = &cluster.behaviour;
+    // The body of a write, as long as the header says.
+    let length: usize = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse().ok())
+        .unwrap_or(0);
+    let start = request.windows(4).position(|w| w == b"\r\n\r\n").map_or(request.len(), |at| at + 4);
+    while request.len() < start + length {
+        match socket.read(&mut buffer).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => request.extend_from_slice(&buffer[..n]),
+        }
+    }
+    let body = &request[start.min(request.len())..];
+    let written = match target(path) {
+        Some(target) if behaviour.writable && method != "GET" => {
+            cluster.write(method, &target, param("dryRun").is_some(), body)
+        }
+        _ => None,
+    };
 
     let (status, body) = match (method, path, target(path)) {
+        _ if written.is_some() => written.unwrap_or_default(),
         ("GET", "/version", _) if behaviour.reject_credentials => (401, failure(401, "Unauthorized", "Unauthorized")),
         ("GET", "/version", _) => (
             200,
@@ -444,7 +582,7 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
             watch(socket, cluster.clone(), target, from).await;
             return;
         }
-        ("GET", _, Some(target)) => {
+        ("GET", _, Some(target)) if target.sub.is_none() => {
             let state = cluster.state.lock().unwrap();
             let empty = Vec::new();
             let objects = state.objects.iter().find(|(p, _)| p == target.plural).map(|(_, o)| o).unwrap_or(&empty);

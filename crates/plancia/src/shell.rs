@@ -243,7 +243,7 @@ impl App {
             || self.dialog.is_some()
             || self.shell.shortcuts
             || self.shell.cluster_dialog.is_some()
-            || self.active_tab().is_some_and(|tab| tab.browser.popup_open())
+            || self.active_tab().is_some_and(|tab| tab.browser.popup_open() || tab.browser.ask.is_some())
     }
 
     /// The rows of the pop-up menu of a cluster tile.
@@ -364,6 +364,9 @@ impl App {
             layers.push(self.shortcuts_dialog());
         }
         if let Some(dialog) = self.cluster_dialog() {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.ask_dialog(tab)) {
             layers.push(dialog);
         }
         if self.custom_title_bar && !self.maximized {
@@ -638,6 +641,8 @@ impl App {
         // A dialog that just opened starts with focus on Cancel or Close.
         let dialog = if self.shell.shortcuts {
             Some("shortcuts")
+        } else if self.active_tab().is_some_and(|tab| tab.browser.ask.is_some()) {
+            Some("ask")
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
@@ -942,6 +947,12 @@ impl App {
         if self.shell.shortcuts {
             return Some((vec![Message::Shell(Msg::Shortcuts(false))], 0));
         }
+        // A question of the resource view: Cancel, then the action.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.browser.ask.is_some()) {
+            use crate::browser::{Action, AskEvent};
+            let answer = |event| Message::Browse(tab.id, Action::Ask(event));
+            return Some((vec![answer(AskEvent::Cancel), answer(AskEvent::Confirm)], 0));
+        }
         if let Some(dialog) = &self.shell.cluster_dialog {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
@@ -994,6 +1005,11 @@ impl App {
                 // Escape already closes the Settings and About dialogs.
                 self.shell.shortcuts = false;
                 self.shell.cluster_dialog = None;
+                if let Active::Cluster(id) = self.active
+                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+                {
+                    tab.browser.ask = None;
+                }
                 Task::none()
             }
         })

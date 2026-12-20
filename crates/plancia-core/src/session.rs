@@ -107,10 +107,10 @@ pub struct NamespaceInfo {
 #[derive(Clone)]
 pub struct ClusterSession {
     context: String,
-    server: String,
+    pub(crate) server: String,
     version: ServerVersion,
-    options: ConnectOptions,
-    client: Client,
+    pub(crate) options: ConnectOptions,
+    pub(crate) client: Client,
     /// The tokio runtime the session was opened on; watches run there.
     runtime: tokio::runtime::Handle,
 }
@@ -247,7 +247,7 @@ impl ClusterSession {
     }
 }
 
-async fn bounded<T>(server: &str, limit: Duration, fut: impl Future<Output = T>) -> Result<T, SessionError> {
+pub(crate) async fn bounded<T>(server: &str, limit: Duration, fut: impl Future<Output = T>) -> Result<T, SessionError> {
     tokio::time::timeout(limit, fut)
         .await
         .map_err(|_| SessionError::Timeout { server: server.to_string(), after: limit })
@@ -257,7 +257,7 @@ fn config_error(context: &str, err: &KubeconfigError) -> SessionError {
     SessionError::Config { context: context.to_string(), message: error_chain(err) }
 }
 
-fn classify(err: kube::Error, server: &str, action: &str) -> SessionError {
+pub(crate) fn classify(err: kube::Error, server: &str, action: &str) -> SessionError {
     match &err {
         kube::Error::Api(status) => {
             let message = status.message.clone();

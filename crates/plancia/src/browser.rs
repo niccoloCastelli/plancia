@@ -12,8 +12,8 @@ use iced::keyboard;
 use iced::widget::text_editor;
 use plancia_core::object::{self, Summary, age};
 use plancia_core::{
-    ApiCatalog, CellValue, DynamicObject, Level, ListView, ObjKey, PrinterColumn, ResourceKind, ResourceStore, Scope,
-    Size, Update, WatchHandle, WatchStatus, yaml,
+    ApiCatalog, CellValue, DynamicObject, Level, ListView, ObjKey, Operation, PrinterColumn, ResourceKind,
+    ResourceStore, Scope, Size, Update, WatchHandle, WatchStatus, yaml,
 };
 use plancia_ui::code::CodeDoc;
 use plancia_ui::space::SPACE_3;
@@ -821,12 +821,48 @@ pub enum FocusWant {
 }
 
 /// A command of the context menu of the list. They come in a fixed order:
-/// opening, copying, changing, and deleting last; only copying exists yet.
+/// copying, changing, and deleting last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     CopyName,
     CopyKubectl,
+    /// Ask for a number of replicas, then scale.
+    Scale,
+    /// Change the selected objects, after asking where that is called for.
+    Do(Operation),
 }
+
+/// An object an operation acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub kind: ResourceKind,
+    pub key: ObjKey,
+}
+
+/// A question to the user before something is changed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    /// Go ahead with `operation` on `targets`?
+    Confirm { ask: plancia_ui::confirm::Confirm, operation: Operation, targets: Vec<Target> },
+    /// How many replicas? `text` is what is typed.
+    Scale { target: Target, current: i32, text: String },
+}
+
+/// The widget id of the field of the scale dialog.
+pub const SCALE_ID: &str = "scale-replicas";
+
+/// What the user does with a question.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AskEvent {
+    Cancel,
+    Confirm,
+    /// The replicas typed into the scale dialog.
+    Input(String),
+}
+
+/// How an operation on one object went: the sentence of what was done, or
+/// of why it could not be.
+pub type Outcome = (Target, Result<String, String>);
 
 /// The context menu of the list while it is open.
 #[derive(Debug, Clone, PartialEq)]
@@ -857,6 +893,10 @@ pub enum Effect {
     FocusPicker,
     /// Give the keyboard to the list's text filter.
     FocusFilter,
+    /// Give the keyboard to the field of the scale dialog.
+    FocusScale,
+    /// Change these objects in the cluster.
+    Operate(Vec<Target>, Operation),
 }
 
 /// Something the user did in the browser of a cluster tab, beyond what
@@ -883,6 +923,8 @@ pub enum Action {
     CloseContext,
     /// A command of the context menu was chosen.
     Run(Command),
+    /// The question on screen was answered, or typed into.
+    Ask(AskEvent),
     ClearSelection,
     /// The edge of a shown column of the table.
     Resize(usize, plancia_ui::table::Resize),
@@ -952,6 +994,8 @@ pub struct Browser {
     detail_tab: DetailTab,
     /// The context menu of the list, while it is open.
     pub context: Option<ContextMenu>,
+    /// The question asked before a change, while it waits for an answer.
+    pub ask: Option<Ask>,
     /// The column chooser while it is open: the row the keyboard is on.
     pub chooser: Option<Option<usize>>,
     /// The columns as the user arranged them, by kind (`pods`,
@@ -991,6 +1035,7 @@ impl Default for Browser {
             panel_open: false,
             detail_tab: DetailTab::Summary,
             context: None,
+            ask: None,
             chooser: None,
             layouts: HashMap::new(),
             unsaved: false,
@@ -1034,6 +1079,7 @@ impl Browser {
         self.detail = None;
         self.panel_open = false;
         self.context = None;
+        self.ask = None;
         self.chooser = None;
         self.opening = None;
     }
@@ -1140,6 +1186,7 @@ impl Browser {
                 | Action::Toggle(_)
                 | Action::CloseContext
                 | Action::Run(_)
+                | Action::Ask(_)
                 | Action::ClearSelection
                 | Action::Resize(..)
                 | Action::TableHover(_)
@@ -1214,6 +1261,7 @@ impl Browser {
                 Effect::None
             }
             Action::Run(command) => self.run(command, now),
+            Action::Ask(event) => self.answer(event),
             Action::Resize(column, event) => {
                 self.resize(column, event, now);
                 Effect::None
@@ -1508,16 +1556,158 @@ impl Browser {
         self.context = None;
     }
 
+    /// The objects the selected lines stand for, each once.
+    pub fn targets(&self) -> Vec<Target> {
+        let mut targets: Vec<Target> = Vec::new();
+        for line in self.list.iter().flat_map(|list| list.selected_rows()) {
+            if !targets.iter().any(|t| t.kind == *line.kind && t.key == *line.key) {
+                targets.push(Target { kind: line.kind.clone(), key: line.key.clone() });
+            }
+        }
+        targets
+    }
+
+    /// The operations that apply to everything selected, in menu order.
+    /// One that turns a state around (pause, suspend, cordon) is offered
+    /// in the direction the first object calls for.
+    fn operations(&self) -> Vec<Operation> {
+        let Some(list) = &self.list else { return Vec::new() };
+        let lines = list.selected_rows();
+        let Some(first) = lines.first() else { return Vec::new() };
+        let held = plancia_core::ops::is_held(first.object);
+        [
+            Operation::Restart,
+            Operation::Pause(!held),
+            Operation::Suspend(!held),
+            Operation::Trigger,
+            Operation::Cordon(!held),
+            Operation::Drain,
+        ]
+        .into_iter()
+        .filter(|operation| lines.iter().all(|line| operation.applies_to(line.kind)))
+        .collect()
+    }
+
     /// The rows of the context menu, in their fixed order.
     pub fn context_items(&self) -> Vec<plancia_ui::menu::MenuItem<Command>> {
         use plancia_ui::Icon;
         use plancia_ui::menu::MenuItem;
+        let targets = self.targets();
         let several = self.list.as_ref().is_some_and(|list| list.selection.len() > 1);
         let name = if several { "Copy names" } else { "Copy name" };
-        vec![
+        let mut items = vec![
             MenuItem::action(name, Command::CopyName).with_icon(Some(Icon::Copy)),
             MenuItem::action("Copy as kubectl command", Command::CopyKubectl).with_icon(Icon::by_name("terminal")),
-        ]
+        ];
+        if targets.is_empty() {
+            return items;
+        }
+        items.push(MenuItem::Separator);
+        if let [only] = targets.as_slice()
+            && Operation::Scale(0).applies_to(&only.kind)
+        {
+            items.push(MenuItem::action("Scale\u{2026}", Command::Scale).with_icon(Icon::by_name("chevrons-up-down")));
+        }
+        for operation in self.operations() {
+            let icon = match operation {
+                Operation::Restart => "rotate-cw",
+                Operation::Pause(true) | Operation::Suspend(true) => "pause",
+                Operation::Pause(false) | Operation::Suspend(false) | Operation::Trigger | Operation::Cordon(false) => {
+                    "play"
+                }
+                Operation::Cordon(true) => "ban",
+                // Draining has no icon in the set: the row keeps the slot empty.
+                _ => "",
+            };
+            items.push(MenuItem::action(operation.verb(), Command::Do(operation)).with_icon(Icon::by_name(icon)));
+        }
+        if items.len() > 3 {
+            items.push(MenuItem::Separator);
+        }
+        let delete = MenuItem::action("Delete", Command::Do(Operation::Delete))
+            .with_icon(Icon::by_name("trash-2"))
+            .with_shortcut(Some("Del"))
+            .destructive();
+        items.push(delete);
+        items
+    }
+
+    /// The question to ask before `operation` runs on `targets`.
+    fn confirmation(&self, operation: Operation, targets: &[Target]) -> plancia_ui::confirm::Confirm {
+        let same_kind = targets.windows(2).all(|pair| pair[0].kind == pair[1].kind);
+        let first = &targets[0];
+        let what = match targets {
+            [only] => format!("{} {}", only.kind.kind, only.key.name),
+            _ if same_kind => format!("{} {}", targets.len(), first.kind.plural),
+            _ => format!("{} resources", targets.len()),
+        };
+        let namespace =
+            first.key.namespace.clone().filter(|ns| targets.iter().all(|t| t.key.namespace.as_ref() == Some(ns)));
+        // Without one namespace for all, each name says where it is.
+        let objects = targets
+            .iter()
+            .map(|target| if namespace.is_some() { target.key.name.clone() } else { target.key.to_string() })
+            .collect();
+        plancia_ui::confirm::Confirm {
+            title: format!("{} {what}?", operation.verb()),
+            namespace,
+            cluster: self.context_name.clone(),
+            sentence: operation.sentence().to_string(),
+            objects,
+            action: format!("{} {what}", operation.verb()),
+            destructive: matches!(operation, Operation::Delete | Operation::Drain),
+        }
+    }
+
+    /// The question on screen was answered.
+    fn answer(&mut self, event: AskEvent) -> Effect {
+        match (event, self.ask.take()) {
+            (AskEvent::Input(text), Some(Ask::Scale { target, current, .. })) => {
+                // Digits only: a count of replicas.
+                let text = text.chars().filter(char::is_ascii_digit).take(5).collect();
+                self.ask = Some(Ask::Scale { target, current, text });
+                Effect::None
+            }
+            (AskEvent::Confirm, Some(Ask::Confirm { operation, targets, .. })) => Effect::Operate(targets, operation),
+            (AskEvent::Confirm, Some(Ask::Scale { target, current, text })) => match text.parse::<i32>() {
+                Ok(replicas) if replicas != current => Effect::Operate(vec![target], Operation::Scale(replicas)),
+                Ok(_) => Effect::None,
+                Err(_) => {
+                    self.ask = Some(Ask::Scale { target, current, text });
+                    Effect::None
+                }
+            },
+            (AskEvent::Input(_), ask) => {
+                self.ask = ask;
+                Effect::None
+            }
+            (AskEvent::Cancel, _) | (AskEvent::Confirm, None) => Effect::None,
+        }
+    }
+
+    /// The operations asked for came back: say how they went.
+    pub fn operated(&mut self, operation: Operation, outcomes: &[Outcome], now: i64) {
+        let failed: Vec<&Outcome> = outcomes.iter().filter(|(_, result)| result.is_err()).collect();
+        let done = outcomes.len() - failed.len();
+        if let [(target, Ok(said))] = outcomes {
+            // One object: its name, and what the server did with it.
+            let said = if said == &operation.done() { format!("{said} {}", target.key.name) } else { said.clone() };
+            self.toasts.push(toast::Kind::Success, said, now);
+        } else if done > 0 {
+            self.toasts.push(toast::Kind::Success, format!("{} {done} objects", operation.done()), now);
+        }
+        if let Some((target, Err(error))) = failed.first() {
+            let more = match failed.len() {
+                1 => String::new(),
+                count => format!(" (and {} more)", count - 1),
+            };
+            let _ = target;
+            self.toasts.push(
+                toast::Kind::Failure,
+                format!("{}{more}", plancia_ui::widget::sentence(error.clone())),
+                now,
+            );
+        }
     }
 
     /// The read-only `kubectl get` for the selected rows, with the context
@@ -1548,6 +1738,28 @@ impl Browser {
         self.context = None;
         let Some(list) = &self.list else { return Effect::None };
         match command {
+            Command::Scale => {
+                let Some(line) = list.only_selected() else { return Effect::None };
+                // A slim object may not say how many it has: start from 1.
+                let current = plancia_core::ops::replicas(line.object).unwrap_or(1);
+                let target = Target { kind: line.kind.clone(), key: line.key.clone() };
+                self.ask = Some(Ask::Scale { target, current, text: current.to_string() });
+                Effect::FocusScale
+            }
+            Command::Do(operation) => {
+                let targets: Vec<Target> =
+                    self.targets().into_iter().filter(|target| operation.applies_to(&target.kind)).collect();
+                if targets.is_empty() {
+                    return Effect::None;
+                }
+                if operation.needs_confirmation() {
+                    let ask = self.confirmation(operation, &targets);
+                    self.ask = Some(Ask::Confirm { ask, operation, targets });
+                    Effect::None
+                } else {
+                    Effect::Operate(targets, operation)
+                }
+            }
             Command::CopyName => {
                 let names: Vec<&str> = list.selected_rows().iter().map(|line| line.name).collect();
                 let what = match names.as_slice() {
@@ -1778,6 +1990,8 @@ impl Browser {
                 self.focus_want = Some(FocusWant::Panel);
                 self.sync_detail(now)
             }
+            // Delete asks before it deletes what is selected.
+            Key::Named(Named::Delete) if !list.selection.is_empty() => self.run(Command::Do(Operation::Delete), now),
             Key::Character("a") if modifiers.command() => {
                 let all: BTreeSet<LineId> =
                     (0..list.len()).filter_map(|at| list.line_id(at)).filter(|id| id.slot() != NOTE).collect();

@@ -148,6 +148,8 @@ pub enum Message {
     ShowDetailTab(TabId, DetailTab),
     /// The whole object the detail panel asked for.
     Fetched(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
+    /// How an operation went on each object it was asked for.
+    Operated(TabId, u64, plancia_core::Operation, Arc<Vec<crate::browser::Outcome>>),
     /// A second passed: ages on screen need refreshing.
     Tick,
     CycleAppearance,
@@ -399,6 +401,7 @@ impl App {
             | Message::ApiLoaded(..)
             | Message::ColumnsLoaded(..)
             | Message::Fetched(..)
+            | Message::Operated(..)
             | Message::CatalogLoaded(_)
             | Message::SettingsSaved(_)
             | Message::WindowResized
@@ -555,6 +558,12 @@ impl App {
             Message::Fetched(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.fetched(&kind, &key, result.map_err(|err| err.to_string()), self.now);
+                }
+                Task::none()
+            }
+            Message::Operated(id, connection, operation, outcomes) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
+                    tab.browser.operated(operation, &outcomes, self.now);
                 }
                 Task::none()
             }
@@ -938,6 +947,12 @@ impl App {
             }
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
+            Effect::FocusScale => {
+                return Task::batch([
+                    operation::focus(crate::browser::SCALE_ID),
+                    operation::select_all(crate::browser::SCALE_ID),
+                ]);
+            }
             Effect::ScrollTable(y) => {
                 return operation::scroll_to(table_id(), AbsoluteOffset { x: None, y: Some(y) });
             }
@@ -951,7 +966,21 @@ impl App {
             | Effect::ScrollYaml(_)
             | Effect::ScrollTable(_)
             | Effect::FocusPicker
+            | Effect::FocusScale
             | Effect::FocusFilter => Task::none(),
+            // One after the other: a failure on one object does not stop
+            // the others, and each is reported.
+            Effect::Operate(targets, operation) => Task::perform(
+                async move {
+                    let mut outcomes = Vec::with_capacity(targets.len());
+                    for target in targets {
+                        let result = session.operate(&operation, &target.kind, &target.key).await;
+                        outcomes.push((target, result.map_err(|err| err.to_string())));
+                    }
+                    outcomes
+                },
+                move |outcomes| Message::Operated(id, connection, operation, Arc::new(outcomes)),
+            ),
             Effect::ListOpened => {
                 trace::mark("list opened");
                 // Draw again once the list has loaded long enough to say so.

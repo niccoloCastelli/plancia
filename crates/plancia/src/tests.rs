@@ -870,7 +870,18 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::ScrollYaml(_)
         | Effect::ScrollTable(_)
         | Effect::FocusPicker
+        | Effect::FocusScale
         | Effect::FocusFilter => {}
+        Effect::Operate(targets, operation) => {
+            let outcomes = targets
+                .into_iter()
+                .map(|target| {
+                    let result = runtime.block_on(session.operate(&operation, &target.kind, &target.key));
+                    (target, result.map_err(|err| err.to_string()))
+                })
+                .collect();
+            let _ = app.update(Message::Operated(id, connection, operation, Arc::new(outcomes)));
+        }
         Effect::LoadColumns(kind) => {
             let columns = runtime.block_on(session.printer_columns(&kind));
             let _ = app.update(Message::ColumnsLoaded(id, connection, kind, columns));
@@ -2691,4 +2702,147 @@ fn the_namespace_choice_and_the_columns_survive_a_restart() {
     let (app, id) = start(stale);
     assert_eq!(app.tab(id).unwrap().browser.namespaces.iter().collect::<Vec<_>>(), ["shop"]);
     assert_eq!(app.settings.namespaces_of(&server.kubeconfig(), fake_apiserver::CONTEXT), ["shop"]);
+}
+
+// ---------------------------------------------------------------------
+// M3: operations.
+// ---------------------------------------------------------------------
+
+/// Do something in the browser and carry out what it asks of the cluster.
+fn act_on(runtime: &Runtime, app: &mut App, id: TabId, action: Action) {
+    let (section, now) = (app.tab(id).unwrap().section, app.now);
+    let tab = app.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+    tab.browser.context_name = "fake".into();
+    let effect = tab.browser.act(section, action, Vec::new(), now);
+    perform(runtime, app, id, effect);
+}
+
+fn menu_labels(app: &App, id: TabId) -> Vec<String> {
+    let items = app.tab(id).unwrap().browser.context_items();
+    items.iter().map(|item| item.label().unwrap_or("-").to_string()).collect()
+}
+
+/// The row menu changes the cluster: scale, restart, pause, delete, each
+/// on what is selected, asking first where something is removed or moved.
+#[test]
+fn the_row_menu_scales_restarts_and_deletes_after_asking() {
+    use crate::browser::{Ask, AskEvent, Command};
+    use plancia_core::Operation;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster().writable()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+    let held = |name: &str| server.object("deployments", Some("shop"), name);
+
+    // The menu of a Deployment offers what a Deployment can do.
+    act_on(&runtime, &mut app, id, Action::Context(1));
+    assert_eq!(
+        menu_labels(&app, id),
+        ["Copy name", "Copy as kubectl command", "-", "Scale\u{2026}", "Restart", "Pause rollout", "-", "Delete"]
+    );
+    shows(&app, &["Restart", "Pause rollout", "Delete"]);
+
+    // Scale asks for a number, starting from the one it has.
+    act_on(&runtime, &mut app, id, Action::Run(Command::Scale));
+    assert!(matches!(&app.tab(id).unwrap().browser.ask, Some(Ask::Scale { current: 2, text, .. }) if text == "2"));
+    shows(&app, &["Scale Deployment", "web in shop", "It has 2 now."]);
+    act_on(&runtime, &mut app, id, Action::Ask(AskEvent::Input("5x".into())));
+    act_on(&runtime, &mut app, id, Action::Ask(AskEvent::Confirm));
+    assert_eq!(held("web").unwrap()["spec"]["replicas"], 5);
+    assert!(app.tab(id).unwrap().browser.ask.is_none());
+    shows(&app, &["Scaled to 5 web"]);
+
+    // Pausing needs no question; the menu then offers to resume.
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Pause(true))));
+    assert_eq!(held("web").unwrap()["spec"]["paused"], true);
+    pump(&runtime, &mut app, id, "the paused deployment", |app| {
+        menu_labels(app, id).contains(&"Resume rollout".into())
+    });
+
+    // A restart moves pods, so it asks; Escape or Cancel leaves it be.
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Restart)));
+    shows(&app, &["Restart Deployment web?", "Namespace", "shop", "Cancel"]);
+    let escape = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(escape, Default::default(), false)));
+    assert!(app.tab(id).unwrap().browser.ask.is_none());
+    assert!(held("web").unwrap()["spec"]["template"].is_null(), "nothing was restarted");
+
+    // Delete asks with the objects by name. Enter alone cancels: focus
+    // starts on Cancel. Right, then Enter, deletes.
+    let _ = app.update(Message::Browse(
+        id,
+        Action::TableKey(iced::keyboard::Key::Character("a".into()), iced::keyboard::Modifiers::CTRL),
+    ));
+    let key = |app: &mut App, named| {
+        let key = iced::keyboard::Key::Named(named);
+        let _ = app.update(Message::Shell(crate::shell::Msg::Key(key, Default::default(), false)));
+    };
+    act_on(
+        &runtime,
+        &mut app,
+        id,
+        Action::TableKey(iced::keyboard::Key::Named(iced::keyboard::key::Named::Delete), Default::default()),
+    );
+    shows(
+        &app,
+        &[
+            "Delete 2 deployments?",
+            "idle",
+            "web",
+            "This cannot be undone. Whatever owns these objects may create them again.",
+        ],
+    );
+    key(&mut app, iced::keyboard::key::Named::Enter);
+    assert!(app.tab(id).unwrap().browser.ask.is_none() && held("idle").is_some(), "Enter on Cancel deletes nothing");
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Delete)));
+    key(&mut app, iced::keyboard::key::Named::ArrowRight);
+    // The key runs the dialog's action as a message; carry it out.
+    assert!(
+        matches!(&app.tab(id).unwrap().browser.ask, Some(Ask::Confirm { operation: Operation::Delete, targets, .. }) if targets.len() == 2)
+    );
+    act_on(&runtime, &mut app, id, Action::Ask(AskEvent::Confirm));
+    assert!(held("idle").is_none() && held("web").is_none());
+    shows(&app, &["Deleted 2 objects"]);
+    pump(&runtime, &mut app, id, "the deletions", |app| list(app, id).total() == 0);
+}
+
+/// Nodes are cordoned and drained, CronJobs triggered; and a cluster that
+/// refuses a change says why.
+#[test]
+fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
+    use crate::browser::Command;
+    use plancia_core::Operation;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster().writable()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    act_on(&runtime, &mut app, id, Action::Context(0));
+    assert_eq!(menu_labels(&app, id)[3..], ["Cordon", "Drain", "-", "Delete"]);
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
+    assert_eq!(server.object("nodes", None, "node-00").unwrap()["spec"]["unschedulable"], true);
+    shows(&app, &["Cordoned node-00"]);
+    pump(&runtime, &mut app, id, "the cordoned node", |app| cell(app, id, 0, "Status").contains("SchedulingDisabled"));
+    assert!(menu_labels(&app, id).contains(&"Uncordon".to_string()));
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Drain)));
+    shows(&app, &["Drain Node node-00?", "Cluster-wide in"]);
+    act_on(&runtime, &mut app, id, Action::Ask(crate::browser::AskEvent::Confirm));
+    // The pod that ran to completion is left where it is.
+    shows(&app, &["Drained: 2 pods evicted"]);
+    assert!(server.object("pods", Some("shop"), "web-new-a").is_none());
+
+    open_kind(&runtime, &mut app, id, Section::Workloads, "cronjobs");
+    act_on(&runtime, &mut app, id, Action::Context(0));
+    assert_eq!(menu_labels(&app, id)[3..], ["Suspend", "Trigger now", "-", "Delete"]);
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Trigger)));
+    let toasts = app.tab(id).unwrap().browser.toasts.shown();
+    assert!(toasts.iter().any(|toast| toast.text.starts_with("Started job backup-manual-")), "{toasts:?}");
+
+    // A cluster that only reads refuses; the toast says what and why.
+    let reader = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &reader);
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    act_on(&runtime, &mut app, id, Action::Context(0));
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
+    let toasts = app.tab(id).unwrap().browser.toasts.shown();
+    assert!(toasts[0].text.starts_with("The server answered 405 while trying to cordon Node node-00"), "{toasts:?}");
 }

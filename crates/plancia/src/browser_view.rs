@@ -719,6 +719,74 @@ impl App {
     }
 }
 
+impl App {
+    /// The question the resource view asks before a change, as a layer
+    /// over the window.
+    pub(crate) fn ask_dialog<'a>(&'a self, tab: &'a ClusterTab) -> Option<Element<'a, Message>> {
+        use crate::browser::{Ask, AskEvent, SCALE_ID};
+        let t = self.theme();
+        let id = tab.id;
+        let answer = move |event| Message::Browse(id, Action::Ask(event));
+        let ring = |position| self.dialog_ring(position).then_some(position);
+        Some(match tab.browser.ask.as_ref()? {
+            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm(
+                t,
+                ask,
+                ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+                answer(AskEvent::Cancel),
+                answer(AskEvent::Confirm),
+            ),
+            Ask::Scale { target, current, text: typed } => {
+                let field = iced::widget::text_input("Replicas", typed)
+                    .id(SCALE_ID)
+                    .size(UI)
+                    .padding(Padding::from([5.0, SPACE_2]))
+                    .style(style::text_field(t))
+                    .on_input(move |value| answer(AskEvent::Input(value)))
+                    .on_submit(answer(AskEvent::Confirm))
+                    .width(96);
+                let wanted = typed.parse::<i32>().ok();
+                let note = match wanted {
+                    Some(0) => "Scaling to zero stops every pod.".to_string(),
+                    Some(count) if count == *current => format!("It has {current} now."),
+                    Some(_) => format!("It has {current} now."),
+                    None => "Type a number.".to_string(),
+                };
+                let apply = wanted.filter(|count| count != current).map(|_| answer(AskEvent::Confirm));
+                let place = match &target.key.namespace {
+                    Some(namespace) => format!("{} in {namespace}", target.key.name),
+                    None => target.key.name.clone(),
+                };
+                let body = column![
+                    text(place).size(MONO).font(font::MONO).color(t.color(T::Text)).wrapping(Wrapping::None),
+                    row![text("Replicas").size(UI).color(t.color(T::TextSecondary)), field, widget::muted(t, note)]
+                        .spacing(SPACE_3)
+                        .align_y(Alignment::Center),
+                    row![
+                        Space::new().width(Length::Fill),
+                        plancia_ui::chrome::dialog_button(
+                            t,
+                            "Cancel",
+                            Btn::Secondary,
+                            self.dialog_ring(0),
+                            Some(answer(AskEvent::Cancel))
+                        ),
+                        plancia_ui::chrome::dialog_button(t, "Scale", Btn::Primary, self.dialog_ring(1), apply),
+                    ]
+                    .spacing(SPACE_2),
+                ]
+                .spacing(SPACE_4);
+                let title = format!("Scale {}", target.kind.kind);
+                plancia_ui::chrome::modal(
+                    t,
+                    plancia_ui::chrome::dialog(t, title, 440.0, body, answer(AskEvent::Cancel)),
+                    answer(AskEvent::Cancel),
+                )
+            }
+        })
+    }
+}
+
 /// The keyboard of the resource view, on the focus it shares with the shell.
 impl App {
     /// A key for a pop-up of the view or one of its own shortcuts, before

@@ -1,0 +1,136 @@
+//! The write operations against the fake API server.
+
+#[path = "support/fake_apiserver.rs"]
+mod fake_apiserver;
+
+use fake_apiserver::{Behaviour, CONTEXT, FakeApiServer};
+use plancia_core::{Catalog, ClusterSession, ConnectOptions, ObjKey, Operation, ResourceKind, SessionError};
+use serde_json::json;
+
+async fn connect(server: &FakeApiServer) -> ClusterSession {
+    let catalog = Catalog::from_paths(&[server.kubeconfig()]);
+    ClusterSession::connect(&catalog, CONTEXT, ConnectOptions::default()).await.unwrap()
+}
+
+fn cluster() -> Behaviour {
+    Behaviour::with_namespaces(&[("shop", "Active")])
+        .writable()
+        .with_object(
+            "deployments",
+            json!({"metadata": {"name": "web", "namespace": "shop"}, "spec": {"replicas": 2,
+                "template": {"metadata": {"labels": {"app": "web"}}}}}),
+        )
+        .with_object(
+            "cronjobs",
+            json!({"metadata": {"name": "backup", "namespace": "shop", "uid": "cj"}, "spec": {"schedule": "0 3 * * *",
+                "jobTemplate": {"spec": {"template": {"spec": {"containers": [{"name": "run"}]}}}}}}),
+        )
+        .with_object("nodes", json!({"metadata": {"name": "node-00"}, "spec": {}}))
+        .with_object(
+            "pods",
+            json!({"metadata": {"name": "web-a", "namespace": "shop"}, "spec": {"nodeName": "node-00"},
+                "status": {"phase": "Running"}}),
+        )
+        .with_object(
+            "pods",
+            json!({"metadata": {"name": "agent", "namespace": "shop", "ownerReferences": [
+                {"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "agent", "uid": "ds"}]},
+                "spec": {"nodeName": "node-00"}, "status": {"phase": "Running"}}),
+        )
+        .with_object(
+            "configmaps",
+            json!({"metadata": {"name": "settings", "namespace": "shop"}, "data": {"mode": "slow"}}),
+        )
+}
+
+fn kind(group: &str, kind: &str, plural: &str, namespaced: bool) -> ResourceKind {
+    ResourceKind::new(group, "v1", kind, plural, namespaced)
+}
+
+#[tokio::test]
+async fn workloads_are_scaled_restarted_paused_and_deleted() {
+    let server = FakeApiServer::start(cluster()).await;
+    let session = connect(&server).await;
+    let deployments = kind("apps", "Deployment", "deployments", true);
+    let web = ObjKey::new(Some("shop"), "web");
+    let held = || server.object("deployments", Some("shop"), "web").unwrap();
+
+    assert_eq!(session.operate(&Operation::Scale(5), &deployments, &web).await.unwrap(), "Scaled to 5");
+    assert_eq!(held()["spec"]["replicas"], 5);
+    session.operate(&Operation::Restart, &deployments, &web).await.unwrap();
+    let template = &held()["spec"]["template"]["metadata"];
+    assert!(template["annotations"]["kubectl.kubernetes.io/restartedAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(template["labels"]["app"], "web", "a merge patch leaves the rest alone");
+    session.operate(&Operation::Pause(true), &deployments, &web).await.unwrap();
+    assert_eq!(held()["spec"]["paused"], true);
+    session.operate(&Operation::Pause(false), &deployments, &web).await.unwrap();
+    assert_eq!(held()["spec"]["paused"], false);
+
+    session.operate(&Operation::Delete, &deployments, &web).await.unwrap();
+    assert!(server.object("deployments", Some("shop"), "web").is_none());
+    // What is gone says so, in words.
+    let again = session.operate(&Operation::Delete, &deployments, &web).await.unwrap_err();
+    assert!(matches!(&again, SessionError::Api { code: 404, .. }), "{again:?}");
+    assert!(again.to_string().contains("delete Deployment shop/web"), "{again}");
+}
+
+#[tokio::test]
+async fn a_cron_job_is_triggered_and_a_node_cordoned_and_drained() {
+    let server = FakeApiServer::start(cluster()).await;
+    let session = connect(&server).await;
+    let cron = kind("batch", "CronJob", "cronjobs", true);
+    let backup = ObjKey::new(Some("shop"), "backup");
+    let said = session.operate(&Operation::Trigger, &cron, &backup).await.unwrap();
+    let name = said.strip_prefix("Started job ").expect("the name of the job");
+    let job = server.object("jobs", Some("shop"), name).expect("the job exists");
+    assert_eq!(job["metadata"]["ownerReferences"][0]["uid"], "cj");
+    assert_eq!(job["spec"]["template"]["spec"]["containers"][0]["name"], "run");
+    session.operate(&Operation::Suspend(true), &cron, &backup).await.unwrap();
+    assert_eq!(server.object("cronjobs", Some("shop"), "backup").unwrap()["spec"]["suspend"], true);
+
+    let nodes = kind("", "Node", "nodes", false);
+    let node = ObjKey::new(None, "node-00");
+    session.operate(&Operation::Cordon(true), &nodes, &node).await.unwrap();
+    assert_eq!(server.object("nodes", None, "node-00").unwrap()["spec"]["unschedulable"], true);
+    session.operate(&Operation::Cordon(false), &nodes, &node).await.unwrap();
+    // A drain cordons, evicts the pods, and leaves those of a DaemonSet.
+    let said = session.operate(&Operation::Drain, &nodes, &node).await.unwrap();
+    assert_eq!(said, "Drained: 1 pods evicted");
+    assert_eq!(server.object("nodes", None, "node-00").unwrap()["spec"]["unschedulable"], true);
+    assert!(server.object("pods", Some("shop"), "web-a").is_none());
+    assert!(server.object("pods", Some("shop"), "agent").is_some());
+}
+
+#[tokio::test]
+async fn edited_yaml_is_checked_by_the_server_then_applied() {
+    let server = FakeApiServer::start(cluster()).await;
+    let session = connect(&server).await;
+    let maps = kind("", "ConfigMap", "configmaps", true);
+    let key = ObjKey::new(Some("shop"), "settings");
+    let read = session.fetch(&maps, &key).await.unwrap();
+    let yaml = plancia_core::yaml::to_yaml(&read).replace("mode: slow", "mode: fast");
+
+    // A dry run answers as if applied and stores nothing.
+    let checked = session.apply_yaml(&maps, &key, &yaml, true).await.unwrap();
+    assert_eq!(checked.data["data"]["mode"], "fast");
+    assert_eq!(server.object("configmaps", Some("shop"), "settings").unwrap()["data"]["mode"], "slow");
+    let applied = session.apply_yaml(&maps, &key, &yaml, false).await.unwrap();
+    assert_eq!(applied.data["data"]["mode"], "fast");
+    assert_eq!(server.object("configmaps", Some("shop"), "settings").unwrap()["data"]["mode"], "fast");
+
+    // The text was read from a version that is no longer the latest: the
+    // server refuses it rather than overwrite what changed meanwhile.
+    let stale = session.apply_yaml(&maps, &key, &yaml, false).await.unwrap_err();
+    assert!(matches!(&stale, SessionError::Api { code: 409, .. }), "{stale:?}");
+    // Mistakes in the text are caught before anything is sent.
+    let broken = session.apply_yaml(&maps, &key, "data: [unclosed", false).await.unwrap_err();
+    assert!(broken.to_string().contains("the YAML is not valid"), "{broken}");
+    let renamed = yaml.replace("name: settings", "name: other");
+    let refused = session.apply_yaml(&maps, &key, &renamed, false).await.unwrap_err();
+    assert!(refused.to_string().contains("cannot be changed"), "{refused}");
+
+    // A server that only reads answers a write with an error, in words.
+    let reader = FakeApiServer::start(Behaviour { writable: false, ..cluster() }).await;
+    let refused = connect(&reader).await.operate(&Operation::Delete, &maps, &key).await.unwrap_err();
+    assert!(matches!(refused, SessionError::Api { code: 405, .. }), "{refused:?}");
+}
