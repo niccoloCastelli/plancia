@@ -143,6 +143,15 @@ pub struct ClusterTab {
     pub dock: crate::dock::Dock,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
+    /// What every change to the cluster asks first: shut while the
+    /// cluster is read-only. The session and the automations hold clones.
+    pub gate: plancia_core::Gate,
+    /// What is typed into the name field of a question of a protected
+    /// cluster. Empty again whenever no such question is on screen.
+    pub typed: String,
+    /// Whether that field was on screen after the last message: when it
+    /// comes, it is given the keyboard.
+    naming: bool,
     /// When the cluster page last asked Prometheus for its history.
     history_asked: i64,
     /// Counts connection attempts and namespace requests; a result carrying
@@ -155,6 +164,35 @@ pub struct ClusterTab {
     connection: u64,
     /// The running API discovery; aborts when dropped.
     discovery: Option<Handle>,
+}
+
+impl ClusterTab {
+    /// The name the question on screen wants typed before it goes ahead:
+    /// the cluster's, when it is protected and one of its pages asks
+    /// about something destructive.
+    pub fn name_wanted(&self) -> Option<&str> {
+        let guarded = self.browser.guarded()
+            || self.helm.as_ref().is_some_and(crate::helm::Helm::guarded)
+            || self.argo.as_ref().is_some_and(crate::argo::Argo::guarded)
+            || self.automations.guarded();
+        self.browser.protect.name.as_deref().filter(|_| guarded)
+    }
+
+    /// Whether the name wanted is not typed yet: the question cannot be
+    /// confirmed.
+    pub fn name_missing(&self) -> bool {
+        self.name_wanted().is_some_and(|name| !plancia_ui::confirm::is_named(name, &self.typed))
+    }
+}
+
+/// How careful the pages of a cluster are, from the settings.
+fn protection(catalog: &Catalog, settings: &Settings, context: &str) -> crate::protect::Protection {
+    let Some(entry) = catalog.get(context) else { return Default::default() };
+    let name = settings.cluster_name(&entry.source, context).unwrap_or(context);
+    crate::protect::Protection {
+        name: settings.is_protected(&entry.source, context).then(|| name.to_string()),
+        read_only: settings.is_read_only(&entry.source, context),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +222,9 @@ pub enum Message {
     Resources(TabId, u64, Arc<Vec<Update>>),
     /// The namespace picker, the detail drawer and its text, copying.
     Browse(TabId, Action),
+    /// The name of a protected cluster, as typed so far into the
+    /// question on screen.
+    TypeName(TabId, String),
     SetFilter(TabId, String),
     /// A column header of the list was pressed.
     SortBy(TabId, usize),
@@ -650,7 +691,17 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // The one check of a typed confirmation: on a protected cluster a
+        // question about something destructive is not confirmed, by a
+        // button, a key or anything else, until the name is typed.
+        if self.confirm_withheld(&message) {
+            return Task::none();
+        }
         let task = self.handle(message);
+        let task = match self.sync_protection() {
+            Some(focus) => Task::batch([task, focus]),
+            None => task,
+        };
         // The honeycomb, the problems and the top consumers of the cluster
         // page keep to the namespaces chosen.
         let now = self.now;
@@ -667,6 +718,77 @@ impl App {
         // The resource view may have asked for the keyboard to move.
         self.settle_focus();
         task
+    }
+
+    /// Whether a cluster is protected or read-only, and the name it is
+    /// confirmed by.
+    pub fn protection_of(&self, context: &str) -> crate::protect::Protection {
+        protection(&self.catalog, &self.settings, context)
+    }
+
+    /// Whether `message` confirms a question of a protected cluster that
+    /// wants the cluster's name, before the name is typed.
+    fn confirm_withheld(&self, message: &Message) -> bool {
+        use crate::browser::AskEvent;
+        let id = match message {
+            Message::Browse(id, Action::Ask(AskEvent::Confirm))
+            | Message::Helm(id, crate::helm::Event::Confirm)
+            | Message::Argo(id, crate::argo::Event::Confirm)
+            | Message::Automations(id, crate::automations::Event::Confirm) => *id,
+            _ => return false,
+        };
+        self.tab(id).is_some_and(ClusterTab::name_missing)
+    }
+
+    /// Keep every open cluster as careful as the settings say: its pages
+    /// know whether it is protected or read-only, its gate is shut or
+    /// open, and the name field of a question starts empty and with the
+    /// keyboard. Runs after every message, so that no path that changes
+    /// the settings, the catalog or a page can leave one behind.
+    fn sync_protection(&mut self) -> Option<Task<Message>> {
+        let mut focus = false;
+        for tab in &mut self.tabs {
+            let protect = protection(&self.catalog, &self.settings, &tab.context);
+            if tab.gate.is_read_only() != protect.read_only {
+                tab.gate.set_read_only(protect.read_only);
+                if protect.read_only {
+                    // What was open to change the cluster closes: the
+                    // questions, and the shells of the dock.
+                    tab.browser.ask = None;
+                    tab.automations.ask = None;
+                    if let Some(helm) = &mut tab.helm {
+                        helm.ask = None;
+                    }
+                    if let Some(argo) = &mut tab.argo {
+                        argo.ask = None;
+                    }
+                    let shells: Vec<_> =
+                        tab.dock.tabs.iter().filter(|open| open.is_shell()).map(|open| open.id).collect();
+                    for shell in shells {
+                        let _ = tab.dock.close(shell);
+                    }
+                }
+            }
+            if tab.browser.protect != protect {
+                tab.browser.protect.clone_from(&protect);
+            }
+            if tab.automations.protect != protect {
+                tab.automations.protect.clone_from(&protect);
+            }
+            if let Some(helm) = tab.helm.as_mut().filter(|helm| helm.protect != protect) {
+                helm.protect.clone_from(&protect);
+            }
+            if let Some(argo) = tab.argo.as_mut().filter(|argo| argo.protect != protect) {
+                argo.protect.clone_from(&protect);
+            }
+            let naming = tab.name_wanted().is_some();
+            if !naming {
+                tab.typed.clear();
+            }
+            focus |= naming && !tab.naming && self.active == Active::Cluster(tab.id);
+            tab.naming = naming;
+        }
+        focus.then(|| operation::focus(plancia_ui::confirm::TYPED_ID))
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -1009,9 +1131,10 @@ impl App {
                         else {
                             return Task::none();
                         };
+                        let gate = tab.gate.clone();
                         Task::perform(
                             async move {
-                                let result = plancia_helm::cli::run(&binary, &action, &target).await;
+                                let result = plancia_helm::cli::run(&binary, &action, &target, &gate).await;
                                 // The values of an upgrade were in a file of their own.
                                 if let plancia_helm::cli::Action::Upgrade { values, .. } = &action {
                                     let _ = std::fs::remove_file(values);
@@ -1175,6 +1298,12 @@ impl App {
                 }
                 Task::none()
             }
+            Message::TypeName(id, typed) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.typed = typed;
+                }
+                Task::none()
+            }
             Message::Reconnect(id) => self.connect(id),
             Message::RefreshNamespaces(id) => self.load_namespaces(id),
             Message::Connected(id, request, result) => {
@@ -1185,6 +1314,8 @@ impl App {
                 match result {
                     Ok(session) => {
                         trace::mark("connected");
+                        // Every change the session makes asks the tab's gate.
+                        let session = session.behind(tab.gate.clone());
                         tab.state = ConnectionState::Connected { version: session.version().git_version.clone() };
                         tab.browser.store = Some(session.store(StoreOptions::default()));
                         tab.session = Some(session);
@@ -1454,6 +1585,8 @@ impl App {
             .collect();
         let mut automations = crate::automations::Automations::open(self.automations_dir(), self.runs_dir(), &context);
         automations.set_limit(usize::from(self.settings.automation_runs), self.now);
+        let gate = plancia_core::Gate::default();
+        automations.gate = gate.clone();
         browser.recipes = automations.recipes();
         self.tabs.push(ClusterTab {
             id,
@@ -1469,6 +1602,9 @@ impl App {
             automations,
             dock: crate::dock::Dock::default(),
             prometheus: Prometheus::Unknown,
+            gate,
+            typed: String::new(),
+            naming: false,
             history_asked: 0,
             request: 0,
             in_flight: None,
@@ -1977,6 +2113,13 @@ impl App {
             }
             Effect::OpenShell(title, pod, container) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                // The shell runs in a process of its own, which knows
+                // nothing of the tab: the gate is asked here.
+                if let Err(refused) = tab.gate.allow(&format!("open a shell in {container} of {pod}")) {
+                    let said = plancia_ui::widget::sentence(format!("{refused}."));
+                    tab.browser.toasts.push(plancia_ui::toast::Kind::Failure, said, self.now);
+                    return Task::none();
+                }
                 let effect = tab.dock.open_shell(&tab.context, title, pod, container);
                 self.focus_dock();
                 return self.run_dock(id, effect);

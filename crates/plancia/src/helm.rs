@@ -177,6 +177,8 @@ pub struct Helm {
     pub filter: String,
     pub detail: Option<Detail>,
     pub ask: Option<Ask>,
+    /// Whether the cluster is protected or read-only.
+    pub protect: crate::protect::Protection,
     /// A `helm` command is running.
     pub running: bool,
     /// The `helm` binary, when it is installed.
@@ -206,6 +208,7 @@ impl Helm {
             filter: String::new(),
             detail: None,
             ask: None,
+            protect: Default::default(),
             running: false,
             helm: cli::find(),
             toasts: Toasts::default(),
@@ -425,6 +428,15 @@ impl Helm {
         context: &str,
         now: i64,
     ) -> Effect {
+        // A read-only cluster has no rollback, uninstall or upgrade:
+        // the buttons are disabled, and a key or a dev hook is told so.
+        if self.protect.read_only
+            && matches!(event, Event::Rollback(_) | Event::Uninstall | Event::Upgrade | Event::Confirm)
+        {
+            self.ask = None;
+            self.toasts.push(toast::Kind::Failure, crate::protect::refusal("Helm was not run"), now);
+            return Effect::None;
+        }
         match event {
             Event::Filter(filter) => {
                 self.filter = filter;
@@ -630,6 +642,12 @@ impl Helm {
             Event::HoverToast(id, hovered) => self.toasts.hover(id, hovered, now),
         }
         Effect::None
+    }
+
+    /// Whether the question on screen wants the name of the cluster
+    /// typed: rolling back and uninstalling on a protected cluster.
+    pub fn guarded(&self) -> bool {
+        self.protect.is_protected() && matches!(self.ask, Some(Ask::Confirm { .. }))
     }
 
     /// Compare the revision shown with another one of the release.

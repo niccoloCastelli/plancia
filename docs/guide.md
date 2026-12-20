@@ -69,7 +69,41 @@ the kubeconfig work as they do with `kubectl`.
   credentials stay in the file. Nothing Plancia does changes a kubeconfig
   file.
 - A cluster's **settings** hold the name and the two letters it goes by in
-  Plancia, and where its Prometheus is.
+  Plancia, where its Prometheus is, and how careful Plancia is with it
+  (below).
+
+### Protected and read-only clusters
+
+Two settings of a cluster, in its settings and in the menu of its tile, for
+the clusters where a slip costs most. Both are Plancia's own: they are kept
+in its settings file and change nothing in the cluster or the kubeconfig.
+
+- **Protected** is for production. The tile is drawn in red with a shield
+  on its corner, and the title bar shows **Protected** on every page of
+  the cluster. Whatever removes or moves things then asks for the
+  cluster's name, typed exactly as Plancia shows it, before its button can
+  be pressed: deleting anything, draining or cordoning a node, restarting
+  a workload, scaling one to zero, rolling back or uninstalling a Helm
+  release, an Argo CD rollback or a sync that prunes (a dry run does not
+  ask), and every run of an automation. Enter in the field confirms once
+  the name is right. Scaling to another number, pausing, suspending,
+  triggering a CronJob, uncordoning, applying edited YAML, a Helm upgrade
+  and stopping an Argo CD operation go on as on any cluster.
+- **Read-only** turns every change off. The commands that would change
+  the cluster are disabled, with a note or a tooltip that says why: edit
+  and apply YAML, delete, scale, restart, pause, suspend, trigger, cordon,
+  drain, every Helm and Argo CD action (a refresh included), every run of
+  an automation, and shells, since a shell can change anything. Lists,
+  logs and port-forwards work as always, and automations can still be
+  written and saved. The shells that are open close when a cluster is made
+  read-only; an automation that is running goes on to its end. Besides the
+  disabled commands, Plancia refuses the change itself where it would be
+  sent, so nothing reaches the cluster even from a command that was missed.
+
+The title bar shows **Read-only** beside or instead of **Protected**; a
+cluster can be either or both. Read-only is not a permission of the
+cluster: `kubectl` and other tools with the same kubeconfig can still
+change it.
 
 Start Plancia on one cluster with `plancia --context NAME`.
 

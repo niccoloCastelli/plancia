@@ -17,6 +17,8 @@
 //! - [`related`] says what is related to one object, for its side panel.
 //! - [`exec`] runs a command in a container with a terminal attached.
 //! - [`forward`] carries a local port to a port of a pod.
+//! - [`gate`] is what every change asks first: a cluster the user made
+//!   read-only refuses them all in one place.
 //! - [`logs`] reads container logs, line by line.
 //! - [`metrics`] reads what nodes and pods use from metrics-server, and
 //!   [`quantity`] the quantities Kubernetes writes.
@@ -39,6 +41,7 @@ pub mod catalog;
 pub mod discovery;
 pub mod exec;
 pub mod forward;
+pub mod gate;
 pub mod kubeconfig;
 pub mod logs;
 pub mod metrics;
@@ -64,11 +67,12 @@ pub use session::{
     ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ObjectEvent, ServerVersion, SessionError,
 };
 pub use settings::{
-    ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings, ThemeChoice, TitleBar,
+    ClusterGuard, ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings, ThemeChoice, TitleBar,
 };
 
 pub use discovery::{ApiCatalog, ResourceKind};
 pub use forward::Forward;
+pub use gate::Gate;
 pub use kube::api::DynamicObject;
 pub use logs::{LogLine, LogOptions};
 pub use metrics::{Metrics, ReadyCheck, Usage};

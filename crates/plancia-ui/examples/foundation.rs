@@ -39,24 +39,27 @@ fn tile(name: &'static str, favourite: bool, status: Status, state: &'static str
         status,
         state: state.to_string(),
         active: false,
+        protected: false,
+        read_only: false,
         shortcut: None,
         on_press: Message::Pressed(name),
         on_menu: None,
     }
 }
 
-/// Two favourites and two others: one on screen, one renamed, and the
-/// connection states.
+/// Two favourites and two others: one on screen, one renamed and
+/// protected, one read-only, and the connection states.
 pub fn few_tiles() -> Vec<ClusterTile<Message>> {
     vec![
         ClusterTile { active: true, ..tile("lab-dev", true, Status::Ok, "Connected") },
         ClusterTile {
             name: "Production".to_string(),
             short: Some("P1".to_string()),
+            protected: true,
             ..tile("gke_project_europe-west1_main", true, Status::Inactive, "Not connected")
         },
         tile("staging", false, Status::Progress, "Connecting"),
-        tile("edge-berlin", false, Status::Error, "Unreachable"),
+        ClusterTile { read_only: true, ..tile("edge-berlin", false, Status::Error, "Unreachable") },
     ]
 }
 

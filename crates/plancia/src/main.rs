@@ -25,6 +25,7 @@ mod overview;
 mod overview_view;
 mod palette;
 mod pods;
+mod protect;
 mod runner;
 mod section;
 mod shell;

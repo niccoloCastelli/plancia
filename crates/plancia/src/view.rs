@@ -62,6 +62,27 @@ const CATALOG_COLUMNS: [(&str, u16); 5] =
 const STATUS_COLUMN: f32 = 132.0;
 
 impl App {
+    /// The name field of the question on screen, when the cluster is
+    /// protected and the question is about something destructive: what
+    /// every dialog of a cluster passes to the confirmation.
+    pub(crate) fn typed_name<'a>(&'a self, tab: &'a ClusterTab) -> Option<plancia_ui::confirm::Typed<'a, Message>> {
+        let id = tab.id;
+        Some(plancia_ui::confirm::Typed {
+            name: tab.name_wanted()?,
+            typed: &tab.typed,
+            on_input: Box::new(move |typed| Message::TypeName(id, typed)),
+        })
+    }
+
+    /// Why the controls beside it are disabled, on a read-only cluster.
+    pub(crate) fn read_only_note(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        row![widget::icon(t, Icon::Lock, ICON_SM, T::TextSecondary), widget::muted(t, crate::protect::READ_ONLY)]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center)
+            .into()
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         let _timer = crate::devtools::view_timer();
         let t = self.theme();

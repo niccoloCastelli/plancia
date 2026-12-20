@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Protected clusters: a cluster can be marked as protected (production)
+  in its settings or from the menu of its tile. Its tile is red with a
+  shield, the title bar says Protected, and deleting, draining and the
+  like ask for the cluster's name to be typed first.
+- Read-only clusters: a second setting turns every change to a cluster
+  off. The commands are disabled and say why, and a change that is tried
+  all the same is refused before it is sent. Logs and port-forwards work.
+
 ## 1.0.2
 
 - A new application icon, Notte: the compass needle in a dark hexagon with

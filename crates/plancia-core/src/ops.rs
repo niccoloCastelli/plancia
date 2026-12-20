@@ -4,7 +4,9 @@
 //! Every change is one [`Operation`] on one object, run through
 //! [`ClusterSession::operate`]; the application asks first where that is
 //! called for ([`Operation::needs_confirmation`]). Nothing here is called
-//! by a view on its own: reading never writes.
+//! by a view on its own: reading never writes. Each of them asks the
+//! session's [`Gate`](crate::Gate) first, which refuses for a cluster
+//! the user made read-only.
 
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, DeleteParams, DynamicObject, EvictParams, ListParams, Patch, PatchParams, PostParams};
@@ -137,6 +139,7 @@ impl ClusterSession {
     ) -> Result<String, SessionError> {
         let api = self.api(kind, key.namespace.as_deref());
         let action = format!("{} {} {key}", operation.verb().to_lowercase(), kind.kind);
+        self.gate.allow(&action)?;
         let fail = |err: kube::Error| classify(err, &self.server, &action);
         let limit = self.options.request_timeout;
         let params = PatchParams { field_manager: Some(FIELD_MANAGER.to_string()), ..PatchParams::default() };
@@ -235,6 +238,7 @@ impl ClusterSession {
         patch: &Value,
         action: &str,
     ) -> Result<DynamicObject, SessionError> {
+        self.gate.allow(action)?;
         let api = self.api(kind, key.namespace.as_deref());
         let params = PatchParams { field_manager: Some(FIELD_MANAGER.to_string()), ..PatchParams::default() };
         bounded(&self.server, self.options.request_timeout, api.patch(&key.name, &params, &Patch::Merge(patch)))
@@ -255,6 +259,10 @@ impl ClusterSession {
         dry_run: bool,
     ) -> Result<DynamicObject, SessionError> {
         let action = format!("{} {} {key}", if dry_run { "validate" } else { "apply" }, kind.kind);
+        // A dry run stores nothing, so a read-only cluster still answers it.
+        if !dry_run {
+            self.gate.allow(&action)?;
+        }
         let invalid = |message: String| SessionError::Other { action: action.clone(), message };
         let object: DynamicObject =
             serde_saphyr::from_str(yaml).map_err(|err| invalid(format!("the YAML is not valid: {err}")))?;

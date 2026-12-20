@@ -267,8 +267,11 @@ impl App {
         let entry: Option<&Entry> = model.selected();
         let dirty = editor.is_dirty();
         let parsed = entry.and_then(|entry| entry.automation.as_ref().ok());
-        let runnable =
-            parsed.is_some_and(|automation| automation.is_free()) && entry.is_some_and(Entry::is_usable) && !dirty;
+        let read_only = model.protect.read_only;
+        let runnable = parsed.is_some_and(|automation| automation.is_free())
+            && entry.is_some_and(Entry::is_usable)
+            && !dirty
+            && !read_only;
         let saved = entry.is_some();
         let actions = row![
             widget::labelled_button(t, Icon::by_name("play"), "Run", Btn::Primary, runnable.then(|| send(Event::Run))),
@@ -294,6 +297,10 @@ impl App {
             left: SPACE_4,
             right: SPACE_4,
         });
+        // Automations can still be written and kept; none runs.
+        if read_only {
+            head = head.push(self.read_only_note());
+        }
         if let Some(error) = &editor.error {
             head = head.push(widget::banner(t, Banner::Error, crate::automations::said(error), None));
         } else if entry.is_some_and(|entry| entry.overridden) {
@@ -536,11 +543,13 @@ impl App {
     fn run_again<'a>(&'a self, id: TabId, model: &'a Automations, ready: bool) -> Element<'a, Message> {
         let t = self.theme();
         let recorded = model.again().is_ok();
-        let press = (ready && recorded).then_some(Message::Automations(id, Event::Again));
+        let read_only = model.protect.read_only;
+        let press = (ready && recorded && !read_only).then_some(Message::Automations(id, Event::Again));
         let button = widget::labelled_button(t, Icon::by_name("rotate-cw"), "Run again", Btn::Secondary, press);
-        match recorded {
-            true => button,
-            false => plancia_ui::tip::tip(t, button, crate::automations::NO_RESOURCE_TIP),
+        match (read_only, recorded) {
+            (true, _) => plancia_ui::tip::tip(t, button, crate::protect::READ_ONLY),
+            (false, true) => button,
+            (false, false) => plancia_ui::tip::tip(t, button, crate::automations::NO_RESOURCE_TIP),
         }
     }
 
@@ -728,7 +737,13 @@ impl App {
                     let said = format!("Up to {} run at a time. One that fails does not stop the others.", model.limit);
                     body = body.push(widget::muted(t, said));
                 }
-                let run = preview.is_ok().then(|| send(Event::Confirm));
+                // On a protected cluster the run wants the cluster's name.
+                let typed = self.typed_name(tab);
+                let named = typed.as_ref().is_none_or(plancia_ui::confirm::Typed::is_ready);
+                if let Some(typed) = typed {
+                    body = body.push(plancia_ui::confirm::typed_name(t, typed, send(Event::Confirm)));
+                }
+                let run = (preview.is_ok() && named).then(|| send(Event::Confirm));
                 let label = if several { format!("Run on {}", targets.len()) } else { "Run".to_string() };
                 body = body.push(
                     row![

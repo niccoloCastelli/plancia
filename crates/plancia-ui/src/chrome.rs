@@ -355,6 +355,15 @@ pub fn initials(name: &str) -> String {
     letters.to_uppercase()
 }
 
+/// The words for a protected and for a read-only cluster, wherever a
+/// cluster is marked: its tile's tooltip, the badges of the title bar.
+pub const PROTECTED: &str = "Protected";
+pub const READ_ONLY: &str = "Read-only";
+
+/// The side of the disc on a tile's corner that holds the shield or the
+/// lock.
+const GUARD_MARK: f32 = 14.0;
+
 /// One cluster in the cluster bar.
 #[derive(Debug, Clone)]
 pub struct ClusterTile<M> {
@@ -374,6 +383,12 @@ pub struct ClusterTile<M> {
     pub state: String,
     /// The cluster on screen: neutral selected fill and the accent line.
     pub active: bool,
+    /// Marked as protected (production): the tile is drawn in the danger
+    /// colours with a shield on its corner, and the tooltip says so.
+    pub protected: bool,
+    /// Read-only in the app: a lock on the tile's corner, unless the
+    /// shield is there, and a word in the tooltip.
+    pub read_only: bool,
     /// Its shortcut, e.g. `Ctrl+1`, shown in the tooltip.
     pub shortcut: Option<String>,
     pub on_press: M,
@@ -480,14 +495,31 @@ pub fn rail_menu_y(index: usize) -> f32 {
 
 /// A tile or button of the bar: `surface` with a `border-strong` line at
 /// rest, `chrome-hover` under the pointer, the neutral `selected` fill for
-/// the cluster on screen. Buttons that are not clusters have no line.
+/// the cluster on screen. Buttons that are not clusters have no line. A
+/// protected cluster keeps the danger colours in every state: `danger-soft`
+/// with a `danger-border` line and `danger-text` letters.
 fn tile_style(
     theme: &Theme,
     active: bool,
     outlined: bool,
+    protected: bool,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        if protected {
+            return button::Style {
+                background: Some(theme.color(T::DangerSoft).into()),
+                text_color: theme.color(T::DangerText),
+                border: iced::Border {
+                    // The line thickens where the others change their fill.
+                    color: theme.color(T::DangerBorder),
+                    width: if active || hovered { 2.0 * BORDER_WIDTH } else { BORDER_WIDTH },
+                    radius: RADIUS_MD.into(),
+                },
+                shadow: iced::Shadow::default(),
+                snap: true,
+            };
+        }
         let fill = if active {
             Some(T::Selected)
         } else if hovered {
@@ -537,7 +569,7 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
             .width(CLUSTER_TILE)
             .height(CLUSTER_TILE)
             .padding(0)
-            .style(tile_style(theme, active, false))
+            .style(tile_style(theme, active, false, false))
             .on_press_maybe(on_press)
     };
 
@@ -578,15 +610,30 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
         // the bar's colour.
         let dot =
             container(Space::new()).width(BADGE_DOT).height(BADGE_DOT).style(style::ringed_dot(theme, tile.status));
-        let content = stack![face, pin(dot).x(CLUSTER_TILE - BADGE_DOT + 3.0).y(CLUSTER_TILE - BADGE_DOT + 3.0)]
+        let mut content = stack![face, pin(dot).x(CLUSTER_TILE - BADGE_DOT + 3.0).y(CLUSTER_TILE - BADGE_DOT + 3.0)]
             .width(CLUSTER_TILE)
             .height(CLUSTER_TILE);
+        // What guards the cluster sits in the top-right corner (the tile
+        // clips what overhangs it by more than its ring), on a disc in
+        // the bar's colour: a shield for a protected cluster, a
+        // lock for one that is only read-only.
+        let guard = match (tile.protected, tile.read_only) {
+            (true, _) => Some((Icon::ShieldCheck, T::Danger)),
+            (false, true) => Some((Icon::Lock, T::TextSecondary)),
+            (false, false) => None,
+        };
+        if let Some((glyph, token)) = guard {
+            let mark = container(widget::icon(theme, glyph, GUARD_MARK - 2.0, token))
+                .center(GUARD_MARK)
+                .style(style::guard_mark(theme));
+            content = content.push(pin(mark).x(CLUSTER_TILE - GUARD_MARK + 1.0).y(-1.0));
+        }
         let pressable = button(content)
             .width(CLUSTER_TILE)
             .height(CLUSTER_TILE)
             .padding(0)
             .clip(false)
-            .style(tile_style(theme, tile.active, true))
+            .style(tile_style(theme, tile.active, true, tile.protected))
             .on_press(tile.on_press);
         let pressable: Element<'a, M> = match tile.on_menu {
             Some(on_menu) => mouse_area(pressable).on_right_press(on_menu).into(),
@@ -601,6 +648,19 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
         ]
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
+        if tile.protected {
+            tip = tip.push(
+                text(PROTECTED)
+                    .size(UI_SMALL)
+                    .font(font::UI_SEMIBOLD)
+                    .color(theme.color(T::Danger))
+                    .wrapping(Wrapping::None),
+            );
+        }
+        if tile.read_only {
+            tip =
+                tip.push(text(READ_ONLY).size(UI_SMALL).color(theme.color(T::TextSecondary)).wrapping(Wrapping::None));
+        }
         if let Some(shortcut) = &tile.shortcut {
             tip = tip.push(crate::tip::key_caps(theme, shortcut));
         }
@@ -674,6 +734,8 @@ pub fn rail<'a, M: Clone + 'a>(
             None => "Not connected".to_string(),
         },
         active: item.active,
+        protected: false,
+        read_only: false,
         shortcut: None,
         on_press: item.on_press,
         on_menu: item.on_menu,

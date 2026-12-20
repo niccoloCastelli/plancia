@@ -34,6 +34,11 @@
 //!   `PLANCIA_SELECT_ALL=1`, each with a run of its own), `PLANCIA_CONFIRM=1` answers its
 //!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
 //!   the picture, for the run to get somewhere.
+//! - `PLANCIA_DO=delete|restart|cordon|drain` asks for that on the row
+//!   `PLANCIA_SELECT` selected, as its menu does; on a protected cluster
+//!   `PLANCIA_TYPE_NAME=<text>` types that into the question's name
+//!   field, and `PLANCIA_CONFIRM=1` answers the question as its button
+//!   does (which goes nowhere unless the name is right).
 //! - `PLANCIA_ARGO=<row>[:resources|history|refresh|hard|sync|sync-all|refresh-all]` with
 //!   `PLANCIA_SHOW=argocd` opens the Application at that row of the flat
 //!   list and shows that tab of its side panel, or asks Argo CD for that
@@ -93,6 +98,8 @@ pub fn boot(_app: &mut crate::app::App) {
                     full: kind == "cluster-settings",
                     prometheus: String::new(),
                     login: Default::default(),
+                    protected: _app.protection_of(context).is_protected(),
+                    read_only: _app.protection_of(context).read_only,
                 });
             }
             Some(("remove", context)) => {
@@ -329,6 +336,26 @@ mod enabled {
             steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Automate(index))));
             if env("PLANCIA_CONFIRM").is_some() {
                 steps.push(Message::Automations(tab, crate::automations::Event::Confirm));
+            }
+        }
+        // `PLANCIA_DO` asks for an operation on what is selected, as its
+        // menu row does; `PLANCIA_TYPE_NAME` types into the name field
+        // of a protected cluster's question, and `PLANCIA_CONFIRM`
+        // answers it as its button does.
+        let operation = match env("PLANCIA_DO").as_deref() {
+            Some("delete") => Some(plancia_core::Operation::Delete),
+            Some("restart") => Some(plancia_core::Operation::Restart),
+            Some("cordon") => Some(plancia_core::Operation::Cordon(true)),
+            Some("drain") => Some(plancia_core::Operation::Drain),
+            _ => None,
+        };
+        if let Some(operation) = operation {
+            steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Do(operation))));
+            if let Some(name) = env("PLANCIA_TYPE_NAME") {
+                steps.push(Message::TypeName(tab, name));
+            }
+            if env("PLANCIA_CONFIRM").is_some() {
+                steps.push(Message::Browse(tab, Action::Ask(crate::browser::AskEvent::Confirm)));
             }
         }
         for line in env("PLANCIA_FOLD").iter().flat_map(|v| v.split(',')).filter_map(|v| v.parse().ok()) {

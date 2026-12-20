@@ -34,6 +34,21 @@ pub fn chip<'a, M: 'a>(theme: &'a Theme, label: impl Into<String>) -> Element<'a
         .into()
 }
 
+/// A badge that marks what is on screen: an icon and a word, 20 px tall.
+/// `danger` gives it the danger colours, for a protected cluster; without
+/// it is the neutral chip, for a read-only one.
+pub fn badge<'a, M: 'a>(theme: &'a Theme, glyph: Icon, label: impl Into<String>, danger: bool) -> Element<'a, M> {
+    let (mark, word) = if danger { (T::Danger, T::DangerText) } else { (T::TextSecondary, T::TextSecondary) };
+    let content = row![
+        icon(theme, glyph, ICON_XS, mark),
+        text(label.into()).size(TABLE_HEADER).font(font::UI_SEMIBOLD).color(theme.color(word)).wrapping(Wrapping::None),
+    ]
+    .spacing(SPACE_1)
+    .align_y(Alignment::Center);
+    let ground = container(content).padding(Padding::from([0.0, 6.0])).center_y(20);
+    if danger { ground.style(style::danger_chip(theme)).into() } else { ground.style(style::chip(theme)).into() }
+}
+
 /// A page title.
 pub fn title<'a, M: 'a>(theme: &'a Theme, label: impl Into<String>) -> Element<'a, M> {
     text(label.into()).size(TITLE).font(font::UI_SEMIBOLD).color(theme.color(T::Text)).into()

@@ -703,6 +703,7 @@ impl App {
             .align_y(Alignment::Center)
             .height(PANEL_BAR_HEIGHT);
         let edit = |event| Message::Browse(id, Action::Edit(event));
+        let read_only = tab.browser.protect.read_only;
         match (&panel.edit, panel.tab) {
             // While editing: leave, let the server check, or apply.
             (Some(editing), _) => {
@@ -717,7 +718,12 @@ impl App {
                         Btn::Secondary,
                         (!busy).then(|| edit(EditEvent::Validate)),
                     ))
-                    .push(widget::text_button(t, "Apply", Btn::Primary, (!busy).then(|| edit(EditEvent::Apply))));
+                    .push(widget::text_button(
+                        t,
+                        "Apply",
+                        Btn::Primary,
+                        (!busy && !read_only).then(|| edit(EditEvent::Apply)),
+                    ));
             }
             (None, DetailTab::Yaml) => {
                 let (label, fold) = if panel.yaml.has_folds() { ("Expand all", false) } else { ("Collapse all", true) };
@@ -726,8 +732,8 @@ impl App {
                     .push(widget::icon_button(
                         t,
                         Icon::by_name("pencil").unwrap_or(Icon::Copy),
-                        "Edit the YAML",
-                        (!panel.deleted).then(|| edit(EditEvent::Begin)),
+                        if read_only { crate::protect::READ_ONLY } else { "Edit the YAML" },
+                        (!panel.deleted && !read_only).then(|| edit(EditEvent::Begin)),
                     ))
                     .push(widget::icon_button(
                         t,
@@ -749,13 +755,18 @@ impl App {
                     ));
                 }
                 if panel.shell_in.is_some() {
-                    bar = bar.push(widget::labelled_button(
+                    let shell = widget::labelled_button(
                         t,
                         Some(Icon::Terminal),
                         "Shell",
                         Btn::Ghost,
-                        Some(Message::Browse(id, Action::OpenShell)),
-                    ));
+                        (!read_only).then_some(Message::Browse(id, Action::OpenShell)),
+                    );
+                    // A shell can change anything: a read-only cluster has none.
+                    bar = bar.push(match read_only {
+                        true => plancia_ui::tip::tip(t, shell, crate::protect::READ_ONLY),
+                        false => shell,
+                    });
                 }
             }
         }
@@ -1059,12 +1070,13 @@ impl App {
         let answer = move |event| Message::Browse(id, Action::Ask(event));
         let ring = |position| self.dialog_ring(position).then_some(position);
         Some(match tab.browser.ask.as_ref()? {
-            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm(
+            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm_typed(
                 t,
                 ask,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
                 answer(AskEvent::Cancel),
                 answer(AskEvent::Confirm),
+                self.typed_name(tab),
             ),
             Ask::Scale { target, current, text: typed } => {
                 let field = iced::widget::text_input("Replicas", typed)

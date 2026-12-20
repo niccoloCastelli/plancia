@@ -96,6 +96,25 @@ pub struct ClusterPrometheus {
     pub source: String,
 }
 
+/// How careful Plancia is with a cluster: the clusters the user marked
+/// as protected (production), or made read-only. No entry means neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterGuard {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    /// Its tile and its pages are marked, and what removes or moves
+    /// things asks for the cluster's name to be typed first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protected: bool,
+    /// Nothing in it is changed from Plancia.
+    #[serde(default, rename = "read-only", skip_serializing_if = "is_false")]
+    pub read_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The login of a cluster's Prometheus.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterLogin {
@@ -260,6 +279,9 @@ pub struct Settings {
     /// Where Prometheus is, for each cluster where the user said.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub prometheus: Vec<ClusterPrometheus>,
+    /// The clusters that are protected or read-only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guards: Vec<ClusterGuard>,
     /// The column layout of each kind that has one, by the name `kubectl`
     /// gives the kind (`pods`, `deployments.apps`). The same for every
     /// cluster.
@@ -287,6 +309,7 @@ impl Default for Settings {
             cluster_order: Vec::new(),
             namespaces: Vec::new(),
             prometheus: Vec::new(),
+            guards: Vec::new(),
             columns: BTreeMap::new(),
         }
     }
@@ -468,6 +491,39 @@ impl Settings {
                 kubeconfig: kubeconfig.to_path_buf(),
                 context: context.to_string(),
                 source: source.to_string(),
+            });
+        }
+        true
+    }
+
+    fn guard(&self, kubeconfig: &Path, context: &str) -> Option<&ClusterGuard> {
+        self.guards.iter().find(|g| g.kubeconfig == kubeconfig && g.context == context)
+    }
+
+    /// Whether a cluster is marked as protected (production).
+    pub fn is_protected(&self, kubeconfig: &Path, context: &str) -> bool {
+        self.guard(kubeconfig, context).is_some_and(|guard| guard.protected)
+    }
+
+    /// Whether a cluster is read-only in Plancia.
+    pub fn is_read_only(&self, kubeconfig: &Path, context: &str) -> bool {
+        self.guard(kubeconfig, context).is_some_and(|guard| guard.read_only)
+    }
+
+    /// Mark a cluster as protected and as read-only, or neither: a
+    /// cluster that is neither is forgotten. Returns `false` if nothing
+    /// changed.
+    pub fn set_guard(&mut self, kubeconfig: &Path, context: &str, protected: bool, read_only: bool) -> bool {
+        if self.is_protected(kubeconfig, context) == protected && self.is_read_only(kubeconfig, context) == read_only {
+            return false;
+        }
+        self.guards.retain(|g| !(g.kubeconfig == kubeconfig && g.context == context));
+        if protected || read_only {
+            self.guards.push(ClusterGuard {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                protected,
+                read_only,
             });
         }
         true

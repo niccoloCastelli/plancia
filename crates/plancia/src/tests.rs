@@ -31,6 +31,7 @@ use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
 mod palette;
+mod protect;
 mod tray;
 
 fn fixture(name: &str) -> PathBuf {

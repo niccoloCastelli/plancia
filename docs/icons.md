@@ -202,6 +202,8 @@ Every name in the mapping below is bundled.
 | Tile menu: Move down | arrow-down |
 | Tile menu: Rename | pencil |
 | Tile menu: Settings | settings |
+| Tile menu: Protected; the corner of a protected cluster's tile; the Protected badge of the title bar; the name field of a confirmation | shield-check |
+| Tile menu: Read-only; the corner of a read-only cluster's tile; the Read-only badge of the title bar; the note beside disabled commands | lock |
 | Tile menu: Remove, after the separator, in danger-text | trash-2 |
 | EndpointSlice | route |
 | PodDisruptionBudget | shield-check |

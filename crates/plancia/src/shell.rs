@@ -203,6 +203,20 @@ impl App {
         });
         // Under the desktop's own title bar the name is already shown above.
         let title = if self.custom_title_bar { self.window_title() } else { String::new() };
+        // The cluster on screen says how careful it is, on every page.
+        let mut trailing = row![].spacing(SPACE_1).align_y(iced::Alignment::Center);
+        let protect = self.active_tab().map(|tab| self.protection_of(&tab.context)).unwrap_or_default();
+        if protect.is_protected() {
+            let badge = widget::badge(t, Icon::ShieldCheck, chrome::PROTECTED, true);
+            trailing = trailing.push(plancia_ui::tip::tip(t, badge, crate::protect::PROTECTED_TIP));
+        }
+        if protect.read_only {
+            let badge = widget::badge(t, Icon::Lock, chrome::READ_ONLY, false);
+            trailing = trailing.push(plancia_ui::tip::tip(t, badge, crate::protect::READ_ONLY_TIP));
+        }
+        if protect.is_protected() || protect.read_only {
+            trailing = trailing.push(Space::new().width(SPACE_1));
+        }
         chrome::title_bar(
             t,
             &MENUS,
@@ -210,7 +224,7 @@ impl App {
             |index| Message::Menu(Some(index)),
             Message::MenuHover,
             title,
-            Some(row![toggle, appearance].spacing(SPACE_1).into()),
+            Some(trailing.push(toggle).push(appearance).into()),
             controls,
         )
     }
@@ -243,6 +257,7 @@ impl App {
         let t = self.theme();
         let tiles = self.cluster_tiles().into_iter().enumerate().map(|(index, (context, favourite))| {
             let tab = self.tabs.iter().find(|tab| tab.context == context);
+            let protect = self.protection_of(context);
             let (status, state) = match tab {
                 Some(tab) => connection_status(&tab.state),
                 None => (plancia_ui::Status::Inactive, "Not connected"),
@@ -255,6 +270,8 @@ impl App {
                 status,
                 state: state.to_string(),
                 active: tab.is_some_and(|tab| self.active == Active::Cluster(tab.id)),
+                protected: protect.is_protected(),
+                read_only: protect.read_only,
                 shortcut: u8::try_from(index + 1)
                     .ok()
                     .filter(|n| *n <= 9)
@@ -311,6 +328,7 @@ impl App {
         let favourite = if self.is_favourite(context) { "Remove from favourites" } else { "Add to favourites" };
         let cluster = |message: ClusterMsg| Message::Shell(Msg::Cluster(message));
         let known = self.catalog.get(context).is_some();
+        let protect = self.protection_of(context);
         let when = |enabled: bool, label: &str, message: ClusterMsg| {
             if enabled { MenuItem::action(label, cluster(message)) } else { MenuItem::disabled(label) }
         };
@@ -326,6 +344,14 @@ impl App {
                 .with_icon(named("arrow-down")),
             when(known, "Rename", ClusterMsg::Edit(to(), false)).with_icon(named("pencil")),
             when(known, "Settings", ClusterMsg::Edit(to(), true)).with_icon(named(action::SETTINGS)),
+            MenuItem::Separator,
+            // The two settings of the dialog's Protection section, at hand.
+            when(known, "Protected", ClusterMsg::Protect(to(), !protect.is_protected()))
+                .with_icon(named("shield-check"))
+                .check(protect.is_protected()),
+            when(known, "Read-only", ClusterMsg::Lock(to(), !protect.read_only))
+                .with_icon(named("lock"))
+                .check(protect.read_only),
             MenuItem::Separator,
             when(known, "Remove", ClusterMsg::AskRemove(to())).with_icon(named("trash-2")).destructive(),
         ]

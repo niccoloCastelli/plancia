@@ -136,6 +136,63 @@ async fn edited_yaml_is_checked_by_the_server_then_applied() {
 }
 
 #[tokio::test]
+async fn a_read_only_cluster_refuses_every_write_before_it_is_sent() {
+    use plancia_core::Gate;
+    let server = FakeApiServer::start(cluster()).await;
+    // The gate the application keeps for the cluster, shut.
+    let gate = Gate::default();
+    let session = connect(&server).await.behind(gate.clone());
+    gate.set_read_only(true);
+    let deployments = kind("apps", "Deployment", "deployments", true);
+    let nodes = kind("", "Node", "nodes", false);
+    let maps = kind("", "ConfigMap", "configmaps", true);
+    let (web, node, map) =
+        (ObjKey::new(Some("shop"), "web"), ObjKey::new(None, "node-00"), ObjKey::new(Some("shop"), "settings"));
+    let read = session.fetch(&maps, &map).await.expect("reading goes on");
+    let yaml = plancia_core::yaml::to_yaml(&read).replace("mode: slow", "mode: fast");
+    let before = server.requests().len();
+
+    let refused = |result: Result<String, SessionError>| {
+        let error = result.unwrap_err();
+        assert!(matches!(error, SessionError::ReadOnly { .. }), "{error:?}");
+        assert!(error.to_string().contains("read-only in Plancia"), "{error}");
+    };
+    let operations = [Operation::Delete, Operation::Scale(0), Operation::Restart, Operation::Pause(true)];
+    for operation in operations {
+        refused(session.operate(&operation, &deployments, &web).await);
+    }
+    for operation in [Operation::Cordon(true), Operation::Cordon(false), Operation::Drain] {
+        refused(session.operate(&operation, &nodes, &node).await);
+    }
+    let cron = kind("batch", "CronJob", "cronjobs", true);
+    for operation in [Operation::Trigger, Operation::Suspend(true)] {
+        refused(session.operate(&operation, &cron, &ObjKey::new(Some("shop"), "backup")).await);
+    }
+    let patched = session.patch(&deployments, &web, &json!({"spec": {"replicas": 9}}), "sync Application web").await;
+    assert_eq!(patched.unwrap_err(), SessionError::ReadOnly { action: "sync Application web".into() });
+    let applied = session.apply_yaml(&maps, &map, &yaml, false).await.unwrap_err();
+    assert!(matches!(applied, SessionError::ReadOnly { .. }), "{applied:?}");
+    let shell = session.shell(&ObjKey::new(Some("shop"), "web-a"), "main", &["sh".to_string()]).await;
+    assert!(matches!(shell.err(), Some(SessionError::ReadOnly { .. })));
+
+    // Nothing reached the server, and nothing changed in it.
+    assert_eq!(server.requests().len(), before, "{:?}", &server.requests()[before..]);
+    assert_eq!(server.object("deployments", Some("shop"), "web").unwrap()["spec"]["replicas"], 2);
+    assert_eq!(server.object("configmaps", Some("shop"), "settings").unwrap()["data"]["mode"], "slow");
+    assert!(server.object("pods", Some("shop"), "web-a").is_some());
+
+    // A dry run stores nothing, so it is still answered.
+    let checked = session.apply_yaml(&maps, &map, &yaml, true).await.unwrap();
+    assert_eq!(checked.data["data"]["mode"], "fast");
+    assert_eq!(server.object("configmaps", Some("shop"), "settings").unwrap()["data"]["mode"], "slow");
+
+    // Open again, the same session writes: the setting is read at each write.
+    gate.set_read_only(false);
+    assert_eq!(session.operate(&Operation::Scale(3), &deployments, &web).await.unwrap(), "Scaled to 3");
+    assert_eq!(server.object("deployments", Some("shop"), "web").unwrap()["spec"]["replicas"], 3);
+}
+
+#[tokio::test]
 async fn a_log_is_read_from_its_tail_and_followed() {
     use futures::StreamExt;
     use plancia_core::LogOptions;

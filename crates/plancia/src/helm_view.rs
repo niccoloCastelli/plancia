@@ -283,7 +283,8 @@ impl App {
             ],
         );
         // What changes the release goes through the helm command.
-        let can = helm.helm.is_some() && !helm.running;
+        let read_only = helm.protect.read_only;
+        let can = helm.helm.is_some() && !helm.running && !read_only;
         let current = panel.history.first().is_none_or(|entry| entry.revision == panel.revision);
         let mut actions = row![
             widget::text_button(t, "Upgrade\u{2026}", Btn::Secondary, (can && current).then(|| send(Event::Upgrade))),
@@ -299,6 +300,10 @@ impl App {
         if helm.running {
             actions = actions.push(widget::muted(t, "helm is running..."));
         }
+        let actions: Element<'a, Message> = match read_only {
+            true => column![actions, self.read_only_note()].spacing(SPACE_2).into(),
+            false => actions.into(),
+        };
         let mut sections = vec![detail::section(t, "Release", facts), detail::section(t, "Actions", actions)];
         if helm.helm.is_none() {
             sections.push(widget::muted(t, "Install the helm command to roll back, upgrade or uninstall."));
@@ -496,12 +501,13 @@ impl App {
         let send = move |event| Message::Helm(id, event);
         let ring = |position| self.dialog_ring(position).then_some(position);
         Some(match tab.helm.as_ref()?.ask.as_ref()? {
-            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm(
+            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm_typed(
                 t,
                 ask,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
                 send(Event::Cancel),
                 send(Event::Confirm),
+                self.typed_name(tab),
             ),
             Ask::Upgrade { chart, version, values } => {
                 let field = |placeholder: &str, value: &str, on_input: fn(String) -> Event| {

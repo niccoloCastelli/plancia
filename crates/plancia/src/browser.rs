@@ -986,6 +986,15 @@ pub enum Command {
     Do(Operation),
 }
 
+impl Command {
+    /// Whether it changes the cluster, or can: a shell and an automation
+    /// do whatever is typed or written in them. A read-only cluster has
+    /// none of these.
+    pub fn writes(self) -> bool {
+        matches!(self, Command::Shell | Command::Scale | Command::Automate(_) | Command::Do(_))
+    }
+}
+
 /// An object an operation acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -1207,6 +1216,8 @@ pub struct Browser {
     pointer: iced::Point,
     /// The context of the cluster, for kubectl commands.
     pub context_name: String,
+    /// Whether the cluster is protected or read-only.
+    pub protect: crate::protect::Protection,
     /// Notes about what just happened, e.g. "Copied".
     pub toasts: Toasts,
     /// The text filter, as typed.
@@ -1243,6 +1254,7 @@ impl Default for Browser {
             unsaved: false,
             pointer: iced::Point::ORIGIN,
             context_name: String::new(),
+            protect: Default::default(),
             toasts: Toasts::default(),
             filter: String::new(),
             list: None,
@@ -1566,7 +1578,7 @@ impl Browser {
                 self.set_filter(String::new());
                 Effect::None
             }
-            Action::Edit(event) => self.edit(event),
+            Action::Edit(event) => self.edit(event, now),
             Action::Forward(port) => match self.detail.as_ref().filter(|detail| detail.kind.is("", "Pod")) {
                 Some(detail) if !self.forwards.iter().any(|f| *f.pod() == detail.key && f.port() == port) => {
                     Effect::Forward(detail.key.clone(), port)
@@ -1584,6 +1596,7 @@ impl Browser {
                 Some((title, sources)) => Effect::OpenLogs(title, sources),
                 None => Effect::None,
             },
+            Action::OpenShell if self.protect.read_only => self.refuse("No shell was opened", now),
             Action::OpenShell => match self.detail.as_ref().and_then(Detail::shell_tab) {
                 Some((title, pod, container)) => Effect::OpenShell(title, pod, container),
                 None => Effect::None,
@@ -1993,7 +2006,34 @@ impl Browser {
             .with_shortcut(Some("Del"))
             .destructive();
         items.push(delete);
+        if self.protect.read_only {
+            // What would change the cluster stays in its place, disabled,
+            // and the last row says why.
+            for item in &mut items {
+                if let MenuItem::Action(action) = item
+                    && action.on_press.is_some_and(Command::writes)
+                {
+                    action.on_press = None;
+                }
+            }
+            items.push(MenuItem::Separator);
+            items.push(MenuItem::disabled(crate::protect::READ_ONLY_ROW).with_icon(Some(Icon::Lock)));
+        }
         items
+    }
+
+    /// Whether the question on screen wants the name of the cluster
+    /// typed: every confirmation of a protected cluster. Deleting,
+    /// draining and restarting ask everywhere; cordoning and scaling to
+    /// zero ask only here.
+    pub fn guarded(&self) -> bool {
+        self.protect.is_protected() && matches!(self.ask, Some(Ask::Confirm { .. }))
+    }
+
+    /// Say that the cluster is read-only and that `what` was not done.
+    fn refuse(&mut self, what: &str, now: i64) -> Effect {
+        self.toasts.push(toast::Kind::Failure, crate::protect::refusal(what), now);
+        Effect::None
     }
 
     /// The question to ask before `operation` runs on `targets`.
@@ -2012,14 +2052,20 @@ impl Browser {
             .iter()
             .map(|target| if namespace.is_some() { target.key.name.clone() } else { target.key.to_string() })
             .collect();
+        // Scaling asks only when it stops everything, and says so.
+        let (verb, sentence) = match operation {
+            Operation::Scale(0) => ("Scale to zero", "Every pod is stopped until it is scaled up again."),
+            Operation::Cordon(true) => ("Cordon", "No new pod is scheduled on the node. The pods on it stay."),
+            _ => (operation.verb(), operation.sentence()),
+        };
         plancia_ui::confirm::Confirm {
-            title: format!("{} {what}?", operation.verb()),
+            title: format!("{verb} {what}?"),
             namespace,
             cluster: self.context_name.clone(),
-            sentence: operation.sentence().to_string(),
+            sentence: sentence.to_string(),
             objects,
-            action: format!("{} {what}", operation.verb()),
-            destructive: matches!(operation, Operation::Delete | Operation::Drain),
+            action: format!("{verb} {what}"),
+            destructive: matches!(operation, Operation::Delete | Operation::Drain | Operation::Scale(0)),
         }
     }
 
@@ -2034,6 +2080,14 @@ impl Browser {
             }
             (AskEvent::Confirm, Some(Ask::Confirm { operation, targets, .. })) => Effect::Operate(targets, operation),
             (AskEvent::Confirm, Some(Ask::Scale { target, current, text })) => match text.parse::<i32>() {
+                // On a protected cluster stopping every pod is asked
+                // about once more, with the cluster's name.
+                Ok(0) if current != 0 && self.protect.is_protected() => {
+                    let targets = vec![target];
+                    let ask = self.confirmation(Operation::Scale(0), &targets);
+                    self.ask = Some(Ask::Confirm { ask, operation: Operation::Scale(0), targets });
+                    Effect::None
+                }
                 Ok(replicas) if replicas != current => Effect::Operate(vec![target], Operation::Scale(replicas)),
                 Ok(_) => Effect::None,
                 Err(_) => {
@@ -2050,9 +2104,16 @@ impl Browser {
     }
 
     /// The YAML editor of the side panel.
-    fn edit(&mut self, event: EditEvent) -> Effect {
+    fn edit(&mut self, event: EditEvent, now: i64) -> Effect {
         let Some(detail) = &mut self.detail else { return Effect::None };
         let target = (detail.kind.clone(), detail.key.clone());
+        // Nothing of a read-only cluster is edited or sent. An editor
+        // that was open when it became read-only can still be left.
+        if self.protect.read_only && matches!(event, EditEvent::Begin | EditEvent::Apply) {
+            let what = if matches!(event, EditEvent::Begin) { "Not edited" } else { "Not applied" };
+            self.toasts.push(toast::Kind::Failure, crate::protect::refusal(what), now);
+            return Effect::None;
+        }
         match (event, &mut detail.edit) {
             (EditEvent::Begin, None) if !detail.deleted => {
                 // The latest version is read whole: what the list holds may
@@ -2073,7 +2134,7 @@ impl Browser {
                 }
                 // Ctrl+S is Apply, when Apply can be pressed.
                 if outcome.save && !edit.editor.has_errors() {
-                    return self.edit(EditEvent::Apply);
+                    return self.edit(EditEvent::Apply, now);
                 }
                 Effect::Editor(outcome.effect)
             }
@@ -2227,6 +2288,17 @@ impl Browser {
 
     fn run(&mut self, command: Command, now: i64) -> Effect {
         self.context = None;
+        // A key or the command palette may ask for what the menu disables.
+        if self.protect.read_only && command.writes() {
+            let what = match command {
+                Command::Shell => "No shell was opened".to_string(),
+                Command::Automate(_) => "The automation was not run".to_string(),
+                Command::Scale => "Not scaled".to_string(),
+                Command::Do(operation) => format!("{} was not done", operation.verb()),
+                _ => String::new(),
+            };
+            return self.refuse(&what, now);
+        }
         let Some(list) = &self.list else { return Effect::None };
         match command {
             // Logs and shells open in the dock; the side panel stays as it is.
@@ -2273,7 +2345,9 @@ impl Browser {
                 if targets.is_empty() {
                     return Effect::None;
                 }
-                if operation.needs_confirmation() {
+                // A protected cluster also asks before a node is cordoned.
+                let cordon = operation == Operation::Cordon(true) && self.protect.is_protected();
+                if operation.needs_confirmation() || cordon {
                     let ask = self.confirmation(operation, &targets);
                     self.ask = Some(Ask::Confirm { ask, operation, targets });
                     Effect::None
