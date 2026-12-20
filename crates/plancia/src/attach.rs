@@ -17,11 +17,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// is echoed, and Ctrl+C is a byte for the remote shell. It is put back
 /// when this is dropped.
 #[cfg(unix)]
-struct Raw(libc::termios);
+pub(crate) struct Raw(libc::termios);
 
 #[cfg(unix)]
 impl Raw {
-    fn enter() -> Option<Self> {
+    pub(crate) fn enter() -> Option<Self> {
         // SAFETY: plain calls on the standard input's file descriptor with
         // a termios that the first call fills in.
         unsafe {
@@ -49,7 +49,7 @@ impl Drop for Raw {
 
 /// The size of the terminal in characters, as `(columns, rows)`.
 #[cfg(unix)]
-fn terminal_size() -> Option<(u16, u16)> {
+pub(crate) fn terminal_size() -> Option<(u16, u16)> {
     // SAFETY: the ioctl fills the winsize it is given.
     unsafe {
         let mut size = std::mem::zeroed::<libc::winsize>();

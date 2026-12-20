@@ -7,6 +7,8 @@ mod app;
 mod argo;
 mod argo_view;
 mod attach;
+mod automations;
+mod automations_view;
 mod browser;
 mod browser_view;
 mod cli;
@@ -18,6 +20,7 @@ mod icons;
 mod keys;
 mod overview;
 mod overview_view;
+mod runner;
 mod section;
 mod shell;
 mod sidebar;
@@ -48,6 +51,7 @@ fn main() -> ExitCode {
         Ok(cli::Command::Attach { context, namespace, pod, container }) => {
             attach::run(&context, namespace.as_deref(), &pod, &container)
         }
+        Ok(cli::Command::RunPlan { file }) => runner::run(&file),
         Ok(cli::Command::Gui { context }) => match gui(context) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

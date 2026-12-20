@@ -89,18 +89,18 @@ impl Section {
     }
 
     /// For a section that is not built yet: the roadmap milestone that
-    /// brings it (docs/spec.md, "Development steps"). `None` once it exists.
+    /// brings it (docs/spec.md, "Development steps"). Every section is
+    /// built now, so this is `None` for all of them; it stays for the
+    /// next section that is planned before it is built.
     pub fn planned(self) -> Option<&'static str> {
-        match self {
-            Section::Automations => Some("M7, automations"),
-            _ => None,
-        }
+        None
     }
 
     /// Whether the section is a resource browser: a choice of kinds and
     /// the list of the chosen one.
     pub fn browses(self) -> bool {
-        self.planned().is_none() && !matches!(self, Section::Cluster | Section::Helm | Section::ArgoCd)
+        self.planned().is_none()
+            && !matches!(self, Section::Cluster | Section::Helm | Section::ArgoCd | Section::Automations)
     }
 
     /// The built-in kinds a section lists, as `(group, kind, label)`, in

@@ -28,6 +28,9 @@ Usage:
   plancia --attach POD --container NAME --context NAME [--namespace NS]
                                      No window: a shell in that container, in this
                                      terminal. The app runs this for its Shell tab
+  plancia --run-plan FILE            No window: run the automation planned in FILE in
+                                     this terminal and record the run. The app runs
+                                     this for the terminal of an automation
   plancia --help | --version
 
 Kubeconfig files come from KUBECONFIG (several files separated by ':'),
@@ -53,6 +56,11 @@ pub enum Command {
         pod: String,
         container: String,
     },
+    /// An automation, planned by the app and written to a file, run in
+    /// the terminal this runs in.
+    RunPlan {
+        file: std::path::PathBuf,
+    },
     Help,
     Version,
 }
@@ -70,6 +78,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let mut context = None;
     let (mut kinds, mut get, mut namespace, mut watch) = (false, None, None, None);
     let (mut attach, mut container) = (None, None);
+    let mut plan = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -78,13 +87,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check" => check = true,
             "--list" => list_only = true,
             "--kinds" => kinds = true,
-            "--get" | "--namespace" | "-n" | "--watch" | "--attach" | "--container" => {
+            "--get" | "--namespace" | "-n" | "--watch" | "--attach" | "--container" | "--run-plan" => {
                 let Some(value) = args.next().filter(|v| !v.is_empty()) else {
                     return Err(format!("{arg} needs a value"));
                 };
                 match arg.as_str() {
                     "--get" => get = Some(value),
                     "--attach" => attach = Some(value),
+                    "--run-plan" => plan = Some(value),
                     "--container" => container = Some(value),
                     "--watch" => {
                         watch = Some(value.parse::<u64>().map_err(|_| "--watch needs a number of seconds".to_string())?)
@@ -101,6 +111,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 _ => return Err(format!("unknown argument: {other}")),
             },
         }
+    }
+    if let Some(file) = plan {
+        let alone = !check && !list_only && !kinds && context.is_none();
+        let alone = alone && get.is_none() && namespace.is_none() && watch.is_none() && attach.is_none();
+        return match alone && container.is_none() {
+            true => Ok(Command::RunPlan { file: file.into() }),
+            false => Err("--run-plan takes a file and nothing else".to_string()),
+        };
     }
     match (attach, container, &context) {
         (Some(pod), Some(container), Some(context)) if !check => {
@@ -409,6 +427,13 @@ mod tests {
         let mut out = Vec::new();
         let ok = run_check(&mut out, catalog, context, list_only, None, options).await.unwrap();
         (ok, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn run_plan_takes_the_file_of_a_planned_automation() {
+        assert_eq!(args(&["--run-plan", "/tmp/plan.json"]), Ok(Command::RunPlan { file: "/tmp/plan.json".into() }));
+        assert!(args(&["--run-plan"]).is_err());
+        assert!(args(&["--run-plan", "plan.json", "--context", "lab"]).is_err(), "the plan names the cluster");
     }
 
     #[test]

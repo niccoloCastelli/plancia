@@ -1,6 +1,6 @@
 [package]
 name = "plancia-automation"
-description = "Saved, parameterised command recipes for Plancia (stub until M7)"
+description = "Automations for Plancia: saved, parameterised command recipes, where they are kept, how they run and the record of their runs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,14 @@ license.workspace = true
 
 [dependencies]
 plancia-core.workspace = true
+kube.workspace = true
+k8s-openapi.workspace = true
+tokio.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

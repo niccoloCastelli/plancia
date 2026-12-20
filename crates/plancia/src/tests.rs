@@ -180,15 +180,15 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     let _ = app.update(Message::ShowCatalog);
     shows(&app, &["Connected"]);
 
-    // Sections that browse resources wait for discovery; later milestones
-    // are placeholders.
+    // Sections that browse resources wait for discovery; the automations
+    // are files, and wait for nothing.
     let _ = app.update(Message::SelectTab(id));
     drive(&mut app, |ui| ui.click("Pods").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
     shows(&app, &["Asking the cluster which kinds it serves."]);
     hides(&app, &["old-project"]);
     drive(&mut app, |ui| ui.click("Automations").map(drop));
-    shows(&app, &["This section is not built yet. It arrives with milestone M7, automations."]);
+    shows(&app, &["Nowhere to keep automations"]);
     drive(&mut app, |ui| ui.click("Overview").map(drop));
     shows(&app, &["Namespaces (3)", "old-project"]);
 
@@ -306,6 +306,11 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             None if matches!(section, Section::Helm | Section::ArgoCd) => {
                 assert!(ui.find("Waiting for the connection...").is_ok())
             }
+            // Automations are files: they need no connection.
+            None if section == Section::Automations => {
+                assert!(ui.find("Nowhere to keep automations").is_ok());
+                assert!(!section.browses());
+            }
             None => {
                 assert!(section.browses());
                 assert!(ui.find("Waiting for the connection...").is_ok(), "{section:?}");
@@ -313,7 +318,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 12, "the cluster page, the eight resource sections of M1, Events, Helm and Argo CD");
+    assert_eq!(built.len(), 13, "every section is built");
 }
 
 #[test]
@@ -379,7 +384,7 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
             ("custom-resources", vec![Message::SelectSection(id, Section::CustomResources)]),
             ("cluster", vec![Message::SelectSection(id, Section::Cluster)]),
             ("failed", vec![Message::SelectTab(failed)]),
-            ("placeholder", vec![Message::SelectSection(failed, Section::Automations)]),
+            ("automations", vec![Message::SelectSection(failed, Section::Automations)]),
             ("catalog", vec![Message::ShowCatalog, Message::ToggleFavourite("alpha".into())]),
             ("menu", vec![Message::Menu(Some(0))]),
             ("rail-menu", vec![Message::RailMenu(Some("alpha".into()))]),
@@ -879,6 +884,9 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::Forward(..)
         | Effect::FocusShell(_)
         | Effect::FocusFilter => {}
+        Effect::Automate(name, target) => {
+            let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, target)));
+        }
         Effect::FetchForEdit(kind, key) => {
             let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
             let _ = app.update(Message::EditLoaded(id, connection, kind, key, object));
@@ -1177,7 +1185,7 @@ fn watches_follow_what_is_on_screen() {
     // The nodes roll up their pods, so the pods are still watched.
     assert_eq!((users("pods"), users("nodes")), (1, 1));
 
-    // A section that is not built yet uses none.
+    // A section that lists nothing of the cluster uses none.
     let _ = app.update(Message::SelectSection(id, Section::Automations));
     assert!(store.watches().iter().all(|w| w.subscribers == 0));
 
@@ -3644,4 +3652,184 @@ fn the_argo_section_says_when_argo_cd_is_not_installed() {
     app.tabs[0].browser.api = Api::Loaded(plancia_core::ApiCatalog::from_kinds(kinds));
     let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
     shows(&app, &["Argo CD is not here", "This cluster does not serve Argo CD's Applications."]);
+}
+
+/// Put the automations of a tab in a folder of the test, with these files
+/// (`clusters/fake/` for the ones of the cluster).
+fn with_automations(app: &mut App, id: TabId, dir: &std::path::Path, files: &[(&str, &str)]) {
+    let root = dir.join("automations");
+    for (name, text) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let tab = app.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+    tab.automations = crate::automations::Automations::open(Some(root), Some(dir.join("runs")), &tab.context);
+    tab.browser.recipes = tab.automations.recipes();
+}
+
+const ENVIRONMENT: &str =
+    "name: Environment\ndescription: What the container sees\nappliesTo: [Pod]\nmode: exec\ncommand: env\n";
+const DNS: &str = "name: DNS check\nmode: pod\nimage: busybox:1.36\nparams:\n  - name: host\n    default: kubernetes.default\n  - name: tries\n    type: number\n    default: \"2\"\ncommand: [nslookup, \"-retry={{ params.tries }}\", \"{{ params.host }}\"]\ndestructive: true\n";
+
+/// M7: a saved automation runs on a selected Pod with one action. The
+/// automations of the cluster and the global ones are in the library and
+/// in the menu of the rows they apply to; one that asks something asks
+/// it first and shows the command; the run is planned for the terminal.
+#[test]
+fn an_automation_runs_on_the_selected_pod_from_its_menu() {
+    use crate::automations::{Ask, Event, Shown, View};
+    use crate::browser::Command;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let dir = tempfile::tempdir().unwrap();
+    let context = app.tab(id).unwrap().context.clone();
+    let own = format!("clusters/{context}/tail.yaml");
+    let tail = "name: Tail\nappliesTo: [Deployment]\nmode: local\ncommand: kubectl logs deploy/{{ resource.name }}\n";
+    with_automations(&mut app, id, dir.path(), &[("environment.yaml", ENVIRONMENT), ("dns.yaml", DNS), (&own, tail)]);
+
+    // The library: the cluster's own first, each saying where it is available.
+    let _ = app.update(Message::SelectSection(id, Section::Automations));
+    shows(
+        &app,
+        &["Automations", "Tail", "This cluster", "DNS check", "Environment", "Global", "Temporary pod", "Exec"],
+    );
+    let names: Vec<String> = (0..3).map(|at| app.tab(id).unwrap().automations.entry(at).unwrap().name()).collect();
+    assert_eq!(names, ["Tail", "DNS check", "Environment"]);
+
+    // In the menu of a pod there is what applies to pods, and nothing else.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    act_on(&runtime, &mut app, id, Action::Context(0));
+    let labels = menu_labels(&app, id);
+    assert!(labels.contains(&"Environment".to_string()), "{labels:?}");
+    assert!(!labels.iter().any(|label| label.starts_with("Tail") || label.starts_with("DNS")), "{labels:?}");
+    let pod: String = list(&app, id).selected_rows()[0].name.to_string();
+
+    // One action: it asks nothing, so it runs at once, and the app shows
+    // the run in the Automations section.
+    let position = app.tab(id).unwrap().browser.recipes.iter().position(|r| r.name == "Environment").unwrap();
+    act_on(&runtime, &mut app, id, Action::Run(Command::Automate(position as u16)));
+    let tab = app.tab(id).unwrap();
+    assert_eq!((tab.section, tab.automations.view), (Section::Automations, View::Runs));
+    let run = tab.automations.live().expect("a run on screen");
+    assert_eq!(run.plan.pod.as_deref(), Some(pod.as_str()));
+    assert_eq!(
+        (run.plan.container.as_deref(), run.plan.command.as_slice()),
+        (Some("main"), &["sh".to_string(), "-c".into(), "env".into()][..])
+    );
+    assert_eq!(run.plan.context, context);
+    shows(&app, &["Environment", "Running", "Stop", "Run again"]);
+    // The plan waits in a file for the terminal's process, with where to
+    // record the run.
+    let plans: Vec<_> = std::fs::read_dir(dir.path().join("runs")).unwrap().flatten().collect();
+    assert_eq!(plans.len(), 1);
+    let written: plancia_automation::Plan =
+        serde_json::from_str(&std::fs::read_to_string(plans[0].path()).unwrap()).unwrap();
+    assert_eq!(written, run.plan);
+    assert!(written.record.as_ref().unwrap().starts_with(dir.path().join("runs")));
+
+    // Stopping ends it; what it recorded is shown when it is there.
+    let run_id = run.id;
+    let _ = app.update(Message::Automations(id, Event::Stop(run_id)));
+    assert!(app.tab(id).unwrap().automations.live().unwrap().ended);
+    let mut record = plancia_automation::history::Record::start(&written, app.now);
+    record.ended = Some(app.now + 2);
+    record.exit_code = Some(0);
+    record.output = "HOME=/root\n".to_string();
+    record.write(written.record.as_ref().unwrap()).unwrap();
+    let _ = app.update(Message::Tick);
+    let tab = app.tab(id).unwrap();
+    assert_eq!(tab.automations.shown, Some(Shown::Past(written.record.clone().unwrap())));
+    assert_eq!(tab.automations.run_lines().len(), 1, "the run is listed once");
+    shows(&app, &["Exited with 0", "HOME=/root"]);
+
+    // An automation that needs no resource runs from the library. This
+    // one has parameters and is destructive: it asks, with the command.
+    let _ = app.update(Message::Automations(id, Event::Show(View::Library)));
+    let _ = app.update(Message::Automations(id, Event::Select(1)));
+    let _ = app.update(Message::Automations(id, Event::Run));
+    assert!(matches!(app.tab(id).unwrap().automations.ask, Some(Ask::Run { .. })));
+    shows(&app, &["Run DNS check", "host", "tries", "$ nslookup -retry=2 kubernetes.default"]);
+    shows(&app, &["This automation is marked destructive: read the command before you run it."]);
+    let _ = app.update(Message::Automations(id, Event::Input(0, "example.org".into())));
+    shows(&app, &["$ nslookup -retry=2 example.org", "In a temporary pod of busybox:1.36 in default"]);
+    // A value of the wrong type is said, and the run does not start.
+    let _ = app.update(Message::Automations(id, Event::Input(1, "twice".into())));
+    shows(&app, &["Tries must be a number."]);
+    let _ = app.update(Message::Automations(id, Event::Confirm));
+    assert!(app.tab(id).unwrap().automations.ask.is_some());
+    let _ = app.update(Message::Automations(id, Event::Input(1, "3".into())));
+    let _ = app.update(Message::Automations(id, Event::Confirm));
+    let tab = app.tab(id).unwrap();
+    assert!(tab.automations.ask.is_none());
+    let run = tab.automations.live().unwrap();
+    assert_eq!(run.plan.command, ["nslookup", "-retry=3", "example.org"]);
+    assert_eq!(run.plan.params["host"], "example.org");
+}
+
+/// Automations are written in the app, copied to another cluster or to
+/// all of them, and deleted; a cluster's own version wins over the global
+/// one of the same name.
+#[test]
+fn automations_are_written_copied_between_clusters_and_deleted() {
+    use crate::automations::{Ask, Event};
+    use plancia_automation::library::Scope;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let dir = tempfile::tempdir().unwrap();
+    let context = app.tab(id).unwrap().context.clone();
+    with_automations(&mut app, id, dir.path(), &[("environment.yaml", ENVIRONMENT)]);
+    let root = dir.path().join("automations");
+    let send = |app: &mut App, event| drop(app.update(Message::Automations(id, event)));
+    let _ = app.update(Message::SelectSection(id, Section::Automations));
+
+    // A new automation starts from a template that is valid as it is.
+    send(&mut app, Event::New);
+    shows(&app, &["New automation", "Not saved", "Save"]);
+    send(&mut app, Event::Save);
+    let own = root.join("clusters").join(&context).join("new-automation.yaml");
+    assert!(own.exists(), "it is saved for this cluster");
+    shows(&app, &["Saved New automation"]);
+    assert_eq!(app.tab(id).unwrap().browser.recipes.len(), 2, "and offered in the menus at once");
+
+    // Text that is not an automation is said, and cannot be saved.
+    send(&mut app, Event::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('#'))));
+    shows(&app, &["Not valid"]);
+    send(&mut app, Event::Revert);
+    hides(&app, &["Not valid", "Not saved"]);
+
+    // To every cluster: the copy is a file of its own in the global folder.
+    send(&mut app, Event::AskCopy);
+    shows(&app, &["Copy New automation to", "Every cluster (make it global)"]);
+    send(&mut app, Event::CopyTo(Scope::Global));
+    assert!(root.join("new-automation.yaml").exists());
+    shows(&app, &["Copied New automation to every cluster"]);
+    // The cluster's own still runs under that name; the global one waits.
+    let tab = app.tab(id).unwrap();
+    assert_eq!((tab.automations.total(), tab.browser.recipes.len()), (3, 2));
+    assert!((0..3).any(|at| tab.automations.entry(at).unwrap().overridden));
+    // And to another cluster, by its context.
+    send(&mut app, Event::AskCopy);
+    send(&mut app, Event::CopyTo(Scope::Cluster("staging".into())));
+    assert!(root.join("clusters/staging/new-automation.yaml").exists());
+    // Where it already is, it is not overwritten.
+    send(&mut app, Event::AskCopy);
+    send(&mut app, Event::CopyTo(Scope::Global));
+    shows(&app, &["There is already a global automation named New automation."]);
+
+    // The YAML goes to the clipboard, and comes back as a new automation.
+    send(&mut app, Event::Pasted(Some(DNS.to_string())));
+    send(&mut app, Event::Save);
+    assert!(root.join("clusters").join(&context).join("dns-check.yaml").exists());
+
+    // Deleting asks first, and removes only this cluster's file.
+    send(&mut app, Event::AskDelete);
+    assert!(matches!(app.tab(id).unwrap().automations.ask, Some(Ask::Delete { .. })));
+    shows(&app, &["Delete automation DNS check?"]);
+    send(&mut app, Event::Confirm);
+    assert!(!root.join("clusters").join(&context).join("dns-check.yaml").exists());
+    assert!(app.tab(id).unwrap().automations.editor.is_none());
+    assert_eq!(app.tab(id).unwrap().automations.total(), 3);
 }

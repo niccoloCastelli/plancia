@@ -5,7 +5,7 @@
 //! - `PLANCIA_SHOW=<section>/<kind>` (e.g. `workloads/pods`) opens that
 //!   list as soon as the first cluster tab knows what its cluster serves.
 //! - `PLANCIA_FILTER=<text>`, `PLANCIA_SORT=<column index>`,
-//!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml|logs|shell` then filter
+//!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml|logs|shell|edit` then filter
 //!   and sort the list, select a row and switch the detail panel to that tab.
 //!   `PLANCIA_EXPAND=<line,line>` opens those lines of the list, one after
 //!   the other, before the row is selected.
@@ -25,6 +25,14 @@
 //!   of a cluster.
 //! - `PLANCIA_IMPORT=<file>` imports that kubeconfig as if it had been
 //!   picked in the file dialog.
+//! - `PLANCIA_AUTOMATION=<row>|new|runs|run:<row>|edit:<row>` with
+//!   `PLANCIA_SHOW=automations` selects an automation of the library,
+//!   starts a new one, shows the runs, runs the one at that row, or types
+//!   a character into its text.
+//!   `PLANCIA_AUTOMATE=<index>` runs the automation at that position on
+//!   the row `PLANCIA_SELECT` selected, `PLANCIA_CONFIRM=1` answers its
+//!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
+//!   the picture, for the run to get somewhere.
 //! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
 //!   all of that has happened (or, without `PLANCIA_SHOW`, once the first
 //!   cluster tab has connected), then exits.
@@ -208,6 +216,11 @@ mod enabled {
         std::env::var(name).ok().filter(|v| !v.is_empty())
     }
 
+    /// How long to wait before the picture: `PLANCIA_WAIT`, or `default`.
+    fn wait(default: u64) -> Duration {
+        Duration::from_millis(env("PLANCIA_WAIT").and_then(|v| v.parse().ok()).unwrap_or(default))
+    }
+
     fn later(after: Duration, msg: Msg) -> Task<Message> {
         Task::perform(tokio::time::sleep(after), move |()| Message::Dev(msg.clone()))
     }
@@ -252,7 +265,17 @@ mod enabled {
             Some("yaml") => steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml)),
             Some("logs") => steps.push(Message::ShowDetailTab(tab, DetailTab::Logs)),
             Some("shell") => steps.push(Message::ShowDetailTab(tab, DetailTab::Shell)),
+            Some("edit") => {
+                steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml));
+                steps.push(Message::Browse(tab, Action::Edit(crate::browser::EditEvent::Begin)));
+            }
             _ => {}
+        }
+        if let Some(index) = env("PLANCIA_AUTOMATE").and_then(|v| v.parse().ok()) {
+            steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Automate(index))));
+            if env("PLANCIA_CONFIRM").is_some() {
+                steps.push(Message::Automations(tab, crate::automations::Event::Confirm));
+            }
         }
         for line in env("PLANCIA_FOLD").iter().flat_map(|v| v.split(',')).filter_map(|v| v.parse().ok()) {
             steps.push(Message::Browse(tab, Action::Fold(line)));
@@ -282,7 +305,7 @@ mod enabled {
             .fold(Task::none(), Task::chain)
             .chain(expand)
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
-            .chain(later(Duration::from_millis(800), Msg::Ready(tab)))
+            .chain(later(wait(800), Msg::Ready(tab)))
     }
 
     pub fn subscription() -> Subscription<Message> {
@@ -340,6 +363,29 @@ mod enabled {
                             if let Some(show) = show {
                                 steps = steps.chain(Task::done(Message::Helm(tab, crate::helm::Event::Show(show))));
                             }
+                        }
+                        if let Some(choice) = env("PLANCIA_AUTOMATION") {
+                            use crate::automations::{Event, View};
+                            let events = match choice.split_once(':') {
+                                Some(("run", row)) => vec![Event::Select(row.parse().unwrap_or(0)), Event::Run],
+                                _ if choice == "new" => vec![Event::New],
+                                _ if choice == "runs" => vec![Event::Show(View::Runs)],
+                                Some(("edit", row)) => vec![
+                                    Event::Select(row.parse().unwrap_or(0)),
+                                    Event::Edit(iced::widget::text_editor::Action::Edit(
+                                        iced::widget::text_editor::Edit::Insert('#'),
+                                    )),
+                                ],
+                                _ => vec![Event::Select(choice.parse().unwrap_or(0))],
+                            };
+                            steps = open_section(tab, section);
+                            for event in events {
+                                steps = steps.chain(Task::done(Message::Automations(tab, event)));
+                            }
+                            if env("PLANCIA_CONFIRM").is_some() {
+                                steps = steps.chain(Task::done(Message::Automations(tab, Event::Confirm)));
+                            }
+                            steps = steps.chain(later(wait(1500), Msg::Ready(tab)));
                         }
                         steps
                     }

@@ -3435,7 +3435,15 @@ dependencies = [
 name = "plancia-automation"
 version = "0.1.0"
 dependencies = [
+ "futures",
+ "k8s-openapi",
+ "kube",
  "plancia-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

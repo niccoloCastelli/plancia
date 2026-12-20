@@ -218,7 +218,7 @@ Development runs in ten milestones, each ending in something usable and each wit
 
 ### Status
 
-M0 to M6 are done (20 December 2026). M7 is next.
+M0 to M7 are done (20 December 2026). M8 is next.
 
 ### Decisions made in M1
 
@@ -305,6 +305,23 @@ M0 to M6 are done (20 December 2026). M7 is next.
 - **Following an operation** needs nothing more: the watch brings the Application's new state, so a sync is seen through to Synced and Healthy on the list and in the panel.
 - **Tests.** The patches are checked in `crates/plancia-argocd/tests/live.rs` against a real API server with Argo CD's own CustomResourceDefinition (which validates them), when `PLANCIA_LIVE_CONTEXT` is set. No sync was started on a cluster where Argo CD runs.
 - **Not in M6.** ApplicationSets and AppProjects as lists of their own (they are reachable under Custom Resources), the resource tree with parents and children beyond what the Application lists, Applications that deploy to another cluster of the catalog opening there, a rendered diff (needs Argo CD's API server, after 1.0), and keyboard focus in the list.
+
+### Decisions made in M7
+
+- **An automation is a YAML file** read by `plancia-automation`: `name`, `description`, `appliesTo` (kinds; none means it needs no resource), `matchLabels`, `mode` (`local`, `exec`, `pod`, `debug`), `params`, `command` (a list of words, or one line that a shell runs), `interactive`, `destructive`, `image` (the temporary pod's or the debug container's), `container`, `namespace` (of a temporary pod without a resource). A file with a field it does not know, or a text that names something that does not exist, is refused with the reason when it is read, not when it runs.
+- **What a text can use**: `{{ params.<name> }}`, `{{ resource.name }}`, `{{ resource.namespace }}`, `{{ resource.kind }}`, `{{ resource.container }}`, `{{ resource.labels.<key> }}` and `{{ cluster.context }}`. Parameters are a string, a `number`, a `boolean` or a `choice` of `choices`; a default may use the resource. When an exec or debug automation names no container and the pod has several, the container is asked for like a parameter.
+- **Where they are kept**: `automations/` beside the settings file holds the global ones, `automations/clusters/<context>/` those of one cluster. A cluster's automation wins over a global one of the same name, and the list says so on the global one. Files are kept as written, comments included.
+- **Running is in three steps**, so that what will happen can be shown first: the inputs with their defaults, the plan (the command as it will run, and where), the run. An automation that asks nothing and is not destructive runs at once: one action. Otherwise a dialog asks for the values and shows the resolved command; a destructive one always asks.
+- **A run is a terminal** in the Automations section that runs Plancia itself with `--run-plan <file>`, as the Shell tab does with `--attach`. That process does what the plan says and records the run. So an automation needs no `kubectl` unless its own command calls it, and a run goes on while the user looks at something else.
+  - `local`: the command runs on this computer with `KUBECONFIG` set to a private copy of the kubeconfig in which the cluster is the current context and the namespace of the resource its namespace (and `PLANCIA_CONTEXT`, `PLANCIA_NAMESPACE`). The copy is removed when the run ends.
+  - `exec`: the command runs in the container through the API server.
+  - `pod`: a Pod `plancia-<name>-` is created from the image with `restartPolicy: Never`, its output is followed (or a terminal attached when interactive), and it is deleted when the run ends, is stopped, or cannot start.
+  - `debug`: an ephemeral container is added to the Pod, targeting the chosen container so that it sees its processes. Kubernetes keeps ephemeral containers listed in the Pod; the run says so.
+- **Stopping** closes the terminal, which hangs the run up: it removes its temporary pod and records itself as stopped. A command started with exec may go on in its container, as with `kubectl exec`.
+- **The history** is one JSON file for each run in `runs/` beside the settings: automation, cluster, resource, values, command, start and end, exit code or error, and the last 256 kB of what it wrote as plain text. The newest 200 are kept. An interactive local command has the terminal to itself, so only its exit code is recorded.
+- **The Automations section** has the library (name, how it runs, on what, where it is available, description) and the runs. An automation opens in a side panel as YAML that is checked while it is typed, with Run (for those that need no resource), Save, Copy to (every cluster, or one cluster of the catalog), Copy YAML and Delete. New starts from a template; Paste makes one from YAML on the clipboard. Automations that apply to a resource are in the menu of its row, after the operations.
+- **Tests.** The format, the folders, the history and the kubeconfig copy are unit tests; the app's part is tested against the fake API server (which runs nothing); the three ways of running in a cluster are in `crates/plancia-automation/tests/live.rs` against a real one when `PLANCIA_LIVE_CONTEXT` is set.
+- **Not in M7.** The command palette does not exist yet (Ctrl+K is reserved for it), so automations are not in it; they will be when it is built in M9. Automations run on one resource, not on a selection of several. A temporary pod takes only an image and a command: no service account, node, volumes or environment yet.
 
 ### Where the resource views differ because of iced 0.14
 

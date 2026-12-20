@@ -12,8 +12,8 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 ## Status
 
 Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
-**M3, Operations**, **M4, Cluster status**, **M5, Helm**, and **M6, Argo
-CD**, are done.
+**M3, Operations**, **M4, Cluster status**, **M5, Helm**, **M6, Argo CD**,
+and **M7, Automations**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -98,9 +98,19 @@ CD**, are done.
   can be synced (all or some resources, pruning, dry run), refreshed,
   stopped and rolled back.
 
+- Automations are saved commands that run on a resource, or on the
+  cluster: on this computer with the cluster and namespace set, in a
+  container of a Pod, in a temporary Pod that is removed afterwards, or in
+  a debug container added to a Pod. Each is a YAML file with typed
+  parameters whose defaults come from the resource, kept for every
+  cluster or for one, and copied between clusters with one action. They
+  are in the menu of the rows they apply to; a run is a terminal, and
+  every run is recorded with its values, its exit code and what it wrote.
+  The folder is `~/.config/plancia/automations/`, so it can be kept in Git.
+
 Plancia changes a cluster only when you ask it to, through one of the
-actions above; browsing only gets, lists and watches. Automations is a
-placeholder that names the milestone that brings it. Measurements taken at M1 are in
+actions above, or by running an automation you wrote; browsing only gets,
+lists and watches. Measurements taken at M1 are in
 [docs/spec.md](docs/spec.md#measurements).
 
 ## Build and run
@@ -199,7 +209,7 @@ cargo run --release -- --attach my-pod --container main --context my-context --n
 | `plancia-ui` | iced | Theme and reusable widgets, among them the virtualised resource table and the detail panel. No Kubernetes types |
 | `plancia-helm` | plancia-core | Helm releases decoded from their Secrets, revision diffs, calls to the `helm` CLI |
 | `plancia-argocd` | plancia-core | Argo CD Applications read from their custom resources, and the patches that sync, refresh and roll them back |
-| `plancia-automation` | plancia-core | Stub for milestone M7 |
+| `plancia-automation` | plancia-core | Automations: the file format, parameters, the folders they are kept in, the four ways they run, the record of the runs |
 | `plancia` | all of the above | The application; the only place core and UI meet |
 
 ## Development

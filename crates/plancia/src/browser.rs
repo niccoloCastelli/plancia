@@ -73,16 +73,22 @@ impl Terminal {
     /// `None` when the terminal cannot be started (and in tests, which
     /// start no processes).
     fn open(context: &str, pod: &ObjKey, container: &str) -> Option<Self> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        if cfg!(test) {
-            return None;
-        }
-        let program = std::env::current_exe().ok()?.to_string_lossy().into_owned();
         let mut args: Vec<String> =
             ["--attach", &pod.name, "--container", container, "--context", context].map(str::to_string).to_vec();
         if let Some(namespace) = &pod.namespace {
             args.extend(["--namespace".to_string(), namespace.clone()]);
         }
+        Self::start(args)
+    }
+
+    /// A terminal that runs Plancia itself with these arguments. `None`
+    /// when it cannot be started (and in tests, which start no processes).
+    pub fn start(args: Vec<String>) -> Option<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if cfg!(test) {
+            return None;
+        }
+        let program = std::env::current_exe().ok()?.to_string_lossy().into_owned();
         let settings = iced_term::settings::Settings {
             font: iced_term::settings::FontSettings {
                 size: plancia_ui::typography::MONO,
@@ -993,6 +999,9 @@ pub enum Command {
     Shell,
     /// Ask for a number of replicas, then scale.
     Scale,
+    /// Run the automation at this position of the tab's automations on
+    /// the selected object.
+    Automate(u16),
     /// Change the selected objects, after asking where that is called for.
     Do(Operation),
 }
@@ -1074,6 +1083,8 @@ pub enum Effect {
     FocusShell(iced::widget::Id),
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
+    /// Run the automation of this name on this object.
+    Automate(String, plancia_automation::Target),
 }
 
 /// Something the user did in the browser of a cluster tab, beyond what
@@ -1166,6 +1177,10 @@ pub enum Action {
 
 #[derive(Debug)]
 pub struct Browser {
+    /// The automations that can run in this cluster, which the menu of a
+    /// row offers for the objects they apply to. The Automations section
+    /// keeps them up to date.
+    pub recipes: Vec<plancia_automation::Automation>,
     pub api: Api,
     pub store: Option<ResourceStore>,
     /// The namespaces chosen for this cluster; none means all. Every list
@@ -1221,6 +1236,7 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
+            recipes: Vec::new(),
             api: Api::NotLoaded,
             store: None,
             namespaces: BTreeSet::new(),
@@ -1844,6 +1860,26 @@ impl Browser {
         .collect()
     }
 
+    /// The one selected object as an automation sees it: its kind, name,
+    /// labels and, for a pod, its containers.
+    pub fn automation_target(&self) -> Option<plancia_automation::Target> {
+        let line = self.list.as_ref()?.only_selected()?;
+        let containers = match line.kind.is("", "Pod") {
+            true => line.object.data["spec"]["containers"]
+                .as_array()
+                .map(|containers| containers.iter().filter_map(|c| c["name"].as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+            false => Vec::new(),
+        };
+        Some(plancia_automation::Target {
+            kind: line.kind.kind.clone(),
+            name: line.key.name.clone(),
+            namespace: line.key.namespace.clone(),
+            labels: line.object.metadata.labels.clone().unwrap_or_default(),
+            containers,
+        })
+    }
+
     /// The rows of the context menu, in their fixed order.
     pub fn context_items(&self) -> Vec<plancia_ui::menu::MenuItem<Command>> {
         use plancia_ui::Icon;
@@ -1887,6 +1923,22 @@ impl Browser {
                 _ => "",
             };
             items.push(MenuItem::action(operation.verb(), Command::Do(operation)).with_icon(Icon::by_name(icon)));
+        }
+        // The automations that apply to the one selected object.
+        if let Some(target) = self.automation_target() {
+            let applying =
+                self.recipes.iter().enumerate().filter(|(_, recipe)| recipe.applies(&target.kind, &target.labels));
+            for (count, (at, recipe)) in applying.enumerate() {
+                if count == 0 && !matches!(items.last(), Some(MenuItem::Separator)) {
+                    items.push(MenuItem::Separator);
+                }
+                // Three dots where it asks something first.
+                let label = match recipe.destructive || !recipe.params.is_empty() {
+                    true => format!("{}\u{2026}", recipe.name),
+                    false => recipe.name.clone(),
+                };
+                items.push(MenuItem::action(label, Command::Automate(at as u16)).with_icon(Icon::by_name("workflow")));
+            }
         }
         if !matches!(items.last(), Some(MenuItem::Separator)) {
             items.push(MenuItem::Separator);
@@ -2108,6 +2160,10 @@ impl Browser {
                     (fetch, _) => fetch,
                 }
             }
+            Command::Automate(at) => match (self.recipes.get(at as usize), self.automation_target()) {
+                (Some(recipe), Some(target)) => Effect::Automate(recipe.name.clone(), target),
+                _ => Effect::None,
+            },
             Command::Scale => {
                 let Some(line) = list.only_selected() else { return Effect::None };
                 // A slim object may not say how many it has: start from 1.

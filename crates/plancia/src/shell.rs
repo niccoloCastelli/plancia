@@ -248,6 +248,7 @@ impl App {
                     || tab.browser.ask.is_some()
                     || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
                     || tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())
+                    || tab.automations.ask.is_some()
             })
     }
 
@@ -378,6 +379,9 @@ impl App {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.argo_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.automations_dialog(tab)) {
             layers.push(dialog);
         }
         if self.custom_title_bar && !self.maximized {
@@ -658,6 +662,8 @@ impl App {
             Some("helm-ask")
         } else if self.active_tab().is_some_and(|tab| tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())) {
             Some("argo-ask")
+        } else if self.active_tab().is_some_and(|tab| tab.automations.ask.is_some()) {
+            Some("automations-ask")
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
@@ -987,6 +993,18 @@ impl App {
             let answer = |event| Message::Argo(tab.id, event);
             return Some((vec![answer(crate::argo::Event::Cancel), answer(crate::argo::Event::Confirm)], 0));
         }
+        // A question of the Automations section: Cancel, then the action
+        // where there is one.
+        if let Some(tab) = self.active_tab()
+            && let Some(ask) = &tab.automations.ask
+        {
+            use crate::automations::{Ask, Event};
+            let answer = |event| Message::Automations(tab.id, event);
+            return Some(match ask {
+                Ask::CopyTo { .. } => (vec![answer(Event::Cancel)], 0),
+                _ => (vec![answer(Event::Cancel), answer(Event::Confirm)], 0),
+            });
+        }
         if let Some(dialog) = &self.shell.cluster_dialog {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
@@ -1049,6 +1067,7 @@ impl App {
                     if let Some(argo) = &mut tab.argo {
                         argo.ask = None;
                     }
+                    tab.automations.ask = None;
                 }
                 Task::none()
             }

@@ -106,6 +106,9 @@ pub struct ClusterTab {
     pub helm: Option<crate::helm::Helm>,
     /// The Applications of the Argo CD section, while it is on screen.
     pub argo: Option<crate::argo::Argo>,
+    /// The automations of the cluster and their runs, for as long as the
+    /// tab is open.
+    pub automations: crate::automations::Automations,
     /// Counts connection attempts and namespace requests; a result carrying
     /// an older number is stale and ignored.
     request: u64,
@@ -166,6 +169,9 @@ pub enum Message {
     /// Something the user did in the Argo CD section, or a patch that
     /// was sent.
     Argo(TabId, crate::argo::Event),
+    /// Something the user did in the Automations section, or with an
+    /// automation in the menu of a list.
+    Automations(TabId, crate::automations::Event),
     /// The list of Applications scrolled to this offset.
     ArgoScrolled(TabId, f32),
     /// The list of releases scrolled to this offset.
@@ -460,7 +466,20 @@ impl App {
         {
             subs.push(terminal.term.subscription().with(tab.id).map(|(id, event)| Message::Term(id, event)));
         }
-        if self.active_tab().is_some_and(|tab| tab.browser.list.is_some() || tab.helm.is_some() || tab.argo.is_some()) {
+        // The terminals of the automations that run, in every tab: a run
+        // goes on while the user looks elsewhere.
+        for tab in &self.tabs {
+            for terminal in tab.automations.terminals() {
+                subs.push(terminal.term.subscription().with(tab.id).map(|(id, event)| Message::Term(id, event)));
+            }
+        }
+        let ticks = |tab: &ClusterTab| {
+            tab.browser.list.is_some()
+                || tab.helm.is_some()
+                || tab.argo.is_some()
+                || tab.section == Section::Automations
+        };
+        if self.active_tab().is_some_and(ticks) || self.tabs.iter().any(|tab| !tab.automations.runs.is_empty()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
         // The modifiers held, for Ctrl and Shift presses on rows. The keys
@@ -506,6 +525,7 @@ impl App {
             | Message::Fetched(..)
             | Message::Operated(..)
             | Message::LogItems(..)
+            | Message::Automations(..)
             | Message::HelmScrolled(..)
             | Message::ArgoScrolled(..)
             | Message::Poll(_)
@@ -723,6 +743,29 @@ impl App {
                     }
                 }
             }
+            Message::Automations(id, event) => {
+                use crate::automations::Effect;
+                let now = self.now;
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let effect = tab.automations.update(event, now);
+                tab.browser.recipes = tab.automations.recipes();
+                match effect {
+                    Effect::None => Task::none(),
+                    Effect::Copy(text) => iced::clipboard::write(text),
+                    Effect::ReadClipboard => iced::clipboard::read()
+                        .map(move |text| Message::Automations(id, crate::automations::Event::Pasted(text))),
+                    Effect::FocusEditor => operation::focus(plancia_ui::code::EDITOR_ID),
+                    // A run started: its terminal is in the Automations
+                    // section, wherever it was started from.
+                    Effect::Started(terminal) => {
+                        tab.section = Section::Automations;
+                        let entered = tab.browser.enter(Section::Automations);
+                        let page = self.sync_overview(id);
+                        let focus = terminal.map(iced_term::TerminalView::focus).unwrap_or_else(Task::none);
+                        Task::batch([self.run(id, entered), page, focus])
+                    }
+                }
+            }
             Message::HelmScrolled(id, offset) => {
                 if let Some(helm) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.helm.as_mut()) {
                     helm.table_offset = offset;
@@ -802,7 +845,12 @@ impl App {
             }
             Message::Term(id, event) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.browser.terminal_event(event);
+                    let iced_term::Event::BackendCall(terminal, _) = &event;
+                    if tab.automations.owns_terminal(*terminal) {
+                        tab.automations.terminal_event(event);
+                    } else {
+                        tab.browser.terminal_event(event);
+                    }
                 }
                 Task::none()
             }
@@ -847,6 +895,7 @@ impl App {
                     if let Some(argo) = &mut tab.argo {
                         argo.tick(self.now);
                     }
+                    tab.automations.tick(self.now);
                 }
                 Task::none()
             }
@@ -1027,6 +1076,8 @@ impl App {
             .iter()
             .map(|(kind, kept)| (kind.clone(), crate::browser::ColumnLayout::from_settings(kept)))
             .collect();
+        let automations = crate::automations::Automations::open(self.automations_dir(), self.runs_dir(), &context);
+        browser.recipes = automations.recipes();
         self.tabs.push(ClusterTab {
             id,
             context,
@@ -1038,6 +1089,7 @@ impl App {
             overview: None,
             helm: None,
             argo: None,
+            automations,
             request: 0,
             in_flight: None,
             connection: 0,
@@ -1117,6 +1169,16 @@ impl App {
             async move { tokio::task::spawn_blocking(move || Catalog::load_with_extras(&extras)).await.unwrap_or_default() },
             Message::CatalogLoaded,
         )
+    }
+
+    /// The folder of the automations: beside the settings file.
+    fn automations_dir(&self) -> Option<PathBuf> {
+        Some(self.settings_path.as_ref()?.parent()?.join("automations"))
+    }
+
+    /// The folder of the records of the runs: beside the settings file.
+    fn runs_dir(&self) -> Option<PathBuf> {
+        Some(self.settings_path.as_ref()?.parent()?.join("runs"))
     }
 
     pub fn settings_path(&self) -> Option<PathBuf> {
@@ -1334,6 +1396,9 @@ impl App {
             | Effect::FollowLog
             | Effect::FocusShell(_)
             | Effect::FocusFilter => Task::none(),
+            Effect::Automate(name, target) => {
+                self.update(Message::Automations(id, crate::automations::Event::RunOn(name, target)))
+            }
             Effect::Forward(pod, port) => {
                 Task::perform(async move { session.forward(&pod, port, 0).await }, move |forward| {
                     Message::Forwarded(id, connection, forward)
