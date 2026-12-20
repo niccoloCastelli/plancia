@@ -360,9 +360,11 @@ pub fn initials(name: &str) -> String {
 pub const PROTECTED: &str = "Protected";
 pub const READ_ONLY: &str = "Read-only";
 
-/// The side of the disc on a tile's corner that holds the shield or the
-/// lock.
-const GUARD_MARK: f32 = 14.0;
+/// The shield or the lock on a tile's corner, and the ring in the bar's
+/// colour around it; together they are the side of its disc.
+pub const GUARD_ICON: f32 = ICON_XS;
+pub const GUARD_RING: f32 = 2.0;
+const GUARD_MARK: f32 = GUARD_ICON + 2.0 * GUARD_RING;
 
 /// One cluster in the cluster bar.
 #[derive(Debug, Clone)]
@@ -661,10 +663,11 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
         // the bar's colour.
         let guard = guard_icon(tile.protected, tile.read_only);
         if let Some((glyph, token)) = guard {
-            let mark = container(widget::icon(theme, glyph, GUARD_MARK - 2.0, token))
+            let mark = container(widget::icon(theme, glyph, GUARD_ICON, token))
                 .center(GUARD_MARK)
                 .style(style::guard_mark(theme));
-            content = content.push(pin(mark).x(CLUSTER_TILE - GUARD_MARK + 1.0).y(-1.0));
+            // The ring overhangs the tile, the icon stays within it.
+            content = content.push(pin(mark).x(CLUSTER_TILE - GUARD_MARK + GUARD_RING).y(-GUARD_RING));
         }
         let pressable = button(content)
             .width(CLUSTER_TILE)

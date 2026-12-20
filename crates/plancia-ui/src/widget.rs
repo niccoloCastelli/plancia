@@ -35,8 +35,8 @@ pub fn chip<'a, M: 'a>(theme: &'a Theme, label: impl Into<String>) -> Element<'a
 }
 
 /// A badge that marks what is on screen: an icon and a word, 20 px tall.
-/// `danger` gives it the danger colours, for a protected cluster; without
-/// it is the neutral chip, for a read-only one.
+/// `danger` makes it an outline in the danger colours, for a protected
+/// cluster; without it is the neutral chip, for a read-only one.
 pub fn badge<'a, M: 'a>(theme: &'a Theme, glyph: Icon, label: impl Into<String>, danger: bool) -> Element<'a, M> {
     let (mark, word) = if danger { (T::Danger, T::DangerText) } else { (T::TextSecondary, T::TextSecondary) };
     let content = row![

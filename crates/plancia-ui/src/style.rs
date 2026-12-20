@@ -107,11 +107,12 @@ pub fn chip(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     }
 }
 
-/// The badge of a protected cluster: `danger-soft` with a `danger-line`
-/// border and `danger-text` words.
+/// The badge of a protected cluster: an outline, a `danger-line` border
+/// around `danger-text` words on whatever is under it. No fill, so that
+/// it is not taken for the filled badge of a fault (OOM-killed).
 pub fn danger_chip(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
-        background: Some(theme.color(T::DangerSoft).into()),
+        background: None,
         text_color: Some(theme.color(T::DangerText)),
         border: Border { color: theme.color(T::DangerLine), width: 1.0, radius: RADIUS_SM.into() },
         ..Default::default()
@@ -119,7 +120,9 @@ pub fn danger_chip(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style +
 }
 
 /// The disc under the shield or the lock on the corner of a cluster's
-/// tile: the colour of the bar, so the mark reads over the tile's edge.
+/// tile: the colour of the bar, wide enough to leave a ring of it around
+/// the icon as the connection state mark has, so the mark does not run
+/// into the tile's line.
 pub fn guard_mark(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {
         background: Some(theme.color(T::BgSubtle).into()),

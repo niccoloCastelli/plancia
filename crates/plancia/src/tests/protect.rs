@@ -406,3 +406,82 @@ fn argo_cd_and_helm_ask_for_the_name_where_they_remove_and_stop_when_read_only()
     }
     assert_eq!(writes(&server).len(), before);
 }
+
+/// The bounds of a text on screen.
+fn bounds_of(app: &App, text: &str) -> iced::Rectangle {
+    let mut ui = simulator(app);
+    let found = ui.find(text).unwrap_or_else(|_| panic!("the view should show {text:?}"));
+    found.bounds()
+}
+
+/// The dialog is centred: it must keep one size whatever is typed, or it
+/// would move as the line under the field came and went.
+#[test]
+fn the_dialog_keeps_its_place_while_the_name_is_typed() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster().writable()));
+    let (mut app, id) = connected(&runtime, &server);
+    cluster(&mut app, ClusterMsg::Protect(FAKE.into(), true));
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+    browse(&runtime, &mut app, id, Action::Context(1));
+    browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Delete)));
+    let places = |app: &App| (bounds_of(app, "Delete Deployment web?"), bounds_of(app, "Cancel"));
+    let empty = places(&app);
+    for typed in ["fa", "nope", FAKE, "fakes"] {
+        let _ = app.update(Message::TypeName(id, typed.into()));
+        assert_eq!(places(&app), empty, "typing {typed:?} moved the dialog");
+    }
+    shows(&app, &[PROTECTED_WRONG]);
+}
+
+/// Draws the protected and the read-only cluster in both themes into
+/// `target/snapshots/` for a human to look at, as the other screens are.
+#[test]
+fn protected_and_read_only_clusters_render_in_both_themes() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster().writable()));
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        let mut app = App::with_catalog(Catalog::from_paths(&[server.kubeconfig(), fixture("first.yaml")]));
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        // A protected cluster that is not open, beside the one that is.
+        cluster(&mut app, ClusterMsg::Protect("alpha".into(), true));
+        let id = open(&mut app, FAKE);
+        let session = runtime.block_on(ClusterSession::connect(&app.catalog.clone(), FAKE, ConnectOptions::default()));
+        let _ = app.update(Message::Connected(id, app.pending_request(id), Ok(session.clone().unwrap())));
+        let listed = runtime.block_on(session.clone().unwrap().namespaces());
+        let _ = app.update(Message::NamespacesLoaded(id, app.pending_request(id), listed));
+        let api = runtime.block_on(session.unwrap().discover());
+        let _ = app.update(Message::ApiLoaded(id, app.connection(id), api));
+        open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+        let shot = |app: &App, name: &str| picture(app, &format!("protect-{theme}-{name}"));
+
+        cluster(&mut app, ClusterMsg::Protect(FAKE.into(), true));
+        select_row(&runtime, &mut app, id, 1);
+        shot(&app, "protected");
+        let _ = app.update(Message::RailMenu(Some(FAKE.into())));
+        shot(&app, "tile-menu");
+        let _ = app.update(Message::RailMenu(None));
+        browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Delete)));
+        shot(&app, "dialog-empty");
+        let _ = app.update(Message::TypeName(id, "fakes".into()));
+        shot(&app, "dialog-wrong-name");
+        let _ = app.update(Message::TypeName(id, FAKE.into()));
+        shot(&app, "dialog-right-name");
+        browse(&runtime, &mut app, id, Action::Ask(AskEvent::Cancel));
+
+        // Both: the lock on the red tile, both badges.
+        cluster(&mut app, ClusterMsg::Lock(FAKE.into(), true));
+        shot(&app, "protected-and-read-only");
+        // Read-only alone: the lock on a neutral tile, the Shell button
+        // of the side panel and the commands of the row menu disabled.
+        cluster(&mut app, ClusterMsg::Protect(FAKE.into(), false));
+        shot(&app, "read-only");
+        browse(&runtime, &mut app, id, Action::Context(1));
+        shot(&app, "read-only-row-menu");
+        let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+        browse(&runtime, &mut app, id, Action::CloseContext);
+        shot(&app, "read-only-yaml");
+    }
+}
