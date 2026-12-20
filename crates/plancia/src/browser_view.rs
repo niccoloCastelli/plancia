@@ -408,6 +408,32 @@ impl App {
 
         let header = self.view_header(tab, list);
         let mut area = column![header].spacing(SPACE_3).width(Length::Fill).height(Length::Fill);
+        if !tab.browser.forwards.is_empty() {
+            // The forwards that are open, on every list of the cluster.
+            let mut bar =
+                row![text("Forwarding").size(UI_SMALL).font(font::UI_MEDIUM).color(t.color(T::TextSecondary))]
+                    .spacing(SPACE_3)
+                    .align_y(Alignment::Center);
+            for (index, forward) in tab.browser.forwards.iter().enumerate() {
+                let label = format!("{} \u{2192} {}:{}", forward.address(), forward.pod().name, forward.port());
+                bar = bar.push(
+                    row![
+                        text(label).size(MONO).font(font::MONO).color(t.color(T::Text)).wrapping(Wrapping::None),
+                        widget::text_button(
+                            t,
+                            "Stop",
+                            Btn::Ghost,
+                            Some(Message::Browse(id, Action::StopForward(index)))
+                        ),
+                    ]
+                    .spacing(SPACE_1)
+                    .align_y(Alignment::Center),
+                );
+            }
+            area = area.push(
+                container(bar).width(Length::Fill).padding(Padding::from([SPACE_1, SPACE_3])).style(style::tag(t)),
+            );
+        }
         if let WatchStatus::Failed(error) = &list.status {
             // Could not be loaded: an error with a way to try now, never
             // an empty state. The store keeps trying by itself as well.
@@ -627,6 +653,9 @@ impl App {
         if !panel.log_sources.is_empty() {
             choices.push(("Logs", panel.tab == DetailTab::Logs, Message::ShowDetailTab(id, DetailTab::Logs)));
         }
+        if panel.shell_in.is_some() {
+            choices.push(("Shell", panel.tab == DetailTab::Shell, Message::ShowDetailTab(id, DetailTab::Shell)));
+        }
         let tabs = detail::segmented(t, choices);
         // One height on every tab, so the control does not move when the
         // YAML tab adds its buttons.
@@ -667,6 +696,16 @@ impl App {
                     ));
             }
             (None, DetailTab::Summary) => {}
+            (None, DetailTab::Shell) => {
+                if panel.terminal.as_ref().is_some_and(|terminal| terminal.ended) {
+                    bar = bar.push(widget::text_button(
+                        t,
+                        "Open again",
+                        Btn::Secondary,
+                        Some(Message::Browse(id, Action::ReopenShell)),
+                    ));
+                }
+            }
             (None, DetailTab::Logs) => {
                 if let Some(logs) = &panel.logs {
                     let log = move |event| Message::Browse(id, Action::Logs(event));
@@ -718,6 +757,21 @@ impl App {
                 .into()
             }
             DetailTab::Logs => self.detail_logs(id, panel),
+            DetailTab::Shell => {
+                let container_name = panel.shell_in.clone().unwrap_or_default();
+                let said = widget::muted(t, format!("A shell in container {container_name}."));
+                let body: Element<'a, Message> = match &panel.terminal {
+                    Some(terminal) => {
+                        iced_term::TerminalView::show(&terminal.term).map(move |event| Message::Term(id, event))
+                    }
+                    None => widget::muted(t, "The terminal could not be started."),
+                };
+                column![said, container(body).height(Length::Fill).width(Length::Fill)]
+                    .spacing(SPACE_2)
+                    .padding(SPACE_4)
+                    .height(Length::Fill)
+                    .into()
+            }
             DetailTab::Summary => self.detail_summary(id, panel, width),
             DetailTab::Yaml => container(code::code_view(
                 t,
@@ -837,6 +891,42 @@ impl App {
             detail::section(t, "Labels", detail::pairs(t, summary.labels.clone(), room, Some(&copy))),
             detail::section(t, "Annotations", detail::pairs(t, summary.annotations.clone(), room, Some(&copy))),
         ];
+        if !panel.ports.is_empty() {
+            // The ports a pod declares, each with a way to reach it from
+            // this machine, or the local address while one is open.
+            let forwards = self.active_tab().map(|tab| tab.browser.forwards.as_slice()).unwrap_or_default();
+            let rows = panel.ports.iter().map(|(container, name, port, protocol)| {
+                let label = match name.as_str() {
+                    "" => format!("{port}/{protocol}"),
+                    name => format!("{port}/{protocol} {name}"),
+                };
+                let open = forwards.iter().position(|f| *f.pod() == panel.key && f.port() == *port);
+                let control: Element<'a, Message> = match open {
+                    Some(index) => row![
+                        text(forwards[index].address()).size(MONO).font(font::MONO).color(t.color(T::Text)),
+                        widget::text_button(
+                            t,
+                            "Stop",
+                            Btn::Ghost,
+                            Some(Message::Browse(id, Action::StopForward(index)))
+                        ),
+                    ]
+                    .spacing(SPACE_2)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    None => widget::text_button(
+                        t,
+                        "Forward",
+                        Btn::Secondary,
+                        // Only TCP can be carried.
+                        (protocol == "TCP").then_some(Message::Browse(id, Action::Forward(*port))),
+                    ),
+                };
+                let copy = open.map(|index| Message::Browse(id, Action::Copy(forwards[index].address())));
+                (format!("{label} ({container})"), control, copy)
+            });
+            sections.insert(1, detail::section(t, "Ports", detail::fields(t, rows)));
+        }
         if !panel.data.is_empty() {
             // The values of a Secret stay hidden until they are asked for;
             // a copy takes the value either way.

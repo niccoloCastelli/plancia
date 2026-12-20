@@ -14,6 +14,8 @@
 //!   columns and how each cell is read from an object.
 //! - [`relation`] is the relation graph: which kinds are children of which
 //!   and how they find each other, and how pods roll up into their parents.
+//! - [`exec`] runs a command in a container with a terminal attached.
+//! - [`forward`] carries a local port to a port of a pod.
 //! - [`logs`] reads container logs, line by line.
 //! - [`ops`] is what changes a cluster: delete, scale, restart, cordon,
 //!   drain, apply.
@@ -26,6 +28,8 @@
 
 pub mod catalog;
 pub mod discovery;
+pub mod exec;
+pub mod forward;
 pub mod kubeconfig;
 pub mod logs;
 pub mod object;
@@ -47,6 +51,7 @@ pub use session::{
 pub use settings::{ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Settings, ThemeChoice, TitleBar};
 
 pub use discovery::{ApiCatalog, ResourceKind};
+pub use forward::Forward;
 pub use kube::api::DynamicObject;
 pub use logs::{LogLine, LogOptions};
 pub use object::{Condition, ObjKey, Owner, Summary};

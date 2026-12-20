@@ -125,7 +125,7 @@ pub struct ClusterSession {
     pub(crate) options: ConnectOptions,
     pub(crate) client: Client,
     /// The tokio runtime the session was opened on; watches run there.
-    runtime: tokio::runtime::Handle,
+    pub(crate) runtime: tokio::runtime::Handle,
 }
 
 impl std::fmt::Debug for ClusterSession {

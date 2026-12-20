@@ -873,6 +873,8 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::FocusScale
         | Effect::FocusEditor
         | Effect::FollowLog
+        | Effect::Forward(..)
+        | Effect::FocusShell(_)
         | Effect::FocusFilter => {}
         Effect::FetchForEdit(kind, key) => {
             let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
@@ -3061,6 +3063,8 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     hides(&app, &["10:00:00"]);
     log(&mut app, Event::Wrap(true));
     shows(&app, &["listening on :8080", "out of memory"]);
+    // A shell is for one pod, not for a Deployment.
+    hides(&app, &["Shell"]);
     // An object without pods has no Logs tab.
     select_row(&runtime, &mut app, id, 0);
     hides(&app, &["Logs"]);
@@ -3074,6 +3078,10 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     read(&runtime, &mut app);
     assert_eq!(logs(&app), ["starting", "out of memory"]);
     shows(&app, &["main, ended \u{b7} 2 lines"]);
+    // A pod also has a Shell tab, in its first container that is not an
+    // init container; a test starts no terminal.
+    shows(&app, &["Shell"]);
+    assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().shell_in.as_deref(), Some("main"));
     log(&mut app, Event::Previous(true));
     assert!(logs(&app).is_empty());
     read(&runtime, &mut app);
@@ -3083,4 +3091,50 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     let section = app.tab(id).unwrap().section;
     let copied = app.tabs[0].browser.act(section, Action::Logs(Event::Copy), Vec::new(), 0);
     assert_eq!(copied, Effect::Copy("2026-12-01T10:00:00.000000000Z the run before\n".into()));
+}
+
+/// A pod's declared ports can be forwarded; the forwards that are open
+/// show on the pod and above every list of the cluster, and can be stopped.
+#[test]
+fn ports_of_a_pod_are_forwarded_listed_and_stopped() {
+    let runtime = Runtime::new().unwrap();
+    let mut pod = sample_pod(0);
+    pod["metadata"]["name"] = json!("web-0");
+    let server = runtime
+        .block_on(FakeApiServer::start(Behaviour::with_namespaces(&[("shop", "Active")]).with_object("pods", pod)));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    select_row(&runtime, &mut app, id, 0);
+    // The ports come with the whole pod; the list keeps it slim.
+    let ports = app.tab(id).unwrap().browser.detail.as_ref().unwrap().ports.clone();
+    assert_eq!(ports, [("web".to_string(), "http".to_string(), 8080, "TCP".to_string())]);
+    shows(&app, &["Ports", "8080/TCP http (web)", "Forward"]);
+    let section = app.tab(id).unwrap().section;
+    let effect = app.tabs[0].browser.act(section, Action::Forward(8080), Vec::new(), 0);
+    let key = ObjKey::new(Some("shop"), "web-0");
+    assert_eq!(effect, Effect::Forward(key.clone(), 8080));
+
+    // The forward is up: it shows where to connect, on the pod and above the list.
+    let forward = plancia_core::Forward::idle(key, 8080, 41234);
+    let _ = app.update(Message::Forwarded(id, app.connection(id), Ok(forward)));
+    shows(
+        &app,
+        &[
+            "Forwarding localhost:41234 to web-0:8080",
+            "Forwarding",
+            "localhost:41234 \u{2192} web-0:8080",
+            "localhost:41234",
+        ],
+    );
+    // The same port is not forwarded twice.
+    assert_eq!(app.tabs[0].browser.act(section, Action::Forward(8080), Vec::new(), 0), Effect::None);
+    let _ = app.update(Message::CloseDetail(id));
+    let _ = app.update(Message::Browse(id, Action::StopForward(0)));
+    assert!(app.tab(id).unwrap().browser.forwards.is_empty());
+    shows(&app, &["Stopped forwarding localhost:41234"]);
+    hides(&app, &["localhost:41234 \u{2192} web-0:8080"]);
+    // One that cannot start says why.
+    let refused = SessionError::Forbidden { action: "forward a port to shop/web-0".into(), message: String::new() };
+    let _ = app.update(Message::Forwarded(id, app.connection(id), Err(refused)));
+    shows(&app, &["Not allowed to forward a port to shop/web-0 (403 Forbidden)"]);
 }

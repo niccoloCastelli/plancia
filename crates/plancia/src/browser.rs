@@ -50,6 +50,51 @@ pub enum DetailTab {
     Yaml,
     /// The logs of the object's containers; only for what has pods.
     Logs,
+    /// A shell in a container of the pod; only for pods.
+    Shell,
+}
+
+/// The terminal of the Shell tab. It runs Plancia itself with `--attach`
+/// in a pseudo-terminal, which carries a shell in the container.
+pub struct Terminal {
+    pub term: iced_term::Terminal,
+    /// The shell ended: the terminal shows its last screen.
+    pub ended: bool,
+}
+
+impl std::fmt::Debug for Terminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Terminal").field("id", &self.term.id).field("ended", &self.ended).finish()
+    }
+}
+
+impl Terminal {
+    /// Start a shell in `container` of `pod` in the cluster of `context`.
+    /// `None` when the terminal cannot be started (and in tests, which
+    /// start no processes).
+    fn open(context: &str, pod: &ObjKey, container: &str) -> Option<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if cfg!(test) {
+            return None;
+        }
+        let program = std::env::current_exe().ok()?.to_string_lossy().into_owned();
+        let mut args: Vec<String> =
+            ["--attach", &pod.name, "--container", container, "--context", context].map(str::to_string).to_vec();
+        if let Some(namespace) = &pod.namespace {
+            args.extend(["--namespace".to_string(), namespace.clone()]);
+        }
+        let settings = iced_term::settings::Settings {
+            font: iced_term::settings::FontSettings {
+                size: plancia_ui::typography::MONO,
+                font_type: plancia_ui::font::MONO,
+                ..Default::default()
+            },
+            backend: iced_term::settings::BackendSettings { program, args, ..Default::default() },
+            ..Default::default()
+        };
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(Self { term: iced_term::Terminal::new(id, settings).ok()?, ended: false })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +185,14 @@ pub struct Detail {
     pub deleted: bool,
     /// The YAML being edited, while it is.
     pub edit: Option<Edit>,
+    /// The ports the containers of a pod declare, as `(container, name,
+    /// port, protocol)`: what can be forwarded.
+    pub ports: Vec<(String, String, u16, String)>,
+    /// The container a shell opens in: the selected one, or the pod's
+    /// first that is not an init container. `None` for what is not a pod.
+    pub shell_in: Option<String>,
+    /// The terminal, once the Shell tab was opened.
+    pub terminal: Option<Terminal>,
     /// The containers whose logs the Logs tab reads: none for an object
     /// without pods, which then has no such tab.
     pub log_sources: Vec<logs::Source>,
@@ -164,6 +217,7 @@ impl Detail {
     pub fn show_tab(&mut self, tab: DetailTab) {
         self.tab = match tab {
             DetailTab::Logs if self.log_sources.is_empty() => DetailTab::Summary,
+            DetailTab::Shell if self.shell_in.is_none() => DetailTab::Summary,
             other => other,
         };
         if self.tab == DetailTab::Logs && self.logs.is_none() {
@@ -191,6 +245,9 @@ impl Detail {
             version: None,
             deleted: false,
             edit: None,
+            shell_in: None,
+            terminal: None,
+            ports: Vec::new(),
             log_sources: Vec::new(),
             logs: None,
             events: None,
@@ -214,6 +271,9 @@ impl Detail {
         self.version = object.metadata.resource_version.clone();
         self.summarise(kind, object, now);
         self.yaml.set_source(&yaml::to_yaml(object));
+        if kind.is("", "Pod") {
+            self.ports = plancia_core::forward::container_ports(object);
+        }
         if kind.is("", "Secret") || kind.is("", "ConfigMap") {
             self.data = yaml::data_entries(object, kind.is("", "Secret"))
                 .into_iter()
@@ -923,6 +983,8 @@ pub enum Command {
     CopyKubectl,
     /// Open the side panel on the logs of the selected object.
     Logs,
+    /// Open the side panel on a shell in the selected pod or container.
+    Shell,
     /// Ask for a number of replicas, then scale.
     Scale,
     /// Change the selected objects, after asking where that is called for.
@@ -1000,6 +1062,10 @@ pub enum Effect {
     FocusEditor,
     /// Take the log view to the end of the log.
     FollowLog,
+    /// Forward a free local port to this port of the pod.
+    Forward(ObjKey, u16),
+    /// Give the keyboard to the terminal of the Shell tab.
+    FocusShell(iced::widget::Id),
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
 }
@@ -1070,6 +1136,12 @@ pub enum Action {
     Edit(EditEvent),
     /// The log view of the side panel.
     Logs(logs::Event),
+    /// Forward a local port to this port of the pod in the side panel.
+    Forward(u16),
+    /// Stop the forward at this position of the list of forwards.
+    StopForward(usize),
+    /// Open the shell of the side panel again after it ended.
+    ReopenShell,
     /// Show or hide the values of the Secret in the side panel.
     Reveal(bool),
     /// A cursor or selection action in a value of the data section.
@@ -1111,6 +1183,9 @@ pub struct Browser {
     pub context: Option<ContextMenu>,
     /// The question asked before a change, while it waits for an answer.
     pub ask: Option<Ask>,
+    /// The port-forwards of this cluster that are running. They stop when
+    /// they are taken out, and when the cluster is disconnected.
+    pub forwards: Vec<plancia_core::Forward>,
     /// The column chooser while it is open: the row the keyboard is on.
     pub chooser: Option<Option<usize>>,
     /// The columns as the user arranged them, by kind (`pods`,
@@ -1151,6 +1226,7 @@ impl Default for Browser {
             detail_tab: DetailTab::Summary,
             context: None,
             ask: None,
+            forwards: Vec::new(),
             chooser: None,
             layouts: HashMap::new(),
             unsaved: false,
@@ -1186,6 +1262,7 @@ impl Browser {
         self.leave();
         self.api = Api::NotLoaded;
         self.store = None;
+        self.forwards.clear();
     }
 
     /// Stop showing a list. Its watch stops after the store's grace period.
@@ -1302,6 +1379,7 @@ impl Browser {
                 | Action::CloseContext
                 | Action::Run(_)
                 | Action::Ask(_)
+                | Action::StopForward(_)
                 | Action::ClearSelection
                 | Action::Resize(..)
                 | Action::TableHover(_)
@@ -1467,6 +1545,20 @@ impl Browser {
                 Effect::None
             }
             Action::Edit(event) => self.edit(event),
+            Action::ReopenShell => self.reopen_shell(),
+            Action::Forward(port) => match self.detail.as_ref().filter(|detail| detail.kind.is("", "Pod")) {
+                Some(detail) if !self.forwards.iter().any(|f| *f.pod() == detail.key && f.port() == port) => {
+                    Effect::Forward(detail.key.clone(), port)
+                }
+                _ => Effect::None,
+            },
+            Action::StopForward(index) => {
+                if index < self.forwards.len() {
+                    let stopped = self.forwards.remove(index);
+                    self.toasts.push(toast::Kind::Success, format!("Stopped forwarding {}", stopped.address()), now);
+                }
+                Effect::None
+            }
             Action::Logs(event) => {
                 let Some(logs) = self.detail.as_mut().and_then(|detail| detail.logs.as_mut()) else {
                     return Effect::None;
@@ -1678,7 +1770,13 @@ impl Browser {
         let mut detail = Detail::new(line.kind.clone(), line.key.clone(), tab);
         detail.partial = list.is_partial(line.kind);
         detail.log_sources = list.log_sources(&line);
-        detail.show_tab(tab);
+        if line.kind.is("", "Pod") {
+            let containers = plancia_core::relation::containers(line.object);
+            let first = containers.iter().find(|container| !container.init).or(containers.first());
+            detail.shell_in = line.container.map(str::to_string).or(first.map(|container| container.name.clone()));
+        }
+        // A shell is opened on purpose, not by moving to another pod.
+        detail.show_tab(if tab == DetailTab::Shell { DetailTab::Summary } else { tab });
         detail.status = list.view_of(line.kind).and_then(|view| row_status(view, &view.cells(line.object)));
         let effect = if detail.partial {
             // Show what the list knows while the whole object is read.
@@ -1761,6 +1859,10 @@ impl Browser {
             .is_some_and(|list| list.only_selected().is_some_and(|line| !list.log_sources(&line).is_empty()));
         if has_logs {
             items.push(MenuItem::action("Logs", Command::Logs).with_icon(Icon::by_name("scroll-text")));
+        }
+        let is_pod = self.list.as_ref().is_some_and(|list| list.only_selected().is_some_and(|l| l.kind.is("", "Pod")));
+        if is_pod && has_logs {
+            items.push(MenuItem::action("Shell", Command::Shell).with_icon(Icon::by_name("terminal")));
         }
         if let [only] = targets.as_slice()
             && Operation::Scale(0).applies_to(&only.kind)
@@ -1990,6 +2092,15 @@ impl Browser {
                     detail.show_tab(DetailTab::Logs);
                 }
                 effect
+            }
+            Command::Shell => {
+                self.panel_open = true;
+                self.focus_want = Some(FocusWant::PanelByPointer);
+                match (self.sync_detail(now), self.show_tab(DetailTab::Shell)) {
+                    (Effect::None, shell) => shell,
+                    // The whole pod is read first; the shell needs only its name.
+                    (fetch, _) => fetch,
+                }
             }
             Command::Scale => {
                 let Some(line) = list.only_selected() else { return Effect::None };
@@ -2293,6 +2404,60 @@ impl Browser {
         let held = list.find(&detail.kind, &detail.key)?;
         let stale = detail.partial && !detail.deleted && detail.version != held.metadata.resource_version;
         stale.then(|| (detail.kind.clone(), detail.key.clone()))
+    }
+
+    /// Show a tab of the side panel. The Shell tab starts its terminal
+    /// when it is first shown, and takes the keyboard.
+    pub fn show_tab(&mut self, tab: DetailTab) -> Effect {
+        let Some(detail) = &mut self.detail else { return Effect::None };
+        detail.show_tab(tab);
+        if detail.tab != DetailTab::Shell {
+            return Effect::None;
+        }
+        if detail.terminal.is_none()
+            && let Some(container) = &detail.shell_in
+        {
+            detail.terminal = Terminal::open(&self.context_name, &detail.key, container);
+        }
+        match &detail.terminal {
+            Some(terminal) => Effect::FocusShell(terminal.term.widget_id().clone()),
+            None => Effect::None,
+        }
+    }
+
+    /// Something happened in the terminal of the Shell tab: a key, output,
+    /// a resize, the end of the shell.
+    pub fn terminal_event(&mut self, event: iced_term::Event) {
+        let iced_term::Event::BackendCall(id, command) = event;
+        let Some(terminal) = self.detail.as_mut().and_then(|detail| detail.terminal.as_mut()) else { return };
+        if terminal.term.id != id {
+            return;
+        }
+        if terminal.term.handle(iced_term::Command::ProxyToBackend(command)) == iced_term::actions::Action::Shutdown {
+            terminal.ended = true;
+        }
+    }
+
+    /// Open the shell of the side panel again after it ended.
+    pub fn reopen_shell(&mut self) -> Effect {
+        if let Some(detail) = &mut self.detail {
+            detail.terminal = None;
+        }
+        self.show_tab(DetailTab::Shell)
+    }
+
+    /// A port-forward was started, or could not be.
+    pub fn forwarded(&mut self, result: Result<plancia_core::Forward, String>, now: i64) {
+        match result {
+            Ok(forward) => {
+                let said = format!("Forwarding {} to {}:{}", forward.address(), forward.pod().name, forward.port());
+                self.toasts.push(toast::Kind::Success, said, now);
+                self.forwards.push(forward);
+            }
+            Err(error) => {
+                self.toasts.push(toast::Kind::Failure, plancia_ui::widget::sentence(error), now);
+            }
+        }
     }
 
     /// Lines arrived from the log streams of generation `generation`.

@@ -4,6 +4,7 @@
 //! the widgets (`plancia-ui`) meet.
 
 mod app;
+mod attach;
 mod browser;
 mod browser_view;
 mod cli;
@@ -38,6 +39,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(cli::Command::Check { context, list_only, resources }) => cli::check(context, list_only, resources),
+        Ok(cli::Command::Attach { context, namespace, pod, container }) => {
+            attach::run(&context, namespace.as_deref(), &pod, &container)
+        }
         Ok(cli::Command::Gui { context }) => match gui(context) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

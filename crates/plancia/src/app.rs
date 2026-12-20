@@ -154,6 +154,10 @@ pub enum Message {
     Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
     /// Lines from the log streams of the side panel, of this generation.
     LogItems(TabId, u64, u64, Vec<crate::browser::logs::Item>),
+    /// Something happened in the terminal of a tab's Shell tab.
+    Term(TabId, iced_term::Event),
+    /// A port-forward the side panel asked for started, or could not.
+    Forwarded(TabId, u64, Result<plancia_core::Forward, SessionError>),
     /// The events about the object in the side panel.
     EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
@@ -421,6 +425,12 @@ impl App {
             };
             subs.push(Subscription::run_with(data, log_feed));
         }
+        // The terminal of the Shell tab reports what its shell writes.
+        if let Some(tab) = self.active_tab()
+            && let Some(terminal) = tab.browser.detail.as_ref().and_then(|detail| detail.terminal.as_ref())
+        {
+            subs.push(terminal.term.subscription().with(tab.id).map(|(id, event)| Message::Term(id, event)));
+        }
         if self.active_tab().is_some_and(|tab| tab.browser.list.is_some()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
@@ -467,6 +477,8 @@ impl App {
             | Message::Fetched(..)
             | Message::Operated(..)
             | Message::LogItems(..)
+            | Message::Term(..)
+            | Message::Forwarded(..)
             | Message::EventsLoaded(..)
             | Message::EditLoaded(..)
             | Message::Applied(..)
@@ -617,11 +629,10 @@ impl App {
                 Task::none()
             }
             Message::ShowDetailTab(id, shown) => {
-                if let Some(detail) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.browser.detail.as_mut())
-                {
-                    detail.show_tab(shown);
-                }
-                Task::none()
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                tab.browser.context_name.clone_from(&tab.context);
+                let effect = tab.browser.show_tab(shown);
+                self.run(id, effect)
             }
             Message::Fetched(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
@@ -635,6 +646,18 @@ impl App {
                 };
                 let effect = tab.browser.log_items(generation, items);
                 self.run(id, effect)
+            }
+            Message::Term(id, event) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.browser.terminal_event(event);
+                }
+                Task::none()
+            }
+            Message::Forwarded(id, connection, result) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
+                    tab.browser.forwarded(result.map_err(|err| err.to_string()), self.now);
+                }
+                Task::none()
             }
             Message::EventsLoaded(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
@@ -1065,6 +1088,7 @@ impl App {
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
             Effect::FocusEditor => return operation::focus(plancia_ui::code::EDITOR_ID),
             Effect::FollowLog => return operation::snap_to_end(log_id()),
+            Effect::FocusShell(terminal) => return iced_term::TerminalView::focus(terminal),
             Effect::FocusScale => {
                 return Task::batch([
                     operation::focus(crate::browser::SCALE_ID),
@@ -1087,7 +1111,13 @@ impl App {
             | Effect::FocusScale
             | Effect::FocusEditor
             | Effect::FollowLog
+            | Effect::FocusShell(_)
             | Effect::FocusFilter => Task::none(),
+            Effect::Forward(pod, port) => {
+                Task::perform(async move { session.forward(&pod, port, 0).await }, move |forward| {
+                    Message::Forwarded(id, connection, forward)
+                })
+            }
             Effect::FetchForEdit(kind, key) => Task::perform(
                 async move {
                     let object = session.fetch(&kind, &key).await.map(Arc::new);

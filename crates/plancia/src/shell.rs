@@ -819,6 +819,15 @@ impl App {
     }
 
     fn key_pressed(&mut self, key: Key, modifiers: Modifiers, captured: bool) -> Task<Message> {
+        // A key the terminal of the Shell tab took is for the shell in the
+        // container, whatever it is: Ctrl+D and Ctrl+L mean something there.
+        let in_terminal = self
+            .active_tab()
+            .and_then(|tab| tab.browser.detail.as_ref())
+            .is_some_and(|detail| detail.tab == crate::browser::DetailTab::Shell && detail.terminal.is_some());
+        if captured && in_terminal && !self.popup_open() {
+            return Task::none();
+        }
         // A shortcut of the app closes an open menu and then runs, as it
         // does over a pop-up of the resource view. (A dialog keeps the keys.)
         if modifiers.command() && keys::command_of(&key, modifiers).is_some() {

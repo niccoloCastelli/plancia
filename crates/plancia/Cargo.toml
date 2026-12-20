@@ -26,6 +26,8 @@ iced.workspace = true
 tokio.workspace = true
 rfd.workspace = true
 resvg.workspace = true
+iced_term.workspace = true
+libc.workspace = true
 png = { workspace = true, optional = true }
 
 [dev-dependencies]

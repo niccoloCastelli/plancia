@@ -25,6 +25,9 @@ Usage:
                                      Also list the objects of KIND (pods, deployments.apps,
                                      a custom kind...) through the resource store, then
                                      print their changes for SECONDS
+  plancia --attach POD --container NAME --context NAME [--namespace NS]
+                                     No window: a shell in that container, in this
+                                     terminal. The app runs this for its Shell tab
   plancia --help | --version
 
 Kubeconfig files come from KUBECONFIG (several files separated by ':'),
@@ -35,8 +38,21 @@ Exit status of --check: 0 connected, 1 could not connect, 2 bad arguments.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Gui { context: Option<String> },
-    Check { context: Option<String>, list_only: bool, resources: Option<Resources> },
+    Gui {
+        context: Option<String>,
+    },
+    Check {
+        context: Option<String>,
+        list_only: bool,
+        resources: Option<Resources>,
+    },
+    /// A shell in a container, bridged to the terminal this runs in.
+    Attach {
+        context: String,
+        namespace: Option<String>,
+        pod: String,
+        container: String,
+    },
     Help,
     Version,
 }
@@ -53,6 +69,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let mut list_only = false;
     let mut context = None;
     let (mut kinds, mut get, mut namespace, mut watch) = (false, None, None, None);
+    let (mut attach, mut container) = (None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -61,12 +78,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check" => check = true,
             "--list" => list_only = true,
             "--kinds" => kinds = true,
-            "--get" | "--namespace" | "-n" | "--watch" => {
+            "--get" | "--namespace" | "-n" | "--watch" | "--attach" | "--container" => {
                 let Some(value) = args.next().filter(|v| !v.is_empty()) else {
                     return Err(format!("{arg} needs a value"));
                 };
                 match arg.as_str() {
                     "--get" => get = Some(value),
+                    "--attach" => attach = Some(value),
+                    "--container" => container = Some(value),
                     "--watch" => {
                         watch = Some(value.parse::<u64>().map_err(|_| "--watch needs a number of seconds".to_string())?)
                     }
@@ -82,6 +101,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 _ => return Err(format!("unknown argument: {other}")),
             },
         }
+    }
+    match (attach, container, &context) {
+        (Some(pod), Some(container), Some(context)) if !check => {
+            return Ok(Command::Attach { context: context.clone(), namespace, pod, container });
+        }
+        (None, None, _) => {}
+        _ => return Err("--attach needs a pod, --container and --context, and nothing else".to_string()),
     }
     let resources = match (kinds, get) {
         (true, Some(_)) => return Err("--kinds and --get do not go together".to_string()),
@@ -383,6 +409,22 @@ mod tests {
         let mut out = Vec::new();
         let ok = run_check(&mut out, catalog, context, list_only, None, options).await.unwrap();
         (ok, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn attach_names_the_container_to_open_a_shell_in() {
+        let parse = |args: &[&str]| parse(args.iter().map(|a| a.to_string()));
+        assert_eq!(
+            parse(&["--attach", "web-1", "--container", "main", "--context", "lab", "-n", "shop"]),
+            Ok(Command::Attach {
+                context: "lab".into(),
+                namespace: Some("shop".into()),
+                pod: "web-1".into(),
+                container: "main".into()
+            })
+        );
+        assert!(parse(&["--attach", "web-1", "--context", "lab"]).is_err(), "the container is not guessed");
+        assert!(parse(&["--attach", "web-1", "--container", "main"]).is_err(), "nor the cluster");
     }
 
     #[test]
