@@ -56,8 +56,9 @@ jobs:
       - run: xvfb-run -a scripts/budget.sh
 
   # macOS comes after Linux: everything builds there, and the tests of
-  # the crates under the app pass. The app's own tests press the keys as
-  # Linux names them (Ctrl where macOS has Cmd), so they run on Linux only.
+  # the crates that talk to a cluster pass. The tests of the widgets and
+  # of the app press the keys as Linux names them (Ctrl where macOS has
+  # Cmd) and measure text in fonts of the system, so they run on Linux only.
   macos:
     runs-on: macos-latest
     steps:
@@ -65,6 +66,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --all-targets
-      # One test of the toasts measures text without loading the bundled
-      # fonts, so its line breaks are those of the system's font: skipped.
-      - run: cargo test --workspace --exclude plancia -- --skip a_long_text_takes_up_to_three_lines
+      - run: cargo test -p plancia-core -p plancia-helm -p plancia-argocd -p plancia-automation
