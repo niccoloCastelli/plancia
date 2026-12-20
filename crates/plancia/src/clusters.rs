@@ -425,14 +425,9 @@ impl App {
                 .view(t),
         ];
         if full {
-            let choice = detail::segmented(
-                t,
-                [
-                    ("Yes", favourite, msg(ClusterMsg::Favourite(true))),
-                    ("No", !favourite, msg(ClusterMsg::Favourite(false))),
-                ],
-            );
-            fields.push(form::Field::new("Favourite", row![choice]).view(t));
+            // A field without a label above it: the word is the checkbox's.
+            let toggle = msg(ClusterMsg::Favourite(!favourite));
+            fields.push(form::Field::bare(widget::checkbox(t, "Favourite", favourite, Some(toggle))).view(t));
             let found = match self.tabs.iter().find(|tab| tab.context == context).map(|tab| &tab.prometheus) {
                 Some(crate::app::Prometheus::Found(source)) => format!("In use: {}.", source.label()),
                 Some(crate::app::Prometheus::Missing) => {

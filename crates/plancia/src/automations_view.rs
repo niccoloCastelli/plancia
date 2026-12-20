@@ -38,6 +38,11 @@ fn columns() -> Vec<Column> {
 /// The width of the list of runs.
 const RUNS_WIDTH: f32 = 300.0;
 
+/// The room a line of a batch has after its mark: the list without its
+/// margin at the right, the line's indent and padding, the mark and the
+/// gap after it.
+const MEMBER_ROOM: f32 = RUNS_WIDTH - SPACE_3 - SPACE_4 - 2.0 * SPACE_3 - STATUS_DOT - SPACE_2;
+
 fn glyph() -> Icon {
     Icon::by_name("workflow").unwrap_or(Icon::Info)
 }
@@ -61,8 +66,7 @@ fn kinds_of(targets: &[Target]) -> String {
             None => kinds.push((&target.kind, 1)),
         }
     }
-    let said: Vec<String> =
-        kinds.iter().map(|(kind, count)| format!("{count} {kind}{}", if *count == 1 { "" } else { "s" })).collect();
+    let said: Vec<String> = kinds.iter().map(|(kind, count)| crate::automations::counted(*count, kind)).collect();
     match said.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => said.join(""),
@@ -134,7 +138,17 @@ impl App {
         let view = |label: &'static str, which: View| (label, model.view == which, send(Event::Show(which)));
         let mut header = row![
             widget::title(t, "Automations"),
-            text(model.total().to_string()).size(MONO).font(font::MONO).color(t.color(T::TextMuted)),
+            // The count is of what the view lists: automations, or runs.
+            text(
+                match model.view {
+                    View::Library => model.total(),
+                    View::Runs => model.run_count(),
+                }
+                .to_string()
+            )
+            .size(MONO)
+            .font(font::MONO)
+            .color(t.color(T::TextMuted)),
             Space::new().width(Length::Fill),
             detail::segmented(t, [view("Library", View::Library), view("Runs", View::Runs)]),
         ]
@@ -322,31 +336,46 @@ impl App {
             );
         }
         let now = self.now;
-        let list = column(lines.into_iter().map(|line| {
-            let RunLine { shown, kind, automation, target, started, outcome, state } = line;
+        // The resources of a batch show under it only while it, or one
+        // of them, is what the right side shows: the others are a line.
+        let open = model.open_batch();
+        let lines = lines.into_iter().filter(|line| line.kind != LineKind::Member || line.batch == open);
+        let list = column(lines.map(|line| {
+            let RunLine { shown, kind, automation, target, started, outcome, state, member, stopping, .. } = line;
             let active = model.shown.as_ref() == Some(&shown);
             let target = target.unwrap_or_else(|| "No resource".to_string());
             let small =
                 |value: String| text(value).size(UI_SMALL).color(t.color(T::TextSecondary)).wrapping(Wrapping::None);
+            let status = if stopping { Status::Progress } else { run_status(state) };
             // A resource of a batch is one line under the batch's head:
-            // the automation is said there.
+            // the automation and the kind are said there.
             let (body, indent): (Element<'a, Message>, f32) = match kind {
-                // The outcome keeps its place when the name is long.
-                LineKind::Member => (
-                    row![
-                        widget::status_dot(t, run_status(state)),
-                        container(small(target)).clip(true).width(Length::Fill),
-                        // A long reason is read in the run itself.
-                        small(if outcome.chars().count() > 16 { state.label().to_string() } else { outcome }),
-                    ]
-                    .spacing(SPACE_2)
-                    .align_y(Alignment::Center)
-                    .into(),
-                    SPACE_4,
-                ),
+                LineKind::Member => {
+                    // A long reason is read in the run itself.
+                    let outcome = if outcome.chars().count() > 16 { state.label().to_string() } else { outcome };
+                    let (namespace, name) = member.unwrap_or((None, target));
+                    // The name has the room the rest leaves, and is cut
+                    // at its end, on a whole letter, when it is longer.
+                    let wide = |value: &str| plancia_ui::measure::width(value, UI_SMALL, font::UI).ceil();
+                    let mut room = MEMBER_ROOM - wide(&outcome) - SPACE_2;
+                    let mut line =
+                        row![plancia_ui::status::mark(t, status)].spacing(SPACE_2).align_y(Alignment::Center);
+                    if let Some(namespace) = namespace {
+                        room -= wide(&namespace) + SPACE_2;
+                        line = line
+                            .push(text(namespace).size(UI_SMALL).color(t.color(T::TextMuted)).wrapping(Wrapping::None));
+                    }
+                    let (fitted, cut) = plancia_ui::measure::fit(&name, UI_SMALL, font::UI, room.max(24.0));
+                    let shown_name: Element<'a, Message> = match cut {
+                        true => plancia_ui::tip::tip(t, small(fitted), name),
+                        false => small(fitted).into(),
+                    };
+                    line = line.push(container(shown_name).width(Length::Fill)).push(small(outcome));
+                    (line.into(), SPACE_4)
+                }
                 LineKind::Run | LineKind::Batch(_) => {
                     let top = row![
-                        widget::status_dot(t, run_status(state)),
+                        plancia_ui::status::mark(t, status),
                         text(automation)
                             .size(UI)
                             .font(font::UI_MEDIUM)
@@ -404,9 +433,12 @@ impl App {
                 .spacing(SPACE_1)
             };
         if let Some(run) = model.live() {
+            // Between Stop and the end the run is stopping: Stop is
+            // disabled, as it is once the run has ended.
             let state = match (model.record_of(run), run.ended) {
                 (Some(record), _) if record.succeeded() => (Status::Ok, record.outcome()),
                 (Some(record), _) => (Status::Error, record.outcome()),
+                (None, _) if model.is_stopping(run) => (Status::Progress, "Stopping".to_string()),
                 (None, true) => (Status::Inactive, "Ended".to_string()),
                 (None, false) => (Status::Progress, "Running".to_string()),
             };
@@ -520,6 +552,7 @@ impl App {
         let Shown::Batch(batch) = &head.shown else { return widget::muted(t, "Choose a run on the left.") };
         let running = model.batch(batch).is_some_and(|batch| !batch.state.is_done());
         let word = match head.state {
+            _ if head.stopping => "Stopping",
             State::Running => "Running",
             State::Succeeded => "All succeeded",
             State::Failed => "Some failed",
@@ -534,14 +567,15 @@ impl App {
         );
         let top = row![
             widget::heading(t, head.automation.clone()),
-            plancia_ui::status::status(t, run_status(head.state), word),
+            plancia_ui::status::status(t, if head.stopping { Status::Progress } else { run_status(head.state) }, word,),
             Space::new().width(Length::Fill),
             stop,
             self.run_again(id, model, !running),
         ]
         .spacing(SPACE_3)
         .align_y(Alignment::Center);
-        let mut said = format!("On {} resources: {}.", members.len(), head.outcome);
+        let on = head.target.clone().unwrap_or_else(|| format!("{} resources", members.len()));
+        let mut said = format!("On {on}: {}.", head.outcome);
         if running {
             said.push_str(&format!(" Up to {} run at a time; one that fails does not stop the others.", model.limit));
         }
@@ -549,8 +583,9 @@ impl App {
             let target =
                 text(line.target.unwrap_or_default()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None);
             let outcome = text(line.outcome).size(UI).color(t.color(T::TextSecondary)).wrapping(Wrapping::None);
+            let status = if line.stopping { Status::Progress } else { run_status(line.state) };
             let line_row = row![
-                widget::status_dot(t, run_status(line.state)),
+                plancia_ui::status::mark(t, status),
                 container(target).clip(true).width(Length::FillPortion(3)),
                 container(outcome).clip(true).width(Length::FillPortion(2)),
             ]

@@ -5091,11 +5091,14 @@ fn an_automation_runs_on_every_selected_pod_each_with_its_own_run() {
     assert_eq!(batch.state.summary().to_string(), "4 running, 4 waiting");
     let planned: Vec<String> = tab.automations.runs.iter().rev().filter_map(|run| run.plan.pod.clone()).collect();
     assert_eq!(planned, pods[..4], "the first four, in the order of the list");
-    shows(&app, &["Environment", "8 resources  \u{b7}  4 running, 4 waiting", "Stop all", "Waiting"]);
-    shows(
-        &app,
-        &["On 8 resources: 4 running, 4 waiting. Up to 4 run at a time; one that fails does not stop the others."],
-    );
+    // The head names the kind once; the lines under it the pods alone,
+    // which are all in one namespace.
+    shows(&app, &["Environment", "8 Pods  \u{b7}  4 running, 4 waiting", "Stop all", "Waiting"]);
+    shows(&app, &["On 8 Pods: 4 running, 4 waiting. Up to 4 run at a time; one that fails does not stop the others."]);
+    let lines = tab.automations.run_lines();
+    assert_eq!(lines[1].member, Some((None, pods[0].clone())));
+    // The count beside the title is of what the view lists: one batch.
+    assert_eq!((tab.automations.total(), tab.automations.run_count()), (3, 1));
 
     // One that waits says so when it is opened.
     let waiting = tab.automations.run_lines()[5].shown.clone();
@@ -5109,8 +5112,22 @@ fn an_automation_runs_on_every_selected_pod_each_with_its_own_run() {
     let tab = app.tab(id).unwrap();
     assert_eq!(tab.automations.runs.len(), 4);
     assert!(tab.automations.batches[0].state.is_done());
-    assert_eq!(tab.automations.run_lines()[0].state, State::Stopped);
-    shows(&app, &["Environment on 8 resources: 8 stopped.", "On 8 resources: 8 stopped.", "Stopped"]);
+    // Until the runs have ended they are stopping: the word and the
+    // mark of something under way, and Stop all has nothing left to do.
+    let head = tab.automations.run_lines().remove(0);
+    assert!(head.stopping && head.state == State::Running);
+    shows(&app, &["Stopping", "On 8 Pods: 8 stopped."]);
+    shows_notice(&app, "Environment on 8 resources: 8 stopped.");
+    let before = tab.automations.runs.len();
+    drive(&mut app, |ui| ui.click("Stop all").map(drop));
+    assert_eq!(app.tab(id).unwrap().automations.runs.len(), before, "a disabled button");
+    // Then they are stopped.
+    let later = app.now + 30;
+    app.tabs.iter_mut().find(|tab| tab.id == id).unwrap().automations.tick(later);
+    let head = app.tab(id).unwrap().automations.run_lines().remove(0);
+    assert!(!head.stopping && head.state == State::Stopped);
+    shows(&app, &["Stopped"]);
+    hides(&app, &["Stopping"]);
 }
 
 /// A pod of a stock cluster, as an automation sees it.
@@ -5179,7 +5196,7 @@ fn run_again_is_disabled_for_a_run_recorded_without_its_resource() {
 
     // Why, when the pointer rests on it: a tooltip, after the usual
     // delay. A tooltip is drawn over the page, so it is told by the
-    // picture; `shell-dark-runs-again-tip` keeps it for a human.
+    // picture; the screens test keeps one for a human.
     let pictures = tempfile::tempdir().unwrap();
     let picture = |ui: &mut Simulator<'_, Message>, name: &str, kept: Option<&std::path::Path>| -> String {
         let snapshot = ui.snapshot(&app.iced_theme()).unwrap();
@@ -5204,13 +5221,7 @@ fn run_again_is_disabled_for_a_run_recorded_without_its_resource() {
     assert_eq!(picture(&mut ui, "arrived", None), before, "a disabled button does not answer the pointer");
     std::thread::sleep(plancia_ui::tip::DELAY + std::time::Duration::from_millis(150));
     hover(&mut ui);
-    let kept = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
-    for stale in std::fs::read_dir(&kept).into_iter().flatten().flatten() {
-        if stale.file_name().to_string_lossy().starts_with("shell-dark-runs-again-tip-") {
-            let _ = std::fs::remove_file(stale.path());
-        }
-    }
-    let shown = picture(&mut ui, "shown", Some(&kept.join("shell-dark-runs-again-tip")));
+    let shown = picture(&mut ui, "shown", None);
     assert_ne!(shown, before, "the tooltip says why");
     assert_eq!(NO_RESOURCE_TIP, "Recorded without its resource. Start it from the resource's menu.");
 }
@@ -5268,14 +5279,28 @@ fn the_runs_view_renders_in_both_themes() -> Result<(), Error> {
         let single = tab.automations.runs.iter().find(|run| run.plan.target.is_none()).unwrap().id;
         let recorded = tab.automations.run_lines().into_iter().find(|line| line.outcome == "Exited with 126").unwrap();
 
+        // Only the batch on screen shows its resources in the list, by
+        // name alone: the other is its head line.
+        let _ = app.update(Message::Automations(id, Event::Open(Shown::Batch(running.clone()))));
+        shows(&app, &["6 Pods  \u{b7}  1 succeeded, 4 running, 1 waiting", "4 Pods  \u{b7}  3 succeeded, 1 failed"]);
+        shows(&app, &["helm-install-traefik-crd-m8xzd", "Waiting"]);
+        hides(&app, &["Exited with 126"]);
+        let _ = app.update(Message::Automations(id, Event::Open(Shown::Batch(over.clone()))));
+        shows(&app, &["Exited with 126"]);
+        hides(&app, &["helm-install-traefik-crd-m8xzd"]);
+        // Two batches and a run: three, beside the title.
+        assert_eq!(app.tab(id).unwrap().automations.run_count(), 3);
+
         let context = app.tab(id).unwrap().context.clone();
         let edit = crate::clusters::ClusterMsg::Edit(context, true);
         let screens = [
-            ("runs", vec![Message::Automations(id, Event::Open(Shown::Batch(running)))]),
+            // No name here starts another: a screen clears the stale
+            // pictures that start with its own.
+            ("runs-running", vec![Message::Automations(id, Event::Open(Shown::Batch(running.clone())))]),
             ("runs-over", vec![Message::Automations(id, Event::Open(Shown::Batch(over)))]),
             ("runs-recorded", vec![Message::Automations(id, Event::Open(recorded.shown))]),
             ("runs-single", vec![Message::Automations(id, Event::Open(Shown::Live(single)))]),
-            ("cluster-settings", vec![Message::Shell(crate::shell::Msg::Cluster(edit))]),
+            ("edit-cluster", vec![Message::Shell(crate::shell::Msg::Cluster(edit))]),
         ];
         for (name, messages) in screens {
             for message in messages {
@@ -5284,6 +5309,41 @@ fn the_runs_view_renders_in_both_themes() -> Result<(), Error> {
             let mut ui = simulator(&app);
             let snapshot = ui.snapshot(&app.iced_theme())?;
             let file = format!("shell-{theme}-{name}");
+            for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if stale.file_name().to_string_lossy().starts_with(&format!("{file}-")) {
+                    let _ = std::fs::remove_file(stale.path());
+                }
+            }
+            assert!(snapshot.matches_image(dir.join(&file))?);
+        }
+        // Run again that cannot be: the same recorded run as an older
+        // Plancia wrote it, with the tooltip that says why. A tooltip
+        // waits for the pointer to rest.
+        let recorded = app
+            .tab(id)
+            .unwrap()
+            .automations
+            .run_lines()
+            .into_iter()
+            .find(|line| line.outcome == "Exited with 126" && matches!(line.shown, Shown::Past(_)));
+        let Some(Shown::Past(path)) = recorded.map(|line| line.shown) else { panic!("a recorded run") };
+        let mut record = plancia_automation::history::read(&path).unwrap();
+        record.resource = None;
+        record.write(&path).unwrap();
+        let _ = app.update(Message::ShowDialog(None));
+        let _ = app.update(Message::Shell(crate::shell::Msg::Cluster(crate::clusters::ClusterMsg::Close)));
+        send(&mut app, Event::Reload);
+        send(&mut app, Event::Open(Shown::Past(path)));
+        {
+            let mut ui = simulator(&app);
+            let at = ui.find("Run again").unwrap().bounds().center();
+            for pause in [0, 650] {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+                ui.point_at(at);
+                let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at })]);
+            }
+            let snapshot = ui.snapshot(&app.iced_theme())?;
+            let file = format!("shell-{theme}-runs-again-tip");
             for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                 if stale.file_name().to_string_lossy().starts_with(&format!("{file}-")) {
                     let _ = std::fs::remove_file(stale.path());

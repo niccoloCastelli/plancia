@@ -605,7 +605,10 @@ fn a_cluster_has_its_own_small_settings() {
         assert!(shows(&app, shown), "{shown}");
     }
     let _ = app.update(cluster(ClusterMsg::Name("Staging".into())));
-    drive(&mut app, |ui| ui.click("Yes").map(drop));
+    // Favourite is a checkbox with its word at its right: no Yes and No.
+    assert!(!shows(&app, "Yes") && !shows(&app, "No"));
+    drive(&mut app, |ui| ui.click("Favourite").map(drop));
+    assert!(matches!(app.shell.cluster_dialog, Some(crate::clusters::ClusterDialog::Edit { favourite: true, .. })));
     assert!(!app.is_favourite("beta"), "nothing changes before Save");
     // Right moves from Cancel to Save, Enter runs it.
     named(&mut app, Named::ArrowRight);

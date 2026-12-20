@@ -77,6 +77,9 @@ pub struct Run {
     pub terminal: Option<Terminal>,
     pub ended: bool,
     pub started: i64,
+    /// Stop was pressed, and the run has until then (in seconds since
+    /// 1970) to record how it ended: meanwhile it is stopping.
+    pub stopping: Option<i64>,
 }
 
 /// One resource of a batch.
@@ -155,6 +158,61 @@ pub struct RunLine {
     /// "Running", "Exited with 0", "3 succeeded, 1 failed"...
     pub outcome: String,
     pub state: State,
+    /// The batch it is, or is part of.
+    pub batch: Option<String>,
+    /// For a line of a batch: the name of its resource alone, and its
+    /// namespace when the resources of the batch are not all in one.
+    pub member: Option<(Option<String>, String)>,
+    /// Stop was pressed and the run has not ended yet; for the head of a
+    /// batch, one of its runs is at that point.
+    pub stopping: bool,
+}
+
+/// The kind, the namespace and the name in the words a run keeps of its
+/// resource ("Pod shop/web-1", "Node worker-2").
+fn resource_words(title: &str) -> (&str, Option<&str>, &str) {
+    let (kind, rest) = title.split_once(' ').unwrap_or(("", title));
+    match rest.split_once('/') {
+        Some((namespace, name)) => (kind, Some(namespace), name),
+        None => (kind, None, rest),
+    }
+}
+
+/// "6 Pods", "1 Ingress", "3 NetworkPolicies": a count of a kind.
+pub fn counted(count: usize, kind: &str) -> String {
+    if count == 1 {
+        return format!("1 {kind}");
+    }
+    let hisses = ["s", "x", "ch", "sh"].iter().any(|end| kind.ends_with(end));
+    let vowel_y = ["ay", "ey", "oy", "uy"].iter().any(|end| kind.ends_with(end));
+    match kind.strip_suffix('y') {
+        Some(stem) if !vowel_y => format!("{count} {stem}ies"),
+        _ if hisses => format!("{count} {kind}es"),
+        _ => format!("{count} {kind}s"),
+    }
+}
+
+/// What the head of a batch says it ran on: the kind once when its
+/// resources are of one kind ("6 Pods"), else "6 resources".
+fn batch_on<'a>(titles: impl IntoIterator<Item = &'a str>) -> String {
+    let kinds: Vec<&str> = titles.into_iter().map(|title| resource_words(title).0).collect();
+    match kinds.first() {
+        Some(first) if !first.is_empty() && kinds.iter().all(|kind| kind == first) => counted(kinds.len(), first),
+        _ => format!("{} resources", kinds.len()),
+    }
+}
+
+/// Give the lines of a batch (its head first) what they show of their
+/// resources: the name alone, with the namespace only when they differ.
+fn name_members(lines: &mut [RunLine]) {
+    let titles: Vec<String> = lines[1..].iter().map(|line| line.target.clone().unwrap_or_default()).collect();
+    let namespaces: BTreeSet<Option<&str>> = titles.iter().map(|title| resource_words(title).1).collect();
+    let mixed = namespaces.len() > 1;
+    lines[0].target = Some(batch_on(titles.iter().map(String::as_str)));
+    for (line, title) in lines[1..].iter_mut().zip(&titles) {
+        let (_, namespace, name) = resource_words(title);
+        line.member = Some((namespace.filter(|_| mixed).map(str::to_string), name.to_string()));
+    }
 }
 
 /// How a recorded run stands.
@@ -278,7 +336,14 @@ pub struct Automations {
     /// How many runs go at the same time when an automation is started
     /// on several resources: what the settings say.
     pub limit: usize,
+    /// The time of the last thing that happened, in seconds since 1970.
+    now: i64,
 }
+
+/// How long a stopped run is given to record its end, in seconds. It
+/// removes its temporary pod first, which the cluster may take a moment
+/// over; after this it counts as stopped whatever it recorded.
+const STOPPING: i64 = 8;
 
 /// How many lines of a recorded run are put on screen.
 const SHOWN_LINES: usize = 2000;
@@ -332,6 +397,7 @@ impl Automations {
             next_run: 1,
             last_stamp: 0,
             limit: batch::CONCURRENCY,
+            now: 0,
         };
         automations.reload();
         automations
@@ -397,6 +463,21 @@ impl Automations {
         self.shown_entries.len()
     }
 
+    /// How many runs there are, a batch counting as one.
+    pub fn run_count(&self) -> usize {
+        self.run_lines().iter().filter(|line| line.kind != LineKind::Member).count()
+    }
+
+    /// The batch what is on screen is, or is part of: the one whose
+    /// resources the list of runs shows.
+    pub fn open_batch(&self) -> Option<String> {
+        let shown = self.shown.as_ref()?;
+        if let Shown::Batch(id) | Shown::Unstarted(id, _) = shown {
+            return Some(id.clone());
+        }
+        self.run_lines().into_iter().find(|line| &line.shown == shown)?.batch
+    }
+
     /// How many automations there are.
     pub fn total(&self) -> usize {
         self.entries.len()
@@ -436,6 +517,7 @@ impl Automations {
     /// The line of a run of this tab.
     fn live_line(&self, run: &Run, kind: LineKind) -> RunLine {
         let record = self.record_of(run);
+        let stopping = self.is_stopping(run);
         RunLine {
             shown: Shown::Live(run.id),
             kind,
@@ -444,19 +526,24 @@ impl Automations {
             started: run.started,
             outcome: match record {
                 Some(record) => record.outcome(),
+                None if stopping => "Stopping".to_string(),
                 None => if run.ended { "Ended" } else { "Running" }.to_string(),
             },
             state: match record {
                 Some(record) => record_state(record),
-                None => {
-                    if run.ended {
-                        State::Stopped
-                    } else {
-                        State::Running
-                    }
-                }
+                None if run.ended && !stopping => State::Stopped,
+                None => State::Running,
             },
+            batch: run.plan.batch.clone(),
+            member: None,
+            stopping,
         }
+    }
+
+    /// Whether a run of this tab is between Stop and its end: the user
+    /// stopped it, and it has not recorded how it ended yet.
+    pub fn is_stopping(&self, run: &Run) -> bool {
+        run.stopping.is_some_and(|until| self.now < until) && self.record_of(run).is_none()
     }
 
     fn past_line(path: &std::path::Path, record: &Record, kind: LineKind) -> RunLine {
@@ -468,6 +555,9 @@ impl Automations {
             started: record.started,
             outcome: record.outcome(),
             state: record_state(record),
+            batch: record.batch.clone(),
+            member: None,
+            stopping: false,
         }
     }
 
@@ -481,6 +571,9 @@ impl Automations {
             started,
             outcome: summary.to_string(),
             state: summary.state(),
+            batch: Some(id.to_string()),
+            member: None,
+            stopping: false,
         }
     }
 
@@ -503,15 +596,28 @@ impl Automations {
                     started: batch.started,
                     outcome: state.label().to_string(),
                     state,
+                    batch: Some(batch.id.clone()),
+                    member: None,
+                    stopping: false,
                 },
             };
-            // The batch knows how each ended as soon as it does.
-            line.state = state;
-            if let Some(outcome) = &item.outcome {
-                line.outcome = outcome.clone();
+            // The batch knows how each ended as soon as it does; a run
+            // that was stopped is stopping until it has ended.
+            if !line.stopping {
+                line.state = state;
+                if let Some(outcome) = &item.outcome {
+                    line.outcome = outcome.clone();
+                }
             }
+            line.target = Some(item.target.clone());
+            line.batch = Some(batch.id.clone());
             lines.push(line);
         }
+        lines[0].stopping = lines[1..].iter().any(|line| line.stopping);
+        if lines[0].stopping {
+            lines[0].state = State::Running;
+        }
+        name_members(&mut lines);
         lines
     }
 
@@ -545,8 +651,10 @@ impl Automations {
             let members: Vec<_> = past.iter().rev().filter(|(_, held)| held.batch.as_deref() == Some(id)).collect();
             let summary = Summary::of(members.iter().map(|(_, record)| record_state(record)));
             let started = members.first().map_or(record.started, |(_, first)| first.started);
-            lines.push(Self::batch_line(id, &record.automation, started, summary));
-            lines.extend(members.iter().map(|(path, record)| Self::past_line(path, record, LineKind::Member)));
+            let mut group = vec![Self::batch_line(id, &record.automation, started, summary)];
+            group.extend(members.iter().map(|(path, record)| Self::past_line(path, record, LineKind::Member)));
+            name_members(&mut group);
+            lines.extend(group);
         }
         lines
     }
@@ -642,6 +750,7 @@ impl Automations {
     }
 
     pub fn tick(&mut self, now: i64) {
+        self.now = now;
         self.toasts.tick(now);
         if self.reread > 0 {
             self.reread -= 1;
@@ -766,7 +875,7 @@ impl Automations {
             .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
         let terminal = Terminal::start(vec!["--run-plan".to_string(), file.to_string_lossy().into_owned()]);
         let record = plan.record.clone();
-        self.runs.insert(0, Run { id, plan, record, terminal, ended: false, started: now });
+        self.runs.insert(0, Run { id, plan, record, terminal, ended: false, started: now, stopping: None });
         Ok(id)
     }
 
@@ -860,6 +969,7 @@ impl Automations {
 
     /// Something the user did.
     pub fn update(&mut self, event: Event, now: i64) -> Effect {
+        self.now = now;
         match event {
             Event::Filter(filter) => {
                 self.filter = filter;
@@ -1041,6 +1151,7 @@ impl Automations {
                     // after itself and writes its record.
                     run.terminal = None;
                     run.ended = true;
+                    run.stopping = Some(now + STOPPING);
                     self.reread = 4;
                     self.stopped_in_batch(id);
                     self.settle(now);
@@ -1062,6 +1173,7 @@ impl Automations {
                     if let Some(run) = self.runs.iter_mut().find(|held| held.id == run) {
                         run.terminal = None;
                         run.ended = true;
+                        run.stopping = Some(now + STOPPING);
                     }
                     self.stopped_in_batch(run);
                 }
@@ -1201,7 +1313,10 @@ command: [dump, \"{{ params.file }}\"]
         let lines = model.run_lines();
         assert_eq!(lines.len(), 8);
         assert_eq!((lines[0].kind, lines[0].state), (LineKind::Batch(7), State::Running));
-        assert_eq!(lines[0].target.as_deref(), Some("7 resources"));
+        assert_eq!(lines[0].target.as_deref(), Some("7 Pods"), "the kind is said once, on the head");
+        assert_eq!(lines[1].member, Some((None, "db-0".to_string())), "one namespace: the name alone");
+        assert_eq!(model.run_count(), 1, "a batch counts as one run");
+        assert_eq!(model.open_batch(), Some(id.clone()));
         assert!(lines[1..].iter().all(|line| line.kind == LineKind::Member));
         let states: Vec<State> = lines[1..].iter().map(|line| line.state).collect();
         let (run, wait) = (State::Running, State::Waiting);
@@ -1239,6 +1354,8 @@ command: [dump, \"{{ params.file }}\"]
         model.tick(13);
         model.tick(14);
         assert_eq!(model.toasts.shown().len(), 1, "said once");
+        // The run that was stopped has had its time to end.
+        model.tick(12 + STOPPING);
         let (head, members) = model.shown_batch().unwrap();
         assert_eq!((head.state, head.outcome.as_str()), (State::Failed, "4 succeeded, 2 failed, 1 stopped"));
         let outcomes: Vec<&str> = members.iter().map(|line| line.outcome.as_str()).collect();
@@ -1378,6 +1495,104 @@ command: [dump, \"{{ params.file }}\"]
         assert!(model.again().is_ok());
         let _ = model.update(Event::Again, 41);
         assert_eq!(model.toasts.shown().last().unwrap().text, "Dump no longer runs on what it ran on then.");
+    }
+
+    #[test]
+    fn the_lines_of_a_batch_name_their_resources_as_briefly_as_they_can() {
+        let (_dir, mut model, _runs) = library();
+        // Two namespaces: the namespace is said, before the name.
+        let mut targets: Vec<Target> = (0..3).map(|at| pod(&format!("db-{at}"), &["postgres"])).collect();
+        targets[2].namespace = Some("billing".into());
+        let _ = model.update(Event::RunOn("Dump".into(), targets), 10);
+        let _ = model.update(Event::Confirm, 10);
+        let lines = model.run_lines();
+        assert_eq!(lines[0].target.as_deref(), Some("3 Pods"));
+        let members: Vec<_> = lines[1..].iter().map(|line| line.member.clone().unwrap()).collect();
+        assert_eq!(members[0], (Some("shop".to_string()), "db-0".to_string()));
+        assert_eq!(members[2], (Some("billing".to_string()), "db-2".to_string()));
+        // The words a record keeps of its resource, taken apart.
+        assert_eq!(resource_words("Pod shop/web-1"), ("Pod", Some("shop"), "web-1"));
+        assert_eq!(resource_words("Node worker-2"), ("Node", None, "worker-2"));
+        // Kinds that differ are resources; one kind is named, in the plural.
+        assert_eq!(batch_on(["Pod shop/a", "Deployment shop/b"]), "2 resources");
+        assert_eq!(batch_on(["Node a", "Node b", "Node c"]), "3 Nodes");
+        assert_eq!(counted(1, "Pod"), "1 Pod");
+        assert_eq!(counted(2, "Ingress"), "2 Ingresses");
+        assert_eq!(counted(3, "NetworkPolicy"), "3 NetworkPolicies");
+        assert_eq!(counted(4, "Gateway"), "4 Gateways");
+        // A second batch and a run by itself: three runs, however many lines.
+        let _ =
+            model.update(Event::RunOn("Dump".into(), vec![pod("db-7", &["postgres"]), pod("db-8", &["postgres"])]), 11);
+        let _ = model.update(Event::Confirm, 11);
+        let _ = model.update(Event::RunOn("Dump".into(), vec![pod("db-9", &["postgres"])]), 12);
+        let _ = model.update(Event::Confirm, 12);
+        assert_eq!((model.run_count(), model.run_lines().len()), (3, 8));
+        // The run by itself is on screen: no batch shows its resources.
+        assert_eq!(model.open_batch(), None);
+        // One resource of a batch is on screen: its batch is the open one.
+        let second = model.batches[1].id.clone();
+        let member = model.run_lines().into_iter().find(|line| line.member.as_ref().is_some_and(|m| m.1 == "db-8"));
+        let _ = model.update(Event::Open(member.unwrap().shown), 13);
+        assert_eq!(model.open_batch(), Some(second));
+    }
+
+    #[test]
+    fn a_run_is_stopping_between_stop_and_its_end() {
+        let (_dir, mut model, _runs) = library();
+        let _ = model.update(Event::RunOn("Dump".into(), vec![pod("db-0", &["postgres"])]), 10);
+        let _ = model.update(Event::Confirm, 10);
+        let run = model.runs[0].id;
+        let line = |model: &Automations| model.run_lines().remove(0);
+        assert_eq!((line(&model).outcome.as_str(), line(&model).stopping), ("Running", false));
+
+        // Stop: it is stopping, which is still something under way.
+        let _ = model.update(Event::Stop(run), 20);
+        assert!(model.is_stopping(&model.runs[0]));
+        assert_eq!(
+            (line(&model).outcome.as_str(), line(&model).state, line(&model).stopping),
+            ("Stopping", State::Running, true)
+        );
+        // It records its end: stopped.
+        let plan = model.runs[0].plan.clone();
+        let mut record = Record::start(&plan, 10);
+        record.ended = Some(22);
+        record.error = Some(history::STOPPED.to_string());
+        record.write(plan.record.as_ref().unwrap()).unwrap();
+        model.tick(22);
+        assert_eq!(
+            (line(&model).outcome.as_str(), line(&model).state, line(&model).stopping),
+            ("Stopped", State::Stopped, false)
+        );
+
+        // One that never records its end is stopped all the same, after
+        // the time it is given.
+        let _ = model.update(Event::RunOn("Dump".into(), vec![pod("db-1", &["postgres"])]), 30);
+        let _ = model.update(Event::Confirm, 30);
+        let run = model.runs[0].id;
+        let _ = model.update(Event::Stop(run), 31);
+        model.tick(31 + STOPPING - 1);
+        assert!(line(&model).stopping);
+        model.tick(31 + STOPPING);
+        assert_eq!(
+            (line(&model).outcome.as_str(), line(&model).state, line(&model).stopping),
+            ("Ended", State::Stopped, false)
+        );
+
+        // In a batch: the stopped run is stopping, and so is the head,
+        // while the summary already counts it as stopped.
+        let targets: Vec<Target> = (0..2).map(|at| pod(&format!("db-{at}"), &["postgres"])).collect();
+        let _ = model.update(Event::RunOn("Dump".into(), targets), 50);
+        let _ = model.update(Event::Confirm, 50);
+        let id = model.batches[0].id.clone();
+        let _ = model.update(Event::StopBatch(id), 51);
+        let (head, members) = model.shown_batch().unwrap();
+        assert!(head.stopping && head.state == State::Running);
+        assert_eq!(head.outcome, "2 stopped");
+        assert!(members.iter().all(|line| line.stopping && line.outcome == "Stopping"));
+        model.tick(51 + STOPPING);
+        let (head, members) = model.shown_batch().unwrap();
+        assert!(!head.stopping && head.state == State::Stopped);
+        assert!(members.iter().all(|line| !line.stopping && line.outcome == "Stopped"));
     }
 
     #[test]
