@@ -584,6 +584,29 @@ impl App {
                 Message::Dock(id, crate::dock::Event::Logs(dock, crate::browser::logs::Event::AutoScroll))
             }));
         }
+        // So does an editor whose selection is dragged with the pointer
+        // held at an edge: the side panel's, an automation's, the values
+        // of a Helm upgrade.
+        if let Some(tab) = self.active_tab() {
+            use plancia_ui::editor::{DRAG_SCROLL_EVERY, Event as Typed};
+            let every = || iced::time::every(std::time::Duration::from_millis(DRAG_SCROLL_EVERY)).with(tab.id);
+            if tab.browser.editor().is_some_and(|editor| editor.is_scrolling()) {
+                subs.push(
+                    every().map(|(id, _)| {
+                        Message::Browse(id, Action::Edit(crate::browser::EditEvent::Editor(Typed::Tick)))
+                    }),
+                );
+            }
+            if tab.automations.editor.as_ref().is_some_and(|editor| editor.code.is_scrolling()) {
+                subs.push(
+                    every().map(|(id, _)| Message::Automations(id, crate::automations::Event::Edit(Typed::Tick))),
+                );
+            }
+            let upgrade = tab.helm.as_ref().and_then(|helm| helm.ask.as_ref());
+            if matches!(upgrade, Some(crate::helm::Ask::Upgrade { values, .. }) if values.is_scrolling()) {
+                subs.push(every().map(|(id, _)| Message::Helm(id, crate::helm::Event::UpgradeValues(Typed::Tick))));
+            }
+        }
         // The cluster page reads usage and readiness every few seconds.
         // Not while the window is in the tray: nobody reads it there.
         if let Some(tab) = self.active_tab().filter(|tab| tab.overview.is_some() && self.window_open) {

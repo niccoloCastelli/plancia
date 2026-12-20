@@ -149,3 +149,49 @@ fn the_editor_shows_its_lines_hints_and_strip() {
     editor.update(editor::Event::Pick(1));
     assert!(editor.text().starts_with("name: kind: Pod"));
 }
+
+/// With the button down after a press in the text, the pointer at the
+/// right edge of the view asks for the text to scroll and says where
+/// the selection reaches; the release ends it, wherever the pointer is.
+#[test]
+fn a_drag_held_at_an_edge_asks_to_scroll() {
+    use iced::mouse;
+    let long = "key: a value that goes on far past the right edge of the view, and further still\n".repeat(40);
+    let mut editor = Editor::new(&long);
+    let settings =
+        Settings { fonts: font::files().map(Cow::Borrowed).collect(), default_font: font::UI, ..Settings::default() };
+    let told = |editor: &Editor, at: Point, events: Vec<Event>| -> Vec<editor::Event> {
+        let view: Element<'_, editor::Event> = editor::view(Theme::dark(), editor, |event| event);
+        let mut ui = Simulator::with_size(settings.clone(), Size::new(600.0, 400.0), view);
+        ui.point_at(at);
+        let _ = ui.simulate(events);
+        ui.into_messages().collect()
+    };
+    let moved = |at: Point| Event::Mouse(mouse::Event::CursorMoved { position: at });
+    let released = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    // Without a press in the text a pointer at the edge asks for nothing.
+    let edge = Point::new(596.0, 100.0);
+    let quiet = told(&editor, edge, vec![moved(edge), released.clone()]);
+    assert!(quiet.iter().all(|event| !matches!(event, editor::Event::Edge(_) | editor::Event::Released)), "{quiet:?}");
+    // After one, it asks to scroll to the right and says where it is.
+    editor.update(editor::Event::Action(iced::widget::text_editor::Action::Click(Point::new(40.0, 10.0))));
+    let asked = told(&editor, edge, vec![moved(edge)]);
+    assert!(asked.contains(&editor::Event::Edge((1, 0))), "{asked:?}");
+    assert!(asked.iter().any(|event| matches!(event, editor::Event::Reach(at) if at.x > 500.0)), "{asked:?}");
+    // Past the window's edge, faster, and the place is kept in the view.
+    let far = Point::new(700.0, 500.0);
+    let asked = told(&editor, far, vec![moved(far)]);
+    assert!(asked.iter().any(|event| matches!(event, editor::Event::Edge((x, y)) if *x > 1 && *y > 1)), "{asked:?}");
+    assert!(asked.iter().any(|event| matches!(event, editor::Event::Reach(at) if at.x < 600.0 && at.y < 400.0)));
+    // In the middle of the text nothing is asked; the release is told.
+    let middle = Point::new(300.0, 100.0);
+    let inside = told(&editor, middle, vec![moved(middle)]);
+    assert!(inside.iter().all(|event| !matches!(event, editor::Event::Reach(_) | editor::Event::Edge(_))));
+    assert!(told(&editor, far, vec![released]).contains(&editor::Event::Released));
+    // The model: it scrolls on every tick until the release.
+    editor.update(editor::Event::Edge((2, 0)));
+    assert!(editor.is_scrolling());
+    assert_eq!(editor.update(editor::Event::Tick).effect, editor::Effect::Pan(12.0, 0.0));
+    editor.update(editor::Event::Released);
+    assert!(!editor.is_scrolling());
+}

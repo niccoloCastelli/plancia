@@ -15,6 +15,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use iced::advanced::widget::{Operation, operate, operation};
+use iced::advanced::widget::{Tree, tree};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::keyboard::key::Named;
 use iced::keyboard::{self};
 use iced::widget::text::{LineHeight, Wrapping};
@@ -23,7 +25,7 @@ use iced::widget::{
     Id, Space, Stack, button, column, container, mouse_area, pin, responsive, row, scrollable, svg, text, text_editor,
     text_input,
 };
-use iced::{Alignment, Element, Length, Padding, Pixels, Rectangle, Task, Vector, border};
+use iced::{Alignment, Element, Length, Padding, Pixels, Point, Rectangle, Size, Task, Vector, border};
 
 use iced::advanced::text::highlighter;
 
@@ -54,6 +56,11 @@ const DOC_LINES: f32 = 4.0;
 const STRIP_HEIGHT: f32 = 24.0;
 /// Between a status mark and its words.
 const MARK_GAP: f32 = 6.0;
+/// How often the text scrolls by itself while a selection is dragged at
+/// an edge, in milliseconds, and by how many pixels for each step of
+/// speed: as a log does.
+pub const DRAG_SCROLL_EVERY: u64 = 30;
+const DRAG_SCROLL_STEP: f32 = 6.0;
 /// How the server's sentence about a line starts in the strip.
 const SERVER: &str = "Server: ";
 /// The widget ids of the fields of the find bar.
@@ -194,6 +201,19 @@ pub enum Event {
     /// The fold marker of this line (as shown, from 0) was pressed.
     Fold(usize),
     Find(FindEvent),
+    /// With the button down after a press in the text, the pointer is
+    /// at an edge of the view or past it, here (from the view's corner,
+    /// kept inside it): the selection reaches to the text nearest it.
+    Reach(Point),
+    /// The pointer came to an edge with the button down, went further
+    /// past it, or came back: the text should scroll this fast, sideways
+    /// and down (negative to the left and up).
+    Edge((i8, i8)),
+    /// The button was released after a press in the text.
+    Released,
+    /// A moment passed while the text scrolls by itself: see
+    /// [`Editor::is_scrolling`].
+    Tick,
 }
 
 /// What the application does after an event.
@@ -207,6 +227,8 @@ pub enum Effect {
     /// Give the keyboard to the widget of this id: the find bar, or the
     /// text again.
     Focus(&'static str),
+    /// Scroll by this many pixels, sideways and down.
+    Pan(f32, f32),
 }
 
 /// What an event did.
@@ -317,6 +339,12 @@ pub struct Editor {
     /// Escape was just taken by the text: the application's own Escape,
     /// which follows from the same key, has nothing left to close.
     escaped: bool,
+    /// The button is down after a press in the text: moves select.
+    dragging: bool,
+    /// How fast the text scrolls by itself under that drag.
+    scrolling: (i8, i8),
+    /// Where the drag reaches at an edge of the view, from its corner.
+    held: Option<Point>,
     locked: bool,
     /// The scroll offsets and the size in view, as last reported.
     offset: Vector,
@@ -410,6 +438,9 @@ impl Editor {
             invalid: false,
             find: None,
             escaped: false,
+            dragging: false,
+            scrolling: (0, 0),
+            held: None,
             locked: false,
             offset: Vector::ZERO,
             view: None,
@@ -483,6 +514,23 @@ impl Editor {
         }
         self.find = None;
         Effect::Focus(EDITOR_ID)
+    }
+
+    /// Whether the text scrolls by itself: a selection is being dragged
+    /// with the pointer held at an edge. While it does, the application
+    /// sends [`Event::Tick`] every [`DRAG_SCROLL_EVERY`] milliseconds, so
+    /// that the text moves while the pointer is still.
+    pub fn is_scrolling(&self) -> bool {
+        self.dragging && self.scrolling != (0, 0)
+    }
+
+    /// Extend the selection to the text nearest the place the drag
+    /// reaches, where the view is scrolled to now.
+    fn drag_to_held(&mut self) {
+        if let Some(held) = self.held.filter(|_| self.dragging) {
+            let point = Point::new(held.x + self.offset.x - SPACE_3, held.y + self.offset.y - SPACE_2);
+            self.content.perform(Action::Drag(point));
+        }
     }
 
     /// Whether the find bar is open.
@@ -1121,8 +1169,37 @@ impl Editor {
             Event::Scrolled { x, y, width, height } => {
                 self.offset = Vector::new(x, y);
                 self.view = Some((width, height));
+                // Under a drag held at an edge the selection follows.
+                self.drag_to_held();
                 quiet
             }
+            Event::Reach(point) => {
+                if self.dragging {
+                    self.held = Some(point);
+                    self.drag_to_held();
+                }
+                quiet
+            }
+            Event::Edge(speed) => {
+                if self.dragging {
+                    self.scrolling = speed;
+                }
+                quiet
+            }
+            Event::Released => {
+                self.dragging = false;
+                self.scrolling = (0, 0);
+                self.held = None;
+                quiet
+            }
+            Event::Tick => match self.is_scrolling() {
+                true => {
+                    let (across, down) = self.scrolling;
+                    let pan = Effect::Pan(f32::from(across) * DRAG_SCROLL_STEP, f32::from(down) * DRAG_SCROLL_STEP);
+                    Outcome { effect: pan, ..quiet }
+                }
+                false => quiet,
+            },
             Event::Wheel(pixels) => Outcome { effect: Effect::Scroll(pixels), ..quiet },
             Event::Action(Action::Scroll { lines }) => {
                 Outcome { effect: Effect::Scroll(lines as f32 * CODE_LINE_HEIGHT), ..quiet }
@@ -1145,6 +1222,11 @@ impl Editor {
             }
             Event::Action(action) => {
                 let pointer = matches!(action, Action::Click(_) | Action::Drag(_));
+                if matches!(action, Action::Click(_)) {
+                    self.dragging = true;
+                    self.scrolling = (0, 0);
+                    self.held = None;
+                }
                 self.content.perform(action);
                 self.run = Run::None;
                 self.popup = None;
@@ -1270,6 +1352,7 @@ impl Editor {
             }
             Effect::Reveal => operate(Reveal { target: Id::new(SCROLL_ID), caret: self.caret() }),
             Effect::Focus(id) => iced::widget::operation::focus(id),
+            Effect::Pan(x, y) => iced::widget::operation::scroll_by(SCROLL_ID, scrollable::AbsoluteOffset { x, y }),
         }
     }
 }
@@ -1543,6 +1626,13 @@ pub fn view<'a, M: Clone + 'a>(
                 on_scroll(Event::Scrolled { x: offset.x, y: offset.y, width: bounds.width, height: bounds.height })
             })
             .style(style::scroll(theme));
+        // A selection dragged to an edge of the view scrolls it.
+        let code: Element<'a, M> = Element::new(Held {
+            content: code.into(),
+            dragging: editor.dragging,
+            scrolling: editor.scrolling,
+            on_event: Box::new(send.clone()),
+        });
 
         // The gutter does not scroll sideways. It is drawn for the lines
         // in view and shifted by what the body has scrolled.
@@ -1697,6 +1787,126 @@ fn find_bar<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .style(move |_| container::Style { background: Some(theme.color(T::BgSubtle).into()), ..Default::default() })
         .into()
+}
+
+/// Wraps the scrolling text to hear what the text itself does not while
+/// a selection is dragged: the pointer at an edge of the view or past
+/// it, and the button released wherever the pointer is by then.
+struct Held<'a, M> {
+    content: Element<'a, M>,
+    dragging: bool,
+    scrolling: (i8, i8),
+    on_event: Box<dyn Fn(Event) -> M + 'a>,
+}
+
+impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Held<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+        if !self.dragging {
+            return;
+        }
+        if matches!(event, iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))) {
+            shell.publish((self.on_event)(Event::Released));
+            return;
+        }
+        let bounds = layout.bounds();
+        let (Some(position), iced::Event::Mouse(mouse::Event::CursorMoved { .. })) = (cursor.position(), event) else {
+            return;
+        };
+        // At an edge or past it the text scrolls: faster the further out.
+        let wanted = crate::log::edge_speed(position, bounds, false);
+        if wanted != self.scrolling {
+            shell.publish((self.on_event)(Event::Edge(wanted)));
+        }
+        // There the text hears nothing of the pointer, or will soon move
+        // under it: the selection reaches to the text nearest the pointer.
+        if wanted != (0, 0) || !cursor.is_over(bounds) {
+            let inside = Point::new(
+                position.x.clamp(bounds.x, bounds.x + bounds.width - 1.0) - bounds.x,
+                position.y.clamp(bounds.y, bounds.y + bounds.height - 1.0) - bounds.y,
+            );
+            shell.publish((self.on_event)(Event::Reach(inside)));
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
+    }
 }
 
 /// The usual binding of a key, for an editor whose own bindings carry
@@ -2333,6 +2543,36 @@ spec:
         type_text(&mut editor, "x");
         assert_eq!(editor.problems(), []);
         assert_eq!(editor.remark(Vec::new()), Effect::None);
+    }
+
+    #[test]
+    fn a_selection_dragged_to_an_edge_scrolls_the_text() {
+        let mut editor = Editor::new(&"a long line of text that goes on and on\n".repeat(50));
+        let tick = |editor: &mut Editor| editor.update(Event::Tick).effect;
+        // Nothing scrolls without a press in the text.
+        editor.update(Event::Edge((2, 0)));
+        assert!(!editor.is_scrolling());
+        assert_eq!(tick(&mut editor), Effect::None);
+        // After a press, the pointer at the right edge: the text goes
+        // sideways on every tick, faster the further out it is.
+        editor.update(Event::Action(Action::Click(Point::new(10.0, 10.0))));
+        editor.update(Event::Edge((1, 0)));
+        editor.update(Event::Reach(Point::new(299.0, 10.0)));
+        assert!(editor.is_scrolling());
+        assert_eq!(tick(&mut editor), Effect::Pan(6.0, 0.0));
+        editor.update(Event::Edge((3, -2)));
+        assert_eq!(tick(&mut editor), Effect::Pan(18.0, -12.0));
+        // The view says where it scrolled to, and the selection follows
+        // to the text now under the place the pointer is held at.
+        editor.update(Event::Scrolled { x: 18.0, y: 0.0, width: 300.0, height: 180.0 });
+        assert_eq!(editor.held, Some(Point::new(299.0, 10.0)));
+        // Back inside it stops; the release ends the drag.
+        editor.update(Event::Edge((0, 0)));
+        assert_eq!(tick(&mut editor), Effect::None);
+        editor.update(Event::Edge((1, 0)));
+        editor.update(Event::Released);
+        assert!(!editor.is_scrolling() && editor.held.is_none());
+        assert_eq!(tick(&mut editor), Effect::None);
     }
 
     fn pairs(editor: &Editor) -> impl Iterator<Item = (usize, Severity)> + '_ {

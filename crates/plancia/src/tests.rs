@@ -3404,6 +3404,33 @@ fn ctrl_s_applies_and_a_refusal_points_at_its_lines() {
     assert_eq!(state(&app), Some(EditState::Editing));
 }
 
+/// A selection dragged to an edge of the YAML editor scrolls it: the
+/// editor asks, the browser passes the scroll on as an effect.
+#[test]
+fn a_selection_dragged_to_the_edge_of_the_yaml_editor_scrolls_it() {
+    use crate::browser::EditEvent;
+    use iced::widget::text_editor::Action as Text;
+    use plancia_ui::editor::{Effect as Scroll, Event as Typed};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    select_row(&runtime, &mut app, id, 0);
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+    let mut act = |event: Typed| {
+        let (section, now) = (app.tab(id).unwrap().section, app.now);
+        let browser = &mut app.tabs.iter_mut().find(|tab| tab.id == id).unwrap().browser;
+        let effect = browser.act(section, Action::Edit(EditEvent::Editor(event)), Vec::new(), now);
+        (effect, browser.editor().unwrap().is_scrolling())
+    };
+    assert_eq!(act(Typed::Tick), (Effect::Editor(Scroll::None), false));
+    act(Typed::Action(Text::Click(iced::Point::new(20.0, 20.0))));
+    assert!(act(Typed::Edge((2, 1))).1, "the app now ticks");
+    assert_eq!(act(Typed::Tick).0, Effect::Editor(Scroll::Pan(12.0, 6.0)));
+    assert!(!act(Typed::Released).1);
+    assert_eq!(act(Typed::Tick).0, Effect::Editor(Scroll::None));
+}
+
 /// Draws the YAML editor in both themes into `target/snapshots/` for a
 /// human to look at: a warning, an error below it, and the list of hints
 /// open under the caret. Not compared, as the other screens.
