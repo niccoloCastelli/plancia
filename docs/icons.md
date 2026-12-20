@@ -229,10 +229,23 @@ Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain uses
 `drain`, drawn for Plancia: a node open at the bottom with an arrow
 carrying its contents out.
 
+### The log viewer (after 1.0)
+
+The controls of a log are words, as they were (Follow, Previous, Times,
+Wrap), so the new ones are too: Searches, Range, JSON, Fields, Highlights.
+Icons from the set: `download` saves the lines to a file, `trash-2`
+removes a highlight or a saved search, `plus` adds a highlight, `x` closes
+the column and takes a filter off, `chevron-right` and `chevron-down` open
+and close the values of a field.
+
 ## Gaps
 
 No use in the app is without an icon in the set any more: the stand-ins
 (`minimize-2`, the hand-drawn `clusters` and outline star) are gone.
+
+Asked of the design system, not drawn here: `bookmark` for saved searches
+and `highlighter` for highlights, should the controls of a log become
+icons. Until then both are the words Searches and Highlights.
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

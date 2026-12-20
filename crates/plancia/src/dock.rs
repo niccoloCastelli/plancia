@@ -65,7 +65,7 @@ impl Terminal {
 #[derive(Debug)]
 pub enum Content {
     /// The logs of one container, of a pod, or of every pod under a workload.
-    Logs(Logs),
+    Logs(Box<Logs>),
     /// A shell in a container of a pod. Without a terminal it could not
     /// be started.
     Shell { pod: ObjKey, container: String, terminal: Option<Box<Terminal>> },
@@ -129,6 +129,14 @@ pub enum Effect {
     Copy(String),
     /// Scroll the log on screen by this much, sideways and down.
     ScrollLog(f32, f32),
+    /// Keep this search of a log in the settings.
+    SaveSearch(plancia_core::SavedSearch),
+    /// Forget the saved search of this name.
+    RemoveSearch(String),
+    /// Change the highlights of every log.
+    Highlight(logs::HighlightEdit),
+    /// Ask where to write the log of this tab, then write it.
+    ExportLog(DockId),
 }
 
 /// The tabs of one cluster. Its height is the app's, shared by every
@@ -224,7 +232,7 @@ impl Dock {
         match open.map(|tab| tab.id) {
             Some(id) => self.show(id),
             None => {
-                self.push(title, Content::Logs(logs));
+                self.push(title, Content::Logs(Box::new(logs)));
                 self.arrive()
             }
         }
@@ -300,6 +308,20 @@ impl Dock {
                     logs::Event::CopySelection => {
                         return logs.selected_text().map_or(Effect::None, Effect::Copy);
                     }
+                    // The saved searches and the highlights are the
+                    // app's, in its settings; so is writing a file.
+                    logs::Event::SaveSearch => {
+                        return match logs.search_to_save() {
+                            Some(search) => {
+                                logs.search_name.clear();
+                                Effect::SaveSearch(search)
+                            }
+                            None => Effect::None,
+                        };
+                    }
+                    logs::Event::RemoveSearch(name) => return Effect::RemoveSearch(name),
+                    logs::Event::Highlight(edit) => return Effect::Highlight(edit),
+                    logs::Event::Export => return Effect::ExportLog(id),
                     _ => {}
                 }
                 if logs.update(event) && on_screen { Effect::FollowLog } else { Effect::None }
@@ -511,9 +533,31 @@ mod tests {
         dock.update(Event::Logs(1, logs::Event::Edge((1, 1))), "dev");
         assert_eq!(dock.update(Event::Logs(1, logs::Event::AutoScroll), "dev"), Effect::None);
 
+        // Saved searches, highlights and writing a file are the app's:
+        // the dock hands them on.
+        let log = |event| Event::Logs(2, event);
+        assert_eq!(dock.update(log(logs::Event::SaveSearch), "dev"), Effect::None, "nothing is looked for");
+        dock.update(log(logs::Event::Search("b1".into())), "dev");
+        dock.update(log(logs::Event::SearchName("First".into())), "dev");
+        let search = plancia_core::SavedSearch { name: "First".into(), text: "b1".into(), filters: vec![] };
+        assert_eq!(dock.update(log(logs::Event::SaveSearch), "dev"), Effect::SaveSearch(search));
+        assert_eq!(dock.tab(2).unwrap().logs().unwrap().search_name, "", "the name is taken");
+        assert_eq!(
+            dock.update(log(logs::Event::RemoveSearch("First".into())), "dev"),
+            Effect::RemoveSearch("First".into())
+        );
+        let edit = logs::HighlightEdit::Pattern(0, "error".into());
+        assert_eq!(dock.update(log(logs::Event::Highlight(edit.clone())), "dev"), Effect::Highlight(edit));
+        assert_eq!(dock.update(log(logs::Event::Export), "dev"), Effect::ExportLog(2));
+        assert_eq!(dock.update(Event::Logs(9, logs::Event::Export), "dev"), Effect::None, "no such tab");
+        // A new range reads the log again and goes to its end.
+        let range = logs::Event::Range(plancia_core::LogRange::Last(300));
+        assert_eq!(dock.update(log(range), "dev"), Effect::FollowLog);
+        assert_eq!(dock.tab(2).unwrap().logs().unwrap().generation, 1);
+
         // After a reconnect every log starts over.
         dock.reconnect();
-        let logs = dock.tab(1).unwrap().logs().unwrap();
-        assert_eq!((logs.total(), logs.generation), (0, 1));
+        let (first, second) = (dock.tab(1).unwrap().logs().unwrap(), dock.tab(2).unwrap().logs().unwrap());
+        assert_eq!((first.total(), first.generation, second.generation), (0, 1, 2));
     }
 }

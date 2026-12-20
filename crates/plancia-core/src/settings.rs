@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::logs::pattern::{Highlight, SavedSearch};
 use crate::prometheus::Login;
 
 /// Light, dark, or whatever the desktop uses.
@@ -265,6 +266,14 @@ pub struct Settings {
     /// cluster.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, ColumnSettings>,
+    /// What is coloured in the lines of a log, in the order the rules
+    /// are tried. The same for every log of every cluster.
+    #[serde(rename = "log-highlights", skip_serializing_if = "Vec::is_empty")]
+    pub log_highlights: Vec<Highlight>,
+    /// The searches of a log kept under a name. The same for every log
+    /// of every cluster.
+    #[serde(rename = "log-searches", skip_serializing_if = "Vec::is_empty")]
+    pub log_searches: Vec<SavedSearch>,
 }
 
 impl Default for Settings {
@@ -288,6 +297,8 @@ impl Default for Settings {
             namespaces: Vec::new(),
             prometheus: Vec::new(),
             columns: BTreeMap::new(),
+            log_highlights: Vec::new(),
+            log_searches: Vec::new(),
         }
     }
 }
@@ -527,6 +538,36 @@ impl Settings {
             self.columns.insert(kind.to_string(), columns);
         }
         true
+    }
+
+    /// Keep a search of a log under its name: a search of the same name
+    /// is replaced where it is, a new one goes last. A search without a
+    /// name, or that looks for nothing, is not kept. Returns `false` if
+    /// nothing changed.
+    pub fn save_log_search(&mut self, search: SavedSearch) -> bool {
+        let search = SavedSearch { name: search.name.trim().to_string(), ..search };
+        if search.name.is_empty() || (search.text.is_empty() && search.filters.is_empty()) {
+            return false;
+        }
+        match self.log_searches.iter_mut().find(|kept| kept.name == search.name) {
+            Some(kept) if *kept == search => false,
+            Some(kept) => {
+                *kept = search;
+                true
+            }
+            None => {
+                self.log_searches.push(search);
+                true
+            }
+        }
+    }
+
+    /// Forget the saved search of this name. Returns `false` if there
+    /// was none.
+    pub fn remove_log_search(&mut self, name: &str) -> bool {
+        let before = self.log_searches.len();
+        self.log_searches.retain(|kept| kept.name != name);
+        self.log_searches.len() != before
     }
 
     /// Where a cluster stands in the arranged order, if it was arranged.
