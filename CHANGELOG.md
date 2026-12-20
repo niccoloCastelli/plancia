@@ -12,7 +12,11 @@ with a first build for macOS.
   choice for the whole cluster. Any row expands into what it is related
   to, with the state of the pods under it and OOM kills marked.
 - **One resource.** Properties, conditions, events, related resources and
-  YAML, which can be edited, validated by the server and applied.
+  YAML.
+- **YAML editor.** Indenting, undo and redo, folding, find and replace,
+  the fields of the kind offered as you type, what is wrong marked in
+  place (also what the server refused), validation by the server, and
+  apply, also with Ctrl+S.
 - **Operations.** Delete, scale, restart, pause and resume, suspend,
   trigger a CronJob, cordon and drain; logs of a pod or of a whole
   workload; a shell in a container; port-forwards.
