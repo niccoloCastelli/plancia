@@ -72,6 +72,9 @@ pub enum Message {
     ToggleTheme,
     SelectTab(usize),
     CloseTab(usize),
+    DockSelect(usize),
+    DockClose(usize),
+    DockMode(plancia_ui::dock::Mode),
     SelectNav(usize),
     Pressed(&'static str),
     Sort(usize),
@@ -139,6 +142,10 @@ pub struct Gallery {
     pub kind: ThemeKind,
     pub tabs: Vec<(&'static str, Status)>,
     pub active_tab: usize,
+    /// The tabs of the dock's strip: a name, and whether it is a shell.
+    pub dock_tabs: Vec<(&'static str, bool)>,
+    pub dock_active: usize,
+    pub dock_mode: plancia_ui::dock::Mode,
     pub nav: usize,
     pub last_pressed: Option<&'static str>,
     pub columns: Vec<Column>,
@@ -179,6 +186,9 @@ impl Default for Gallery {
             kind: ThemeKind::Dark,
             tabs: vec![("staging", Status::Ok), ("production", Status::Progress), ("lab", Status::Error)],
             active_tab: 0,
+            dock_tabs: vec![("web-7d4b9c-x2x9p", false), ("web-7d4b9c-x2x9p/proxy", true), ("payments", false)],
+            dock_active: 0,
+            dock_mode: plancia_ui::dock::Mode::Open,
             nav: 0,
             last_pressed: None,
             columns: vec![
@@ -249,6 +259,14 @@ impl Gallery {
                     self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
                 }
             }
+            Message::DockSelect(i) => self.dock_active = i,
+            Message::DockClose(i) => {
+                if i < self.dock_tabs.len() {
+                    self.dock_tabs.remove(i);
+                    self.dock_active = self.dock_active.min(self.dock_tabs.len().saturating_sub(1));
+                }
+            }
+            Message::DockMode(mode) => self.dock_mode = mode,
             Message::SelectNav(i) => self.nav = i,
             Message::Pressed(name) => self.last_pressed = Some(name),
             Message::Sort(column) => self.sort = Sort::toggled(self.sort, column),
@@ -601,13 +619,21 @@ impl Gallery {
             .into()
         }))
         .spacing(SPACE_4);
-        let tabs = self.tabs.iter().enumerate().map(|(i, (label, status))| {
-            let icon = if i % 2 == 0 { Icon::Terminal } else { Icon::ScrollText };
-            Tab::new(*label, i == self.active_tab, Message::SelectTab(i))
-                .icon(Some(icon))
-                .status(Some(*status))
-                .on_close(Some(Message::CloseTab(i)))
+        // The strip of the dock: a tab for each shell and log, with the
+        // buttons that collapse and maximise the dock at its right.
+        let tabs = self.dock_tabs.iter().enumerate().map(|(i, (label, shell))| {
+            Tab::new(*label, i == self.dock_active, Message::DockSelect(i))
+                .key(format!("dock:{i}"))
+                .icon(Some(if *shell { Icon::Terminal } else { Icon::ScrollText }))
+                .on_close(Some(Message::DockClose(i)))
         });
+        let controls = plancia_ui::dock::controls(t, self.dock_mode, Message::DockMode);
+        let said = match self.dock_mode {
+            plancia_ui::dock::Mode::Open => "The dock is open.",
+            plancia_ui::dock::Mode::Collapsed => "The dock is collapsed to this strip.",
+            plancia_ui::dock::Mode::Maximised => "The dock is maximised over the page.",
+        };
+        let dock_strip = column![widget::tab_bar(t, tabs, Some(controls)), widget::muted(t, said)].spacing(SPACE_3);
         column![
             widget::muted(
                 t,
@@ -621,7 +647,7 @@ impl Gallery {
                 widget::heading(t, "Dialog"),
                 row![widget::text_button(t, "Open dialog", Btn::Secondary, Some(Message::Dialog(true)))],
             ),
-            widget::card(t, widget::heading(t, "Tab strip"), widget::tab_bar(t, tabs, None)),
+            widget::card(t, widget::heading(t, "Dock strip"), dock_strip),
         ]
         .spacing(SPACE_4)
         .into()

@@ -381,7 +381,18 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
             ("pods", vec![Message::SelectTab(id)]),
             ("pod-detail", vec![Message::SortBy(id, 4), Message::SortBy(id, 4), Message::SelectRow(id, 0)]),
             ("pod-yaml", vec![Message::ShowDetailTab(id, DetailTab::Yaml)]),
-            ("custom-resources", vec![Message::SelectSection(id, Section::CustomResources)]),
+            // The dock under the list and the side panel: a log, then a
+            // shell in front of it; then closed again for the screens after.
+            ("dock-log", vec![Message::ShowDetailTab(id, DetailTab::Summary), Message::Browse(id, Action::OpenLogs)]),
+            ("dock-shell", vec![Message::Browse(id, Action::OpenShell)]),
+            (
+                "custom-resources",
+                vec![
+                    Message::Dock(id, crate::dock::Event::Close(1)),
+                    Message::Dock(id, crate::dock::Event::Close(2)),
+                    Message::SelectSection(id, Section::CustomResources),
+                ],
+            ),
             ("cluster", vec![Message::SelectSection(id, Section::Cluster)]),
             ("failed", vec![Message::SelectTab(failed)]),
             ("automations", vec![Message::SelectSection(failed, Section::Automations)]),
