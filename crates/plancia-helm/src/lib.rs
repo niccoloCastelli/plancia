@@ -11,9 +11,13 @@
 //! CLI ([`cli`]), which knows hooks, waits and chart repositories; it is
 //! offered when the binary is installed.
 //!
+//! What a release installed is compared with the cluster in [`live`]: how
+//! each object of the manifest stands right now.
+//!
 //! It builds on `plancia-core` for the objects and has no GUI dependency.
 
 pub mod cli;
+pub mod live;
 
 use std::io::Read;
 

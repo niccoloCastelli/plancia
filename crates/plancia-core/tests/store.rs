@@ -405,3 +405,25 @@ async fn prometheus_is_found_and_gives_a_day_of_history() {
     let bare = FakeApiServer::start(Behaviour::default()).await;
     assert_eq!(connect(&bare).await.find_prometheus().await.unwrap(), None);
 }
+
+/// A query for one object by name asks the server for that object only,
+/// and for a kind that is kept slim it still comes whole.
+#[tokio::test]
+async fn one_object_is_followed_by_its_name() {
+    let server = FakeApiServer::start(Behaviour::with_namespaces(&[("shop", "Active"), ("other", "Active")])).await;
+    let session = connect(&server).await;
+    let catalog = session.discover().await.unwrap();
+    let store = ResourceStore::new(session.client().clone(), tokio::runtime::Handle::current(), QUICK);
+    let mut mirror = Mirror::new(&store);
+    let query = Query::named(catalog.lookup("namespaces").unwrap().clone(), None, "shop");
+    assert_ne!(query, Query::new(query.kind.clone(), None, false), "it is a watch of its own");
+    let _handle = store.subscribe(query.clone());
+    mirror.until("the namespace", |mirror| mirror.is_live(&query)).await;
+    let names: Vec<&str> = mirror.lists[&query].keys().map(|key| key.name.as_str()).collect();
+    assert_eq!(names, ["shop"]);
+    let requests = server.requests();
+    assert!(
+        requests.iter().any(|r| r.contains("/api/v1/namespaces?") && r.contains("fieldSelector=metadata.name%3Dshop")),
+        "{requests:?}"
+    );
+}

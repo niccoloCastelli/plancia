@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, responsive, row, scrollable, stack, text};
+use iced::widget::{Space, column, container, responsive, row, scrollable, stack, text};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::WatchStatus;
 use plancia_core::object::age;
@@ -13,7 +13,7 @@ use plancia_helm::DiffLine;
 use plancia_ui::detail;
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
-use plancia_ui::table::{Cell, Column, ColumnWidth, Table};
+use plancia_ui::table::{Cell, Column, ColumnWidth, Table, TreeCell};
 use plancia_ui::typography::*;
 use plancia_ui::{ColorToken as T, Icon, code, drawer, empty, font, input, toast, widget};
 
@@ -249,7 +249,7 @@ impl App {
             }
             Tab::Manifest => code_of(&panel.manifest),
             Tab::History => self.helm_history(id, helm, panel),
-            Tab::Resources => self.helm_resources(id, panel),
+            Tab::Resources => self.helm_resources(id, panel, width),
         };
         let state =
             panel.history.iter().find(|entry| entry.revision == panel.revision).map(|entry| entry.status.clone());
@@ -412,39 +412,79 @@ impl App {
         .into()
     }
 
-    /// What the release installed: the objects of its manifest, each a
-    /// way to its list, where it shows live and expands.
-    fn helm_resources<'a>(&'a self, id: TabId, panel: &'a Detail) -> Element<'a, Message> {
+    /// What the release installed: the objects of its manifest as they
+    /// are in the cluster right now. A line opens into what is under it,
+    /// and a press on it leads to the list of its kind, on that object.
+    fn helm_resources<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         if panel.resources.is_empty() {
             return container(widget::muted(t, "The manifest of this revision holds no objects."))
                 .padding(SPACE_4)
                 .into();
         }
-        let rows = panel.resources.iter().map(|object| {
-            let namespace = object.namespace.clone().unwrap_or_else(|| panel.namespace.clone());
-            let key = plancia_core::ObjKey::new(Some(&namespace), &object.name);
-            let open = Message::Reveal(id, object.group.clone(), object.kind.clone(), key);
-            let name = button(text(object.name.clone()).size(UI).wrapping(Wrapping::None))
-                .padding(0)
-                .style(style::link(t))
-                .on_press(open);
-            let mut line = row![].spacing(SPACE_2).align_y(Alignment::Center);
-            if let Some(icon) = crate::icons::icon_of(&object.kind, false) {
-                line = line.push(widget::icon(t, icon, ICON_MD, T::TextSecondary));
+        let Some(live) = &panel.live else {
+            return container(widget::muted(t, "Reading the release...")).padding(SPACE_4).into();
+        };
+        // A narrow panel leaves the kind to the icon and its tooltip, and
+        // the restarts to the lists; the OOM mark shows at any width.
+        let tier = usize::from(width >= RESTARTS_COLUMN_FROM) + usize::from(width >= KIND_COLUMN_FROM);
+        let columns: &'static [Column] = RESOURCE_COLUMNS[tier].get_or_init(|| resource_columns(tier));
+        let table = Table::new(t, columns, live.len(), move |position| {
+            let Some(line) = live.line(position) else { return Vec::new() };
+            let icon = match line.container {
+                Some(_) => Icon::by_name("container"),
+                None => crate::icons::icon_of(&line.kind, line.custom),
+            };
+            let badge = match line.oom {
+                0 => None,
+                _ if line.single => Some(Cow::Borrowed("OOM")),
+                count => Some(Cow::Owned(format!("{count} OOM"))),
+            };
+            let name = Cell::Tree(TreeCell {
+                depth: line.depth,
+                toggle: line.toggle,
+                icon,
+                kind: Cow::Borrowed(line.kind.as_str()),
+                label: Cow::Borrowed(line.name.as_str()),
+                badge,
+                status: None,
+                note: false,
+            });
+            let mut cells = vec![
+                name,
+                match &line.status {
+                    Some((level, word)) => Cell::Status(status_of(*level), Cow::Borrowed(word.as_str())),
+                    None => Cell::Secondary(Cow::Borrowed("Loading\u{2026}")),
+                },
+                line.ready.as_deref().map_or(Cell::Empty, |ready| Cell::Number(Cow::Borrowed(ready))),
+            ];
+            if tier >= 1 {
+                cells.push(line.restarts.map_or(Cell::Empty, |count| Cell::Number(Cow::Owned(count.to_string()))));
             }
-            line.push(text(object.kind.clone()).size(UI).color(t.color(T::TextSecondary)).width(150))
-                .push(container(name).width(Length::Fill).clip(true))
-                .height(ROW_HEIGHT - SPACE_1)
-                .into()
-        });
-        let note =
-            widget::muted(t, "A name opens the list of its kind on that object, where it shows live and expands.");
-        scrollable(container(column![note, column(rows)].spacing(SPACE_3)).padding(SPACE_4).width(Length::Fill))
-            .direction(plancia_ui::scroll::vertical())
-            .height(Length::Fill)
-            .style(style::scroll(t))
-            .into()
+            if tier >= 2 {
+                cells.push(Cell::Secondary(Cow::Borrowed(line.kind.as_str())));
+            }
+            cells
+        })
+        .offset(live.offset)
+        .dimmed(move |position| live.line(position).is_some_and(|line| line.missing))
+        .on_toggle(move |position| Message::Helm(id, Event::Toggle(position)))
+        .on_scroll(move |offset, _| Message::Helm(id, Event::Listed(offset)))
+        .on_select(move |position| match live.line(position) {
+            Some(line) => {
+                let (group, kind, key) = line.target.clone();
+                Message::Reveal(id, group, kind, key)
+            }
+            None => Message::Helm(id, Event::Listed(live.offset)),
+        })
+        .view();
+        let note = widget::muted(t, "Live from the cluster. A row opens the list of its kind on that object.");
+        column![
+            container(note).padding(Padding { top: SPACE_3, bottom: SPACE_2, left: SPACE_4, right: SPACE_4 }),
+            table
+        ]
+        .height(Length::Fill)
+        .into()
     }
 
     /// The question the Helm section asks before a change, as a layer
@@ -517,6 +557,31 @@ impl App {
         })
     }
 }
+
+/// The panel widths from which the Resources tab has room for the
+/// restarts, and for the kind in words.
+const RESTARTS_COLUMN_FROM: f32 = 560.0;
+const KIND_COLUMN_FROM: f32 = 700.0;
+
+/// The columns of the Resources tab of a release: tier 0 for a narrow
+/// panel, 1 with the restarts, 2 with the kind too.
+pub(crate) fn resource_columns(tier: usize) -> Vec<Column> {
+    let mut columns = vec![
+        Column::new("Name", ColumnWidth::Fill(2)).at_least(190.0),
+        Column::new("Status", ColumnWidth::Fill(1)).at_least(120.0),
+        Column::new("Ready", ColumnWidth::Fixed(52.0)).right(),
+    ];
+    if tier >= 1 {
+        columns.push(Column::new("Restarts", ColumnWidth::Fixed(72.0)).right());
+    }
+    if tier >= 2 {
+        columns.push(Column::new("Kind", ColumnWidth::Fixed(132.0)));
+    }
+    columns
+}
+
+static RESOURCE_COLUMNS: [std::sync::OnceLock<Vec<Column>>; 3] =
+    [std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::OnceLock::new()];
 
 /// The columns of the release list, made once.
 static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();

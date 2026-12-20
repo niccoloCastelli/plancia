@@ -6,6 +6,13 @@
 //! sent. A release is the newest of its revisions; the revisions are
 //! decoded when they are first looked at and kept. Changing a release is
 //! handed to the `helm` CLI.
+//!
+//! While the Resources tab of a release shows, the objects of its manifest
+//! are followed live ([`live`]).
+
+pub mod live;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -81,6 +88,9 @@ pub struct Detail {
     pub offset: f32,
     pub history: Vec<HistoryEntry>,
     pub resources: Vec<ManifestObject>,
+    /// The objects of the manifest as they are in the cluster, while the
+    /// Resources tab shows.
+    pub live: Option<live::Live>,
     /// The revision the shown one is compared with, and the differences
     /// of the supplied values and of the manifest.
     pub compared: Option<(i64, Vec<DiffLine>, Vec<DiffLine>)>,
@@ -117,6 +127,10 @@ pub enum Event {
     Code(text_editor::Action),
     Fold(usize),
     Scrolled(f32),
+    /// Open or close a line of the Resources tab.
+    Toggle(usize),
+    /// The Resources tab was scrolled to this offset.
+    Listed(f32),
     Wheel(f32),
     Copy(String),
     /// Ask to roll back to a revision, to uninstall, or to upgrade.
@@ -146,6 +160,10 @@ pub enum Effect {
 
 #[derive(Debug)]
 pub struct Helm {
+    /// The store and what the cluster serves, to follow the objects of a
+    /// release.
+    store: ResourceStore,
+    catalog: ApiCatalog,
     query: Option<Query>,
     pub status: WatchStatus,
     secrets: HashMap<ObjKey, Arc<DynamicObject>>,
@@ -175,6 +193,8 @@ impl Helm {
         let (objects, status) =
             query.as_ref().and_then(|query| store.snapshot(query)).unwrap_or((Vec::new(), WatchStatus::Loading));
         let mut helm = Self {
+            store: store.clone(),
+            catalog: catalog.clone(),
             query,
             status,
             secrets: objects.into_iter().map(|object| (ObjKey::of(&object), object)).collect(),
@@ -215,6 +235,31 @@ impl Helm {
         if changed {
             self.rebuild(namespaces);
         }
+        if let Some(live) = self.detail.as_mut().and_then(|detail| detail.live.as_mut()) {
+            live.apply(updates);
+        }
+    }
+
+    /// Follow the objects of the revision shown while the Resources tab
+    /// shows them, and let them go when it does not.
+    fn sync_live(&mut self) {
+        let Some(detail) = &mut self.detail else { return };
+        if detail.tab != Tab::Resources || detail.release.is_none() {
+            detail.live = None;
+            return;
+        }
+        if detail.live.as_ref().is_some_and(|live| live.revision == detail.revision) {
+            return;
+        }
+        let before = detail.live.take();
+        detail.live = Some(live::Live::open(
+            &self.store,
+            &self.catalog,
+            &detail.namespace,
+            detail.revision,
+            &detail.resources,
+            before,
+        ));
     }
 
     fn decode(&mut self, key: &ObjKey) -> Result<Arc<Release>, String> {
@@ -278,6 +323,7 @@ impl Helm {
             })
             .collect();
         self.sync_detail(&releases);
+        self.sync_live();
     }
 
     /// The side panel follows its release: a new revision becomes the one
@@ -404,6 +450,7 @@ impl Helm {
                     offset: 0.0,
                     history: Vec::new(),
                     resources: Vec::new(),
+                    live: None,
                     compared: None,
                 });
                 self.rebuild(namespaces);
@@ -414,6 +461,7 @@ impl Helm {
                     detail.tab = tab;
                     detail.offset = 0.0;
                 }
+                self.sync_live();
             }
             Event::Computed(computed) => {
                 if let Some(detail) = &mut self.detail {
@@ -452,6 +500,16 @@ impl Helm {
             Event::Scrolled(offset) => {
                 if let Some(detail) = &mut self.detail {
                     detail.offset = offset;
+                }
+            }
+            Event::Toggle(position) => {
+                if let Some(live) = self.detail.as_mut().and_then(|detail| detail.live.as_mut()) {
+                    live.toggle(position);
+                }
+            }
+            Event::Listed(offset) => {
+                if let Some(live) = self.detail.as_mut().and_then(|detail| detail.live.as_mut()) {
+                    live.offset = offset;
                 }
             }
             Event::Wheel(pixels) => return Effect::Scroll(pixels),
