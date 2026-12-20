@@ -17,6 +17,9 @@ pub const LEFT_MENU: Region = Region("left-menu");
 pub const VIEW_HEADER: Region = Region("view-header");
 pub const TABLE: Region = Region("table");
 pub const SIDE_PANEL: Region = Region("side-panel");
+/// The pod honeycomb, on the cluster page or in a node's side panel: the
+/// arrow keys move between its cells and Enter opens one.
+pub const POD_COMB: Region = Region("pod-comb");
 /// A menu or dialog while it holds focus.
 pub const POPUP: Region = Region("popup");
 

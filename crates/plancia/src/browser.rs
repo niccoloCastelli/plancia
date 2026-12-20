@@ -219,6 +219,8 @@ pub struct Detail {
     /// show: they are hidden until asked for.
     pub data: Vec<DataEntry>,
     pub revealed: bool,
+    /// The pods of a node, as a honeycomb: for a row of the list of nodes.
+    pub pods: Option<crate::pods::PodComb>,
 }
 
 impl Detail {
@@ -268,6 +270,7 @@ impl Detail {
             events_version: None,
             data: Vec::new(),
             revealed: false,
+            pods: None,
         }
     }
 
@@ -1205,6 +1208,9 @@ pub struct Browser {
     pub modifiers: keyboard::Modifiers,
     /// The side panel is wanted: a row was pressed or Enter was.
     pub panel_open: bool,
+    /// The object to select and open in the side panel once the list
+    /// holds it: what a cell of a honeycomb was pressed for.
+    reveal: Option<ObjKey>,
     /// The tab the side panel showed last.
     detail_tab: DetailTab,
     /// The context menu of the list, while it is open.
@@ -1252,6 +1258,7 @@ impl Default for Browser {
             focus_want: None,
             modifiers: keyboard::Modifiers::default(),
             panel_open: false,
+            reveal: None,
             detail_tab: DetailTab::Summary,
             context: None,
             ask: None,
@@ -1296,6 +1303,7 @@ impl Browser {
 
     /// Stop showing a list. Its watch stops after the store's grace period.
     pub fn leave(&mut self) {
+        self.reveal = None;
         self.list = None;
         self.detail = None;
         self.panel_open = false;
@@ -1815,8 +1823,40 @@ impl Browser {
             detail.show(line.object, now);
             Effect::None
         };
+        if line.top && line.kind.is("", "Node") {
+            detail.pods = Some(Default::default());
+        }
         self.detail = Some(detail);
+        self.sync_pods();
         effect
+    }
+
+    /// Keep the honeycomb of the node in the side panel on the pods the
+    /// list holds for it: those of the namespaces chosen.
+    fn sync_pods(&mut self) {
+        let (Some(list), Some(detail)) = (&self.list, &mut self.detail) else { return };
+        if let Some(pods) = &mut detail.pods {
+            let on_node = list.pods_of_row(&detail.key);
+            pods.set(plancia_core::status::pod_cells(on_node.into_iter(), &HashMap::new()));
+        }
+    }
+
+    /// Select this object and open the side panel on it as soon as the
+    /// list on screen holds it.
+    pub fn open_when_listed(&mut self, key: ObjKey, now: i64) -> Effect {
+        self.reveal = Some(key);
+        self.settle_reveal(now)
+    }
+
+    fn settle_reveal(&mut self, now: i64) -> Effect {
+        let Some(list) = &mut self.list else { return Effect::None };
+        let Some(key) = self.reveal.take_if(|key| list.index.contains_key(key)) else { return Effect::None };
+        let line = LineId::top(key);
+        list.selection = BTreeSet::from([line.clone()]);
+        list.anchor = Some(line.clone());
+        list.current = Some(line);
+        self.panel_open = true;
+        self.sync_detail(now)
     }
 
     /// Open or close the line at a display position, and watch what its
@@ -2627,6 +2667,12 @@ impl Browser {
         }
         if changed {
             list.after_batch();
+            self.sync_pods();
+            // What a honeycomb cell asked to open may have just arrived.
+            match self.settle_reveal(now) {
+                Effect::None => {}
+                opened => effect = opened,
+            }
         }
         effect
     }

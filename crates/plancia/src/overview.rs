@@ -6,7 +6,7 @@
 //! seconds, and keeps the figures the page draws up to date. The figures
 //! themselves come from `plancia_core::status`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use plancia_core::status::{self, Capacity, Consumer, History, PodCounts, Problem};
@@ -68,6 +68,10 @@ pub struct Overview {
     pub problems: Vec<Problem>,
     /// Pods, workloads and namespaces that use the most.
     pub top: [Vec<Consumer>; 3],
+    /// The pods of the namespaces chosen for the cluster, as a honeycomb.
+    pub comb: crate::pods::PodComb,
+    /// The namespaces the honeycomb shows; none means all.
+    namespaces: BTreeSet<String>,
     dirty: bool,
 }
 
@@ -98,6 +102,8 @@ impl Overview {
             workloads: (0, 0),
             problems: Vec::new(),
             top: Default::default(),
+            comb: Default::default(),
+            namespaces: BTreeSet::new(),
             dirty: true,
         };
         overview.refresh(plancia_core::object::now());
@@ -177,9 +183,13 @@ impl Overview {
         problems.sort_by(|a, b| {
             a.trouble.cmp(&b.trouble).then_with(|| b.since.cmp(&a.since)).then_with(|| a.key.cmp(&b.key))
         });
+        let owners = status::set_owners(self.objects("ReplicaSet"));
+        let chosen = self.objects("Pod").filter(|pod| {
+            self.namespaces.is_empty() || pod.metadata.namespace.as_ref().is_some_and(|ns| self.namespaces.contains(ns))
+        });
+        let cells = status::pod_cells(chosen, &owners);
         let top = match metrics {
             Some(metrics) => {
-                let owners = status::set_owners(self.objects("ReplicaSet"));
                 let by_memory = self.by_memory;
                 let by = move |usage: &plancia_core::Usage| if by_memory { usage.memory } else { usage.cpu };
                 status::top_consumers(self.objects("Pod"), metrics, &owners, by, TOP)
@@ -188,6 +198,17 @@ impl Overview {
         };
         (self.nodes, self.cluster, self.pods, self.workloads, self.problems, self.top) =
             (nodes, cluster, pods, workloads, problems, top);
+        self.comb.set(cells);
+    }
+
+    /// The namespaces chosen for the cluster changed: the honeycomb shows
+    /// the pods of those.
+    pub fn show_namespaces(&mut self, namespaces: &BTreeSet<String>, now: i64) {
+        if self.namespaces != *namespaces {
+            self.namespaces.clone_from(namespaces);
+            self.dirty = true;
+            self.refresh(now);
+        }
     }
 
     /// Rank the top consumers by memory or by CPU.

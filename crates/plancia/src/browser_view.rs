@@ -901,6 +901,11 @@ impl App {
             detail::section(t, "Labels", detail::pairs(t, summary.labels.clone(), room, Some(&copy))),
             detail::section(t, "Annotations", detail::pairs(t, summary.annotations.clone(), room, Some(&copy))),
         ];
+        if let Some(pods) = &panel.pods {
+            // The pods on a node, each a cell; pressing one opens it.
+            let body = column![self.pod_comb_caption(pods), self.pod_comb(id, pods)].spacing(SPACE_2);
+            sections.insert(1, detail::section(t, "Pods", body));
+        }
         if !panel.ports.is_empty() {
             // The ports a pod declares, each with a way to reach it from
             // this machine, or the local address while one is open.

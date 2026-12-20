@@ -20,7 +20,7 @@ use plancia_ui::{ColorToken as T, Icon, detail, font, input};
 use crate::app::{Active, App, Appearance, Dialog, Message, REPOSITORY, WindowCmd};
 use crate::clusters::{ClusterDialog, ClusterMsg};
 use crate::icons::{action, named};
-use crate::keys::{self, CLUSTER_BAR, Command, LEFT_MENU, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
+use crate::keys::{self, CLUSTER_BAR, Command, LEFT_MENU, POD_COMB, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
 use crate::section::Section;
 use crate::view::connection_status;
 
@@ -631,7 +631,24 @@ impl App {
                         regions.push(SIDE_PANEL);
                     }
                 }
+                // The pod honeycomb, where one shows with pods in it.
+                if self.pod_comb_on_screen().is_some_and(|pods| !pods.is_empty()) {
+                    regions.push(POD_COMB);
+                }
                 regions
+            }
+        }
+    }
+
+    /// The pod honeycomb on screen: the cluster page's, or that of the
+    /// node whose summary the side panel shows.
+    pub(crate) fn pod_comb_on_screen(&self) -> Option<&crate::pods::PodComb> {
+        let tab = self.active_tab()?;
+        match &tab.overview {
+            Some(overview) => Some(&overview.comb),
+            None => {
+                let detail = tab.browser.detail.as_ref().filter(|_| tab.section.browses())?;
+                detail.pods.as_ref().filter(|_| detail.tab == crate::browser::DetailTab::Summary)
             }
         }
     }
@@ -955,6 +972,12 @@ impl App {
                 } else if region == Some(LEFT_MENU) && self.shell.nav_cursor.is_none() {
                     self.shell.nav_cursor =
                         self.active_tab().and_then(|tab| nav::selected_row(&self.sidebar_nodes(tab)));
+                } else if region == Some(POD_COMB)
+                    && let Some(id) = self.active_tab().map(|tab| tab.id)
+                    && self.pod_comb_on_screen().is_some_and(|pods| pods.state.current.is_none())
+                {
+                    // The keyboard starts on the first cell.
+                    return self.update(Message::Comb(id, plancia_ui::honeycomb::Event::Move(0)));
                 }
                 Task::none()
             }

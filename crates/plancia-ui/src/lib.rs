@@ -19,6 +19,8 @@
 //!   selected row.
 //! - [`detail`]: side panel, sections, label chips, condition list,
 //!   segmented control and a read-only code view.
+//! - [`honeycomb`]: many things of one kind as hexagon cells in the colour
+//!   of their state: the pods of a cluster or a node.
 //! - [`input`]: search field and drop-down.
 //! - [`nav`]: the accordion navigation of the sidebar.
 //! - [`menu`]: the menu, for menu bars, context menus and choosers.
@@ -36,6 +38,7 @@ pub mod drawer;
 pub mod empty;
 pub mod focus;
 pub mod font;
+pub mod honeycomb;
 pub mod icon;
 pub mod input;
 pub mod log;

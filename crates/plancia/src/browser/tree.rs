@@ -514,6 +514,16 @@ impl List {
         }
     }
 
+    /// The pods under a row of the list, through the relations that are
+    /// watched with it: the pods of a node, of a workload.
+    pub fn pods_of_row(&self, key: &ObjKey) -> Vec<&DynamicObject> {
+        let mut pods = Vec::new();
+        if let Some(object) = self.object(0, key) {
+            self.pods_under(0, object, 0, &mut pods);
+        }
+        pods.into_iter().map(|pod| &**pod).collect()
+    }
+
     /// Whether an object can be opened.
     fn opens(&self, slot: usize, object: &DynamicObject) -> bool {
         self.slots[slot].opens_blind() || !self.related(slot, object, true).is_empty()

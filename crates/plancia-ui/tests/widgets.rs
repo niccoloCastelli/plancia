@@ -829,3 +829,83 @@ fn a_tree_row_reports_its_chevron_apart_from_the_row() -> Result<(), Error> {
     assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Said::Select(2)]);
     Ok(())
 }
+
+/// The honeycomb alone, 260 pixels wide at the corner of the window, so a
+/// cell is where its grid says.
+fn comb_alone<'a>(
+    comb: &'a plancia_ui::honeycomb::Comb,
+    state: plancia_ui::honeycomb::State,
+    focused: bool,
+) -> Element<'a, plancia_ui::honeycomb::Event> {
+    let cells = plancia_ui::honeycomb::honeycomb(Theme::dark(), comb, state, focused, focused, |event| event);
+    iced::widget::container(cells).width(260).into()
+}
+
+#[test]
+fn the_honeycomb_reports_the_pointer_and_the_keyboard() {
+    use iced::keyboard::key::Named;
+    use plancia_ui::honeycomb::{Comb, Event as CombEvent, State};
+    let comb = Comb::new(gallery::comb_cells());
+    let grid = comb.grid(260.0);
+    assert_eq!((grid.columns, grid.rows()), (11, 4));
+
+    // A press opens the cell under the pointer, and the pointer over a
+    // cell is reported.
+    let moved = |position: iced::Point| [Event::Mouse(mouse::Event::CursorMoved { position })];
+    let mut ui = simulator(comb_alone(&comb, State::default(), false));
+    ui.point_at(grid.centre(11));
+    let _ = ui.simulate(iced_test::simulator::click());
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [CombEvent::Press(11), CombEvent::Hover(Some(11))]);
+    // Once it is known nothing is said while the pointer stays on the
+    // cell; leaving the comb is reported.
+    let hovered = State { hovered: Some(11), current: None };
+    let mut ui = simulator(comb_alone(&comb, hovered, false));
+    ui.point_at(grid.centre(11));
+    let _ = ui.simulate(moved(grid.centre(11)));
+    ui.point_at(iced::Point::new(600.0, 400.0));
+    let _ = ui.simulate(moved(iced::Point::new(600.0, 400.0)));
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [CombEvent::Hover(None)]);
+
+    // Without keyboard focus the keys are not the comb's.
+    let mut ui = simulator(comb_alone(&comb, State::default(), false));
+    let _ = ui.tap_key(Named::ArrowRight);
+    assert_eq!(ui.into_messages().count(), 0);
+    // With it, the first key lands on the first cell, the arrows move by
+    // one cell or one row, and Enter opens the cell the keyboard is on.
+    let key = |state: State, named: Named| {
+        let mut ui = simulator(comb_alone(&comb, state, true));
+        let _ = ui.tap_key(named);
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    let on = |current: usize| State { hovered: None, current: Some(current) };
+    assert_eq!(key(State::default(), Named::ArrowDown), [CombEvent::Move(0)]);
+    assert_eq!(key(on(0), Named::ArrowRight), [CombEvent::Move(1)]);
+    assert_eq!(key(on(1), Named::ArrowDown), [CombEvent::Move(12)]);
+    assert_eq!(key(on(12), Named::ArrowUp), [CombEvent::Move(1)]);
+    assert_eq!(key(on(12), Named::End), [CombEvent::Move(40)]);
+    assert_eq!(key(on(12), Named::Enter), [CombEvent::Open(12)]);
+    assert_eq!(key(State::default(), Named::Enter), [], "Enter on nothing opens nothing");
+}
+
+#[test]
+fn the_honeycomb_shows_its_legend_and_draws_in_both_themes() -> Result<(), Error> {
+    for kind in [ThemeKind::Dark, ThemeKind::Light] {
+        let mut gallery = Gallery { kind, ..Gallery::default() };
+        gallery.update(Message::Comb(plancia_ui::honeycomb::Event::Hover(Some(11))));
+        gallery.update(Message::Comb(plancia_ui::honeycomb::Event::Move(12)));
+        let mut ui = simulator(gallery.view());
+        for text in ["41 in 3 namespaces", "36", "1 OOM"] {
+            ui.find(text).unwrap_or_else(|_| panic!("the legend should show {text}"));
+        }
+        let name = format!("honeycomb-{}", if kind == ThemeKind::Dark { "dark" } else { "light" });
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+        for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stale.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
+                let _ = std::fs::remove_file(stale.path());
+            }
+        }
+        let snapshot = ui.snapshot(&gallery.theme().iced_theme())?;
+        assert!(snapshot.matches_image(dir.join(name))?);
+    }
+    Ok(())
+}

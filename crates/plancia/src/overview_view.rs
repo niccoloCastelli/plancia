@@ -78,6 +78,7 @@ impl App {
         vec![
             self.health_card(overview),
             self.capacity_card(overview),
+            widget::card(t, self.pod_comb_header(&overview.comb), self.pod_comb(tab.id, &overview.comb)),
             self.nodes_card(overview),
             self.problems_card(tab.id, overview),
             self.consumers_card(tab.id, overview),

@@ -323,6 +323,64 @@ pub fn pod_counts<'a>(pods: impl Iterator<Item = &'a DynamicObject>) -> PodCount
     counts
 }
 
+/// A pod as a cell of the pod honeycomb: what it is, what it belongs to
+/// and how it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodCell {
+    pub key: ObjKey,
+    /// The workload that owns the pod, as its API group, kind and key; the
+    /// pod itself when nothing owns it.
+    pub workload: (String, String, ObjKey),
+    pub level: Level,
+    /// The pod's status in the words of its list: `Running`,
+    /// `CrashLoopBackOff`.
+    pub state: String,
+    /// A container of the pod was OOM-killed.
+    pub oom: bool,
+}
+
+/// The API group of the kinds that own pods; empty for the others, the
+/// core group among them.
+fn workload_group(kind: &str) -> &'static str {
+    match kind {
+        "Deployment" | "StatefulSet" | "DaemonSet" | "ReplicaSet" => "apps",
+        "Job" | "CronJob" => "batch",
+        _ => "",
+    }
+}
+
+/// The pods as cells of the honeycomb, ordered by namespace, then by
+/// workload, so the pods of one workload sit together. `owner_of_set` is
+/// what [`set_owners`] gives; without it a Deployment's pods are grouped
+/// by their ReplicaSet.
+pub fn pod_cells<'a>(
+    pods: impl Iterator<Item = &'a DynamicObject>,
+    owner_of_set: &HashMap<ObjKey, (String, String)>,
+) -> Vec<PodCell> {
+    let mut cells: Vec<PodCell> = pods
+        .map(|pod| {
+            let (kind, key) = workload_of(pod, owner_of_set);
+            let (level, state) = match pod_status(pod) {
+                CellValue::Status { label, level } => (level, label),
+                _ => (Level::Unknown, "Unknown".to_string()),
+            };
+            PodCell {
+                key: ObjKey::of(pod),
+                workload: (workload_group(&kind).to_string(), kind, key),
+                level,
+                state,
+                oom: crate::relation::oom_killed(pod),
+            }
+        })
+        .collect();
+    cells.sort_by(|a, b| {
+        let by =
+            |cell: &'_ PodCell| (cell.key.namespace.clone(), cell.workload.2.name.clone(), cell.workload.1.clone());
+        by(a).cmp(&by(b)).then_with(|| a.key.name.cmp(&b.key.name))
+    });
+    cells
+}
+
 /// Something that uses CPU and memory: a pod, a workload or a namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Consumer {
@@ -598,5 +656,35 @@ mod tests {
         assert_eq!(history.len(), History::KEPT);
         assert_eq!((history.cpu()[0], history.memory()[0]), (10.0, 20.0));
         assert_eq!(history.span(), (History::KEPT as i64 - 1) * 15);
+    }
+
+    #[test]
+    fn pod_cells_keep_the_pods_of_a_workload_together() {
+        let killed = json!({"phase": "Running", "containerStatuses": [{"name": "main", "ready": false,
+            "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+            "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]});
+        let mut other = pod("api-0", "a", Some(("StatefulSet", "api")), running());
+        other.metadata.namespace = Some("billing".to_string());
+        let pods = [
+            pod("web-new-b", "a", Some(("ReplicaSet", "web-new")), killed),
+            pod("lonely", "a", None, running()),
+            pod("cache-0", "a", Some(("StatefulSet", "cache")), json!({"phase": "Pending"})),
+            pod("web-new-a", "a", Some(("ReplicaSet", "web-new")), running()),
+            other,
+        ];
+        let owners =
+            HashMap::from([(ObjKey::new(Some("shop"), "web-new"), ("Deployment".to_string(), "web".to_string()))]);
+        let cells = pod_cells(pods.iter(), &owners);
+        // By namespace, then by workload, then by name.
+        let names: Vec<&str> = cells.iter().map(|cell| cell.key.name.as_str()).collect();
+        assert_eq!(names, ["api-0", "cache-0", "lonely", "web-new-a", "web-new-b"]);
+        let web = &cells[4];
+        assert_eq!(web.workload, ("apps".to_string(), "Deployment".to_string(), ObjKey::new(Some("shop"), "web")));
+        assert_eq!((web.level, web.state.as_str(), web.oom), (Level::Error, "CrashLoopBackOff", true));
+        assert_eq!((cells[1].level, cells[1].state.as_str(), cells[1].oom), (Level::Progress, "Pending", false));
+        // A pod nothing owns is its own workload.
+        assert_eq!(cells[2].workload, (String::new(), "Pod".to_string(), ObjKey::new(Some("shop"), "lonely")));
+        // Without the owners of the ReplicaSets the pods group by their set.
+        assert_eq!(pod_cells(pods.iter(), &HashMap::new())[4].workload.1, "ReplicaSet");
     }
 }

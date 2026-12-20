@@ -224,6 +224,9 @@ pub enum Message {
     RankByMemory(TabId, bool),
     /// Go to the list of a kind and show this object in it.
     Reveal(TabId, String, String, ObjKey),
+    /// Something happened in the pod honeycomb of the cluster page or of
+    /// the node in the side panel.
+    Comb(TabId, plancia_ui::honeycomb::Event),
     /// Something happened in the terminal of a tab's Shell tab.
     Term(TabId, iced_term::Event),
     /// A port-forward the side panel asked for started, or could not.
@@ -539,6 +542,13 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        // The honeycomb of the cluster page shows the namespaces chosen.
+        let now = self.now;
+        for tab in &mut self.tabs {
+            if let Some(overview) = &mut tab.overview {
+                overview.show_namespaces(&tab.browser.namespaces, now);
+            }
+        }
         // The resource view may have asked for the keyboard to move.
         self.settle_focus();
         task
@@ -581,6 +591,8 @@ impl App {
             | Message::SettingsSaved(_)
             | Message::WindowResized
             | Message::Maximized(_)
+            // A menu that opens over the honeycomb takes the pointer off it.
+            | Message::Comb(_, plancia_ui::honeycomb::Event::Hover(_))
             | Message::Shell(_) => {}
             #[cfg(feature = "screenshot")]
             Message::Dev(_) => {}
@@ -916,6 +928,42 @@ impl App {
                 // The list opens filtered to the object's name.
                 tab.browser.filter.clone_from(&key.name);
                 self.update(Message::OpenKind(id, section, found))
+            }
+            Message::Comb(id, event) => {
+                use plancia_ui::honeycomb::Event;
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                // The comb on screen: the cluster page's, or the node's.
+                let pods = match &mut tab.overview {
+                    Some(overview) => Some(&mut overview.comb),
+                    None => tab.browser.detail.as_mut().and_then(|detail| detail.pods.as_mut()),
+                };
+                let Some(pods) = pods else { return Task::none() };
+                pods.state.on(event);
+                let opens = match event {
+                    Event::Hover(_) => return Task::none(),
+                    Event::Move(_) => {
+                        self.shell.focus.keyboard(crate::keys::POD_COMB);
+                        return Task::none();
+                    }
+                    Event::Press(index) => {
+                        self.shell.focus.pointer(crate::keys::POD_COMB);
+                        pods.target(index)
+                    }
+                    Event::Open(index) => pods.target(index),
+                };
+                // The pod, or the workload of a cell that stands for
+                // several; a workload of a kind that has no list gives
+                // way to its first pod.
+                let Some(targets) = opens else { return Task::none() };
+                let listed = |target: &(String, String, ObjKey)| {
+                    tab.browser.catalog().is_some_and(|catalog| catalog.find(&target.0, &target.1).is_some())
+                };
+                let Some((group, kind, key)) = targets.into_iter().find(listed) else { return Task::none() };
+                let shown = self.update(Message::Reveal(id, group, kind, key.clone()));
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return shown };
+                // The side panel opens on it once its list holds it.
+                let effect = tab.browser.open_when_listed(key, self.now);
+                Task::batch([shown, self.run(id, effect)])
             }
             Message::Term(id, event) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {

@@ -3282,6 +3282,103 @@ fn the_cluster_page_shows_health_capacity_problems_and_consumers() {
     assert!(app.tab(id).unwrap().overview.is_none());
 }
 
+/// The pod honeycomb: every pod of the cluster a cell on the cluster
+/// page, following the namespaces chosen; a cell opens its pod in the side
+/// panel; and a node's side panel shows the pods on the node.
+#[test]
+fn the_pod_honeycomb_shows_the_pods_and_opens_them() {
+    use plancia_ui::honeycomb::Event as Cell;
+    let runtime = Runtime::new().unwrap();
+    let extra = json!({"metadata": {"name": "lonely", "namespace": "other", "uid": "pod-lonely"},
+        "spec": {"nodeName": "node-01", "containers": [{"name": "main", "image": "web:1"}]},
+        "status": {"phase": "Pending"}});
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster().with_object("pods", extra)));
+    let (mut app, id) = connected(&runtime, &server);
+    fn comb(app: &App) -> &crate::pods::PodComb {
+        &app.tabs[0].overview.as_ref().expect("the cluster page watches").comb
+    }
+    pump(&runtime, &mut app, id, "the pods", |app| {
+        let overview = app.tabs[0].overview.as_ref().unwrap();
+        overview.is_live("Node") && overview.is_live("Pod") && overview.is_live("ReplicaSet")
+    });
+    // By namespace, then by workload: the OOM-killed pod is the solid cell.
+    let cells = |app: &App| -> Vec<(String, bool)> {
+        comb(app).comb.marks().iter().map(|mark| (mark.name.clone(), mark.solid)).collect()
+    };
+    let named = |names: &[(&str, bool)]| -> Vec<(String, bool)> {
+        names.iter().map(|(name, solid)| (name.to_string(), *solid)).collect()
+    };
+    assert_eq!(
+        cells(&app),
+        named(&[("lonely", false), ("backup-1-x", false), ("web-new-a", false), ("web-new-b", true)])
+    );
+    shows(&app, &["Pods", "4 in 2 namespaces", "1 OOM"]);
+    picture(&app, "honeycomb-overview");
+    // It is a part of the window the keyboard can go to.
+    assert!(app.shell.focus.order().contains(&crate::keys::POD_COMB));
+
+    // The caption and the cells follow the namespaces chosen.
+    choose(&mut app, id, &["shop"]);
+    assert_eq!(cells(&app), named(&[("backup-1-x", false), ("web-new-a", false), ("web-new-b", true)]));
+    shows(&app, &["3 in 1 namespace"]);
+    choose(&mut app, id, &[]);
+    shows(&app, &["4 in 2 namespaces"]);
+
+    // The keyboard moves between the cells, and shows where it is.
+    let _ = app.update(Message::Comb(id, Cell::Move(3)));
+    assert!(app.shell.focus.shows_ring(crate::keys::POD_COMB));
+    assert_eq!(comb(&app).state.current, Some(3));
+    // The pointer on a cell does not close an open menu.
+    let _ = app.update(Message::Menu(Some(0)));
+    let _ = app.update(Message::Comb(id, Cell::Hover(None)));
+    assert_eq!(app.menu, Some(0));
+    let _ = app.update(Message::Menu(None));
+
+    // Enter on a cell opens its pod: the list of pods, filtered to it,
+    // with the side panel on it.
+    let _ = app.update(Message::Comb(id, Cell::Open(3)));
+    pump_live(&runtime, &mut app, id);
+    read_detail(&runtime, &mut app, id);
+    let browser = &app.tab(id).unwrap().browser;
+    assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
+    assert_eq!((list(&app, id).kind.kind.as_str(), names_of_rows(&app, id)), ("Pod", vec!["web-new-b".to_string()]));
+    assert!(browser.panel_open);
+    assert_eq!(browser.detail.as_ref().map(|detail| detail.key.clone()), Some(ObjKey::new(Some("shop"), "web-new-b")));
+
+    // A node's side panel has the pods on the node, of the namespaces chosen.
+    let _ = app.update(Message::CloseDetail(id));
+    let _ = app.update(Message::SetFilter(id, String::new()));
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    pump(&runtime, &mut app, id, "the pods of the nodes", |app| {
+        list(app, id).pods_of_row(&ObjKey::new(None, "node-00")).len() == 3
+    });
+    select_row(&runtime, &mut app, id, 0);
+    let on_node = |app: &App| -> Vec<String> {
+        let pods = app.tabs[0].browser.detail.as_ref().and_then(|detail| detail.pods.as_ref()).expect("a comb");
+        pods.comb.marks().iter().map(|mark| mark.name.clone()).collect()
+    };
+    assert_eq!(on_node(&app), ["backup-1-x", "web-new-a", "web-new-b"]);
+    shows(&app, &["Pods", "3 in 1 namespace", "1 OOM"]);
+    picture(&app, "honeycomb-node");
+    assert!(app.shell.focus.order().contains(&crate::keys::POD_COMB));
+    // The comb follows the cluster: the pod heals, and nothing is solid.
+    let mut healed = server_pod("web-new-b");
+    healed["status"] = json!({"phase": "Running", "containerStatuses": [
+        {"name": "main", "ready": true, "restartCount": 7, "state": {"running": {}}}]});
+    server.apply("pods", healed);
+    pump(&runtime, &mut app, id, "the healed pod", |app| {
+        let pods = app.tabs[0].browser.detail.as_ref().and_then(|detail| detail.pods.as_ref()).unwrap();
+        pods.comb.solid() == 0
+    });
+    hides(&app, &["1 OOM"]);
+    // A press on a cell goes to that pod.
+    let _ = app.update(Message::Comb(id, Cell::Press(1)));
+    pump_live(&runtime, &mut app, id);
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().expect("the pod in the side panel");
+    assert_eq!((detail.kind.kind.as_str(), detail.key.name.as_str()), ("Pod", "web-new-a"));
+    assert!(detail.pods.is_none(), "a pod has no honeycomb");
+}
+
 fn names_of_rows(app: &App, id: TabId) -> Vec<String> {
     names(app, id, 10)
 }

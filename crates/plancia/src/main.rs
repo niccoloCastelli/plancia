@@ -20,6 +20,7 @@ mod icons;
 mod keys;
 mod overview;
 mod overview_view;
+mod pods;
 mod runner;
 mod section;
 mod shell;

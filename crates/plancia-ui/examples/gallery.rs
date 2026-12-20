@@ -19,7 +19,9 @@ use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Sort, Table};
 use plancia_ui::widget::{self, Field, NavItem, Tab};
-use plancia_ui::{ColorToken as T, Icon, Status, Theme, ThemeKind, confirm, drawer, font, input, picker, toast};
+use plancia_ui::{
+    ColorToken as T, Icon, Status, Theme, ThemeKind, confirm, drawer, font, honeycomb, input, picker, toast,
+};
 
 pub const NAV: [&str; 10] = [
     "Badges",
@@ -104,6 +106,33 @@ pub enum Message {
     GroupToggle(&'static str),
     /// Select an item of the accordion.
     GroupItem(&'static str),
+    /// Something happened in the pod honeycomb.
+    Comb(honeycomb::Event),
+}
+
+/// The pods of the honeycomb on the Badges page: the 41 of the design
+/// system, in three namespaces, one of them OOM-killed.
+pub fn comb_cells() -> Vec<honeycomb::Cell> {
+    (0..41)
+        .map(|at| {
+            let (status, state, solid) = match at {
+                6 | 32 => (Status::Warning, "Running, 4 restarts", false),
+                11 => (Status::Error, "CrashLoopBackOff, OOM-killed", true),
+                14 => (Status::Progress, "Pending", false),
+                21 => (Status::Inactive, "Completed", false),
+                _ => (Status::Ok, "Running", false),
+            };
+            let (context, group) = [("payments", "api"), ("search", "indexer"), ("shop", "web")][at * 3 / 41];
+            honeycomb::Cell {
+                name: format!("{group}-7d4b9c-{at:02}"),
+                context: context.to_string(),
+                state: state.to_string(),
+                status,
+                solid,
+                group: group.to_string(),
+            }
+        })
+        .collect()
 }
 
 pub struct Gallery {
@@ -138,6 +167,10 @@ pub struct Gallery {
     pub starred: Vec<&'static str>,
     pub groups_open: Vec<&'static str>,
     pub group_item: &'static str,
+    pub comb: honeycomb::Comb,
+    pub comb_state: honeycomb::State,
+    /// The cell of the honeycomb that was opened last.
+    pub comb_opened: Option<usize>,
 }
 
 impl Default for Gallery {
@@ -177,6 +210,9 @@ impl Default for Gallery {
             starred: vec!["staging"],
             groups_open: vec!["Workloads"],
             group_item: "Pods",
+            comb: honeycomb::Comb::new(comb_cells()),
+            comb_state: honeycomb::State::default(),
+            comb_opened: None,
         }
     }
 }
@@ -275,6 +311,12 @@ impl Gallery {
                     && !self.groups_open.contains(group)
                 {
                     self.groups_open.push(group);
+                }
+            }
+            Message::Comb(event) => {
+                self.comb_state.on(event);
+                if let honeycomb::Event::Press(index) | honeycomb::Event::Open(index) = event {
+                    self.comb_opened = Some(index);
                 }
             }
             Message::Star(i) => {
@@ -743,9 +785,33 @@ impl Gallery {
             widget::chip(t, "current"),
         ]
         .spacing(SPACE_4);
+        // The pod honeycomb: a cell for each pod, the OOM-killed one solid.
+        let caption = row![
+            widget::heading(t, "Pods"),
+            iced::widget::Space::new().width(Length::Fill),
+            iced::widget::text("41 in 3 namespaces").size(plancia_ui::typography::UI).color(t.color(T::Text)),
+        ];
+        let opened = match self.comb_opened.and_then(|index| self.comb.mark(index)) {
+            Some(mark) => format!("Opened: {}", mark.name),
+            None => "Press a cell, or move with the arrow keys and press Enter.".to_string(),
+        };
+        let comb = column![
+            honeycomb::honeycomb(
+                t,
+                &self.comb,
+                self.comb_state,
+                true,
+                self.comb_state.current.is_some(),
+                Message::Comb
+            ),
+            honeycomb::legend(t, &self.comb, Status::label, (Icon::OomKilled, "OOM")),
+            widget::muted(t, opened),
+        ]
+        .spacing(SPACE_2);
         column![
             widget::card(t, widget::heading(t, "Status vocabulary"), generic),
             widget::card(t, widget::heading(t, "With specific labels"), specific),
+            container(widget::card(t, caption, comb)).width(300),
         ]
         .spacing(SPACE_4)
         .into()
