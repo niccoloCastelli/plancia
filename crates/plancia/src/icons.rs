@@ -128,10 +128,6 @@ pub fn kind_icon(kind: &str) -> Option<Icon> {
     kind_icon_name(kind).and_then(Icon::by_name)
 }
 
-/// The file name of the icon of a part of an object: a listener of a
-/// Gateway.
-pub const PART: &str = "ear";
-
 /// The icon of any kind: its own, or the generic one for a custom
 /// resource kind or for a built-in kind without one.
 pub fn icon_of(kind: &str, custom: bool) -> Option<Icon> {
@@ -184,6 +180,5 @@ mod tests {
         assert_eq!(kind_icon("HTTPRoute"), Some(Icon::Split));
         assert_eq!(kind_icon("Kustomization"), Some(Icon::Blocks));
         assert_eq!(kind_icon("ClusterIssuer"), Some(Icon::Stamp));
-        assert_eq!(named(PART), Some(Icon::Ear));
     }
 }

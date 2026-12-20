@@ -218,14 +218,15 @@ pub(crate) fn since(condition: Option<&Value>) -> Option<i64> {
     condition.and_then(|c| c["lastTransitionTime"].as_str()).and_then(parse_time)
 }
 
-/// A condition as a fact: `True` reads as its name with the level `good`,
+/// A condition as a fact: `True` reads as Yes with the level `good`,
 /// `False` as its reason (or `Not <name>`) with the level `bad`, with
-/// the controller's message after it.
+/// the controller's message after it. The label already names the
+/// condition, so a condition that holds does not repeat it.
 pub(crate) fn condition_fact(label: &str, found: Option<&Value>, good: Level, bad: Level) -> Option<Fact> {
     let said = message(found);
     let with = |word: &str| if said.is_empty() { word.to_string() } else { format!("{word}: {said}") };
     match state(found)? {
-        "True" => Some(Fact::status(label, good, label.to_string())),
+        "True" => Some(Fact::status(label, good, "Yes")),
         "False" => {
             let word = match reason(found) {
                 "" => format!("Not {}", label.to_lowercase()),
@@ -292,7 +293,7 @@ pub(crate) mod tests {
         assert!(holds(&it, "Ready") && !holds(&it, "Programmed") && !holds(&it, "Missing"));
         assert_eq!(since(condition(&it, "Ready")), parse_time("2026-12-01T00:00:00Z"));
         let fact = |kind| condition_fact(kind, condition(&it, kind), Level::Ok, Level::Error);
-        assert_eq!(fact("Ready"), Some(Fact::status("Ready", Level::Ok, "Ready")));
+        assert_eq!(fact("Ready"), Some(Fact::status("Ready", Level::Ok, "Yes")));
         assert_eq!(
             fact("Programmed"),
             Some(Fact::status("Programmed", Level::Error, "AddressNotAssigned: no address"))

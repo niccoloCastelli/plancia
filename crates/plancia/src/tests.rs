@@ -298,6 +298,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             "Workloads",
             "Config",
             "Network",
+            "Gateway API",
             "Storage",
             "Namespaces",
             "Events",
@@ -305,7 +306,6 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             "Argo CD",
             "Flux",
             "cert-manager",
-            "Gateway API",
             "Autoscaling",
             "Access Control",
             "Custom Resources",
@@ -1340,7 +1340,10 @@ fn one_namespace_choice_drives_every_namespaced_list() {
     shows(&app, &["16", "2 namespaces"]);
     let browser = &app.tab(id).unwrap().browser;
     assert_eq!(browser.count(&kind("pods")), Some(16));
-    assert_eq!(browser.count(&kind("deployments")), None, "a kind nobody watches has no count");
+    // The overview's watch of every namespace is still running: the
+    // Deployments are counted from it, in the chosen namespaces.
+    assert_eq!(browser.count(&kind("deployments")), Some(1), "one of the two is in a chosen namespace");
+    assert_eq!(browser.count(&kind("secrets")), None, "a kind nobody watches has no count");
 
     // Another namespaced kind reads the same choice without being told.
     let _ = app.update(Message::OpenKind(id, Section::Workloads, kind("deployments")));

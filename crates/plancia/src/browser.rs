@@ -30,6 +30,8 @@ mod tree;
 
 pub use related::Related;
 
+#[cfg(test)]
+pub use tree::EVERYWHERE_NOTE;
 pub use tree::{LineId, LineRef, NOTE};
 
 impl List {
@@ -1385,7 +1387,7 @@ impl Browser {
         }
         let store = self.store.as_ref()?;
         // Either kind of watch will do for counting.
-        [true, false].into_iter().find_map(|metadata_only| {
+        let chosen = [true, false].into_iter().find_map(|metadata_only| {
             let scope = Scope::new(kind, &self.namespaces, metadata_only);
             let mut total = 0;
             for query in &scope.queries {
@@ -1395,6 +1397,21 @@ impl Browser {
                 }
             }
             Some(total)
+        });
+        // A kind watched in every namespace beside the choice (the routes
+        // under an open Gateway) is counted from that watch, in the
+        // chosen namespaces: the count is of what its list would show.
+        chosen.or_else(|| {
+            [true, false].into_iter().find_map(|metadata_only| {
+                let everywhere = plancia_core::Query::new(kind.clone(), None, metadata_only);
+                let keeps = |namespace: Option<&str>| {
+                    self.namespaces.is_empty() || namespace.is_none_or(|namespace| self.namespaces.contains(namespace))
+                };
+                match store.count(&everywhere, keeps)? {
+                    (count, WatchStatus::Live) => Some(count),
+                    _ => None,
+                }
+            })
         })
     }
 

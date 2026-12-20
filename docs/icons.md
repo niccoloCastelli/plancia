@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (126): the icons of the design system's set, all from the
+Lucide (125): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -236,8 +236,11 @@ carrying its contents out.
 
 ### Flux, cert-manager, Gateway API and autoscalers
 
-These sections came after 1.0, and their icons with them: nineteen from
-Lucide and `gateway`, drawn for Plancia.
+These sections came after 1.0, and their icons with them: eighteen from
+Lucide and `gateway`, drawn for Plancia. A listener of a Gateway, a line
+of the tree that is a part of its Gateway and not an object, has no icon,
+as the rows of a list have none; `ear`, bundled for it at first, was
+dropped again after the design review.
 
 | Use | Icon |
 |---|---|
@@ -264,7 +267,6 @@ Lucide and `gateway`, drawn for Plancia.
 | GatewayClass | signpost |
 | HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute | split |
 | ReferenceGrant | ticket |
-| Listener of a Gateway (a line of the tree) | ear |
 | Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
 | TriggerAuthentication, ClusterTriggerAuthentication | key-square |
 
