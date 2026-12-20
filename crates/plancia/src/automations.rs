@@ -837,7 +837,9 @@ impl Automations {
                 batch.told = true;
                 let summary = batch.state.summary();
                 let kind = if summary.succeeded() { toast::Kind::Success } else { toast::Kind::Failure };
-                let said = format!("{} on {} resources: {summary}.", batch.automation, summary.total());
+                // The words of the batch's head: the kind, once.
+                let on = batch_on(batch.items.iter().map(|item| item.target.as_str()));
+                let said = format!("{} on {on}: {summary}.", batch.automation);
                 self.toasts.push(kind, said, now);
             }
         }
@@ -874,6 +876,13 @@ impl Automations {
             .and_then(|()| std::fs::write(&file, serde_json::to_string(&plan).unwrap_or_default()))
             .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
         let terminal = Terminal::start(vec!["--run-plan".to_string(), file.to_string_lossy().into_owned()]);
+        // A run without its terminal has no process: it would show as
+        // running for ever. (Tests start no processes, and end their
+        // runs themselves.)
+        if terminal.is_none() && !cfg!(test) {
+            let _ = std::fs::remove_file(&file);
+            return Err("cannot start the terminal the run shows in".to_string());
+        }
         let record = plan.record.clone();
         self.runs.insert(0, Run { id, plan, record, terminal, ended: false, started: now, stopping: None });
         Ok(id)
@@ -1347,10 +1356,7 @@ command: [dump, \"{{ params.file }}\"]
         assert!(batch.state.is_done());
         assert_eq!(batch.state.summary().to_string(), "4 succeeded, 2 failed, 1 stopped");
         let said: Vec<_> = model.toasts.shown().iter().map(|toast| (toast.kind, toast.text.clone())).collect();
-        assert_eq!(
-            said,
-            [(toast::Kind::Failure, "Dump on 7 resources: 4 succeeded, 2 failed, 1 stopped.".to_string())]
-        );
+        assert_eq!(said, [(toast::Kind::Failure, "Dump on 7 Pods: 4 succeeded, 2 failed, 1 stopped.".to_string())]);
         model.tick(13);
         model.tick(14);
         assert_eq!(model.toasts.shown().len(), 1, "said once");
@@ -1395,7 +1401,7 @@ command: [dump, \"{{ params.file }}\"]
         assert_eq!(model.runs.len(), 5, "the one that waited was not started");
         assert!(model.runs.iter().all(|run| run.ended));
         let said: Vec<_> = model.toasts.shown().iter().map(|toast| toast.text.clone()).collect();
-        assert_eq!(said, ["Dump on 6 resources: 1 succeeded, 5 stopped."]);
+        assert_eq!(said, ["Dump on 6 Pods: 1 succeeded, 5 stopped."]);
         // The stopped runs record themselves a moment later.
         for run in model.runs.iter().filter(|run| run.plan.target.as_deref() != Some("Pod shop/db-0")) {
             let mut record = Record::start(&run.plan, 10);

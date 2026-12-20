@@ -5117,7 +5117,7 @@ fn an_automation_runs_on_every_selected_pod_each_with_its_own_run() {
     let head = tab.automations.run_lines().remove(0);
     assert!(head.stopping && head.state == State::Running);
     shows(&app, &["Stopping", "On 8 Pods: 8 stopped."]);
-    shows_notice(&app, "Environment on 8 resources: 8 stopped.");
+    shows_notice(&app, "Environment on 8 Pods: 8 stopped.");
     let before = tab.automations.runs.len();
     drive(&mut app, |ui| ui.click("Stop all").map(drop));
     assert_eq!(app.tab(id).unwrap().automations.runs.len(), before, "a disabled button");
@@ -5299,12 +5299,23 @@ fn the_runs_view_renders_in_both_themes() -> Result<(), Error> {
             ("runs-running", vec![Message::Automations(id, Event::Open(Shown::Batch(running.clone())))]),
             ("runs-over", vec![Message::Automations(id, Event::Open(Shown::Batch(over)))]),
             ("runs-recorded", vec![Message::Automations(id, Event::Open(recorded.shown))]),
-            ("runs-single", vec![Message::Automations(id, Event::Open(Shown::Live(single)))]),
+            // A run by itself, stopped a moment ago: tests start no
+            // process, so a run that goes on has no terminal to draw.
+            (
+                "runs-single",
+                vec![
+                    Message::Automations(id, Event::Open(Shown::Live(single))),
+                    Message::Automations(id, Event::Stop(single)),
+                ],
+            ),
             ("edit-cluster", vec![Message::Shell(crate::shell::Msg::Cluster(edit))]),
         ];
         for (name, messages) in screens {
             for message in messages {
                 let _ = app.update(message);
+            }
+            if name == "runs-single" {
+                shows(&app, &["Stopping", "The run was stopped. Its record follows in a moment."]);
             }
             let mut ui = simulator(&app);
             let snapshot = ui.snapshot(&app.iced_theme())?;
@@ -5355,7 +5366,9 @@ fn the_runs_view_renders_in_both_themes() -> Result<(), Error> {
         let tab = app.tab(id).unwrap();
         assert_eq!(tab.automations.batches[0].state.summary().to_string(), "3 succeeded, 1 failed");
         assert_eq!(tab.automations.batches[1].state.summary().to_string(), "1 succeeded, 4 running, 1 waiting");
-        assert!(tab.automations.runs.iter().any(|run| run.id == single && !run.ended));
+        // The run by itself was stopped for its picture: it said so,
+        // with Stop disabled, over the line that its record follows.
+        assert!(tab.automations.runs.iter().any(|run| run.id == single && run.ended));
     }
     Ok(())
 }

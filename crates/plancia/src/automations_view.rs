@@ -454,7 +454,13 @@ impl App {
                 Some(terminal) => {
                     iced_term::TerminalView::show(&terminal.term).map(move |event| Message::Term(id, event))
                 }
-                None => widget::muted(t, "The run was stopped. Its record follows in a moment."),
+                // Without its terminal a run was stopped: what it recorded
+                // follows while it is stopping, and takes this place.
+                None if model.is_stopping(run) => {
+                    widget::muted(t, "The run was stopped. Its record follows in a moment.")
+                }
+                None if run.ended => widget::muted(t, "The run was stopped. It recorded nothing of how it ended."),
+                None => widget::muted(t, "This run has no terminal to show."),
             };
             return column![
                 head(run.plan.automation.clone(), run.plan.place(), run.plan.command_line(), state, buttons),
