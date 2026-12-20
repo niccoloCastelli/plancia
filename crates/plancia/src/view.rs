@@ -12,7 +12,7 @@ use plancia_ui::typography::*;
 use plancia_ui::widget::{self, Field};
 use plancia_ui::{ColorToken as T, Icon, Status, Theme, chrome, font};
 
-use crate::app::{App, ClusterTab, Message, Namespaces};
+use crate::app::{Active, App, ClusterTab, Message, Namespaces};
 use crate::section::Section;
 use crate::shell::{Msg, Zoom, star_id};
 
@@ -86,9 +86,10 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let _timer = crate::devtools::view_timer();
         let t = self.theme();
-        let body = match self.active_tab() {
-            Some(tab) => self.cluster_view(tab),
-            None => self.catalog_view(),
+        let body = match (self.active, self.active_tab()) {
+            (Active::Fleet, _) => self.fleet_view(),
+            (_, Some(tab)) => self.cluster_view(tab),
+            (_, None) => self.catalog_view(),
         };
         let page = column![self.title_bar(), row![self.rail(), widget::divider_v(t), body].height(Length::Fill)];
         let base = container(page).width(Length::Fill).height(Length::Fill).style(style::app_bg(t));
@@ -256,7 +257,7 @@ impl App {
         self.with_namespace_menu(tab, row![sidebar, widget::divider_v(t), page].height(Length::Fill).into())
     }
 
-    fn page<'a>(&'a self, content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
+    pub(crate) fn page<'a>(&'a self, content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
         scrollable(content.spacing(SPACE_4).padding(SPACE_5).width(Length::Fill))
             .direction(plancia_ui::scroll::vertical())
             .width(Length::Fill)

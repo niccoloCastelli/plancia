@@ -64,6 +64,9 @@ impl App {
             1 => vec![
                 MenuItem::checked("Clusters", self.active == Active::Catalog, Message::ShowCatalog)
                     .with_icon(named(action::CATALOG)),
+                MenuItem::checked("Fleet", self.active == Active::Fleet, Message::Fleet(crate::fleet::Event::Show))
+                    .with_icon(named(action::FLEET))
+                    .with_shortcut(keys::keys_of(Command::Fleet)),
                 MenuItem::checked(
                     "Collapse left menu",
                     self.settings.sidebar_collapsed,
@@ -232,6 +235,9 @@ impl App {
     /// The window's title: the cluster, a middle dot, then the view, e.g.
     /// "dev · Pods". "Plancia" on the Clusters page.
     pub fn window_title(&self) -> String {
+        if self.active == Active::Fleet {
+            return "Plancia \u{b7} Fleet".to_string();
+        }
         let Some(tab) = self.active_tab() else { return "Plancia".to_string() };
         let view = match tab.browser.current_kind().filter(|_| tab.section.browses()) {
             Some(kind) => tab
@@ -286,6 +292,9 @@ impl App {
         let actions = ClusterBarActions {
             on_home: Message::ShowCatalog,
             home_active: self.active == Active::Catalog,
+            on_fleet: Some(Message::Fleet(crate::fleet::Event::Show)),
+            fleet_active: self.active == Active::Fleet,
+            fleet_shortcut: keys::keys_of(Command::Fleet),
             on_add: Some(Message::ImportKubeconfig),
             on_settings: Some(Message::ShowDialog(Some(Dialog::Settings))),
             settings_shortcut: keys::keys_of(Command::Settings),
@@ -918,6 +927,7 @@ impl App {
                 | Message::Open(_)
                 | Message::SelectTab(_)
                 | Message::ShowCatalog
+                | Message::Fleet(_)
                 | Message::Menu(Some(_))
                 | Message::RailMenu(Some(_))
                 | Message::ShowDialog(_)
@@ -928,7 +938,11 @@ impl App {
             return;
         }
         let region = match message {
-            Message::Open(_) | Message::SelectTab(_) | Message::ShowCatalog | Message::RailMenu(Some(_)) => CLUSTER_BAR,
+            Message::Open(_)
+            | Message::SelectTab(_)
+            | Message::ShowCatalog
+            | Message::Fleet(crate::fleet::Event::Show)
+            | Message::RailMenu(Some(_)) => CLUSTER_BAR,
             Message::SelectSection(..) | Message::OpenKind(..) | Message::ToggleGroup(_) => LEFT_MENU,
             _ => return,
         };
@@ -1223,6 +1237,7 @@ impl App {
                 self.shell.from_keyboard = false;
                 self.run_dock(id, effect)
             }
+            Command::Fleet => self.update(Message::Fleet(crate::fleet::Event::Show)),
             Command::ToggleSidebar => self.update_shell(Msg::ToggleSidebar),
             Command::ZoomIn => self.update_shell(Msg::Zoom(Zoom::In)),
             Command::ZoomOut => self.update_shell(Msg::Zoom(Zoom::Out)),

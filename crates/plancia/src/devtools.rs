@@ -53,6 +53,10 @@
 //!   list and shows that tab of its side panel, or asks Argo CD for that
 //!   as the buttons do (a sync is confirmed as the dialog offers it);
 //!   `PLANCIA_WAIT` then says when the picture is taken.
+//! - `PLANCIA_SHOW=fleet` shows the fleet page once the first cluster tab
+//!   knows what its cluster serves; `PLANCIA_FLEET=<context,context>`
+//!   opens those contexts beside it first. The picture is taken after
+//!   `PLANCIA_WAIT` (four seconds unless said).
 //! - `PLANCIA_RANGE=1h|6h|24h|7d` starts with that range chosen for the
 //!   charts of Prometheus.
 //! - `PLANCIA_PALETTE=<text>` opens the command palette and types that
@@ -507,6 +511,19 @@ mod enabled {
         match msg {
             Msg::Show(tab) => {
                 let shown = env("PLANCIA_SHOW").unwrap_or_default();
+                // `PLANCIA_SHOW=fleet`: the fleet page, with the contexts
+                // of `PLANCIA_FLEET` opened beside the first one.
+                if shown == "fleet" {
+                    static SHOWN: AtomicBool = AtomicBool::new(false);
+                    if SHOWN.swap(true, Ordering::Relaxed) {
+                        return Task::none();
+                    }
+                    let others: Vec<String> =
+                        env("PLANCIA_FLEET").iter().flat_map(|v| v.split(',')).map(str::to_string).collect();
+                    let open = others.into_iter().map(|context| Task::done(Message::Open(context)));
+                    let show = Task::done(Message::Fleet(crate::fleet::Event::Show));
+                    return Task::batch(open).chain(show).chain(later(wait(4000), Msg::Capture));
+                }
                 let (section, kind) = shown.split_once('/').unwrap_or((&shown, ""));
                 let plain = |label: &str| label.to_lowercase().replace(' ', "");
                 let Some(section) = Section::ALL.into_iter().find(|s| plain(s.label()) == plain(section)) else {

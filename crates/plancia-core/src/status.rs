@@ -165,6 +165,21 @@ pub fn in_namespaces(chosen: &BTreeSet<String>, namespace: Option<&str>) -> bool
     chosen.is_empty() || namespace.is_none_or(|namespace| chosen.contains(namespace))
 }
 
+/// Whether a pod stays pending: it was not scheduled, or none of its
+/// containers was started.
+fn stays_pending(pod: &DynamicObject) -> bool {
+    text(&pod.data, "/status/phase") == "Pending"
+        && matches!(pod_status(pod), CellValue::Status { label, level: Level::Progress } if label == "Pending")
+}
+
+/// Whether a pod is failing: its status is an error (`CrashLoopBackOff`,
+/// `ImagePullBackOff`, `Error` and the like) or it stays pending. These
+/// are the pods the problems of the cluster page list, apart from the
+/// OOM kills, which are counted on their own.
+pub fn pod_failing(pod: &DynamicObject) -> bool {
+    matches!(pod_status(pod), CellValue::Status { level: Level::Error, .. }) || stays_pending(pod)
+}
+
 /// The problems of the pods: OOM kills, crash loops, images that cannot
 /// be pulled, pods that stay pending. `metrics` adds what an OOM-killed
 /// container uses now.
@@ -220,10 +235,7 @@ pub fn pod_problems<'a>(pods: impl Iterator<Item = &'a DynamicObject>, metrics: 
                 _ => {}
             }
         }
-        if text(&pod.data, "/status/phase") == "Pending"
-            && let CellValue::Status { label, level: Level::Progress } = pod_status(pod)
-            && label == "Pending"
-        {
+        if stays_pending(pod) {
             let since = pod.metadata.creation_timestamp.as_ref().map(|time| time.0.as_second());
             found.push(problem(Trouble::Pending, "not scheduled or not started".to_string(), since));
         }
@@ -310,6 +322,9 @@ pub struct PodCounts {
     pub error: usize,
     pub done: usize,
     pub oom: usize,
+    /// The pods that are failing ([`pod_failing`]): those in error and
+    /// those that stay pending.
+    pub failing: usize,
 }
 
 pub fn pod_counts<'a>(pods: impl Iterator<Item = &'a DynamicObject>) -> PodCounts {
@@ -318,6 +333,9 @@ pub fn pod_counts<'a>(pods: impl Iterator<Item = &'a DynamicObject>) -> PodCount
         counts.total += 1;
         if crate::relation::oom_killed(pod) {
             counts.oom += 1;
+        }
+        if pod_failing(pod) {
+            counts.failing += 1;
         }
         match pod_status(pod) {
             CellValue::Status { level: Level::Ok, .. } => counts.ok += 1,
@@ -328,6 +346,46 @@ pub fn pod_counts<'a>(pods: impl Iterator<Item = &'a DynamicObject>) -> PodCount
         }
     }
     counts
+}
+
+/// How a cluster is doing, in the few figures that tell one cluster from
+/// another at a glance: its nodes, the pods that fail, the OOM kills and
+/// how full it is. The cluster page and the fleet page read the same.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Health {
+    pub nodes: usize,
+    /// Nodes whose `Ready` condition is not true.
+    pub not_ready: usize,
+    /// Nodes that take no new pods.
+    pub cordoned: usize,
+    /// The pods, of the namespaces the caller counted.
+    pub pods: PodCounts,
+    /// The nodes added up.
+    pub capacity: Capacity,
+}
+
+impl Health {
+    /// From the capacity of every node ([`node_capacities`]) and the
+    /// count of the pods ([`pod_counts`]).
+    pub fn of(nodes: &[Capacity], pods: PodCounts) -> Self {
+        Self {
+            nodes: nodes.len(),
+            not_ready: nodes.iter().filter(|node| !node.ready).count(),
+            cordoned: nodes.iter().filter(|node| node.cordoned).count(),
+            pods,
+            capacity: cluster_capacity(nodes),
+        }
+    }
+
+    pub fn ready(&self) -> usize {
+        self.nodes - self.not_ready
+    }
+
+    /// How much is wrong: the nodes that are not ready, the pods that
+    /// fail and the pods that were OOM-killed. Nothing wrong is 0.
+    pub fn troubles(&self) -> usize {
+        self.not_ready + self.pods.failing + self.pods.oom
+    }
 }
 
 /// A pod as a cell of the pod honeycomb: what it is, what it belongs to
@@ -624,6 +682,60 @@ mod tests {
 
         let counts = pod_counts(pods.iter());
         assert_eq!((counts.total, counts.ok, counts.progress, counts.error, counts.oom), (4, 1, 1, 2, 1));
+        // Failing: the two in error and the one that stays pending.
+        assert_eq!(counts.failing, 3);
+    }
+
+    #[test]
+    fn a_pod_fails_when_it_is_in_error_or_stays_pending() {
+        let waiting = |reason: &str| {
+            json!({"phase": "Pending", "containerStatuses": [
+                {"name": "main", "ready": false, "state": {"waiting": {"reason": reason}}}]})
+        };
+        let died = json!({"phase": "Failed", "containerStatuses": [
+            {"name": "main", "ready": false, "state": {"terminated": {"reason": "Error", "exitCode": 1}}}]});
+        let failing = |status: Value| pod_failing(&pod("p", "a", None, status));
+        assert!(failing(waiting("CrashLoopBackOff")));
+        assert!(failing(waiting("ImagePullBackOff")));
+        assert!(failing(waiting("ErrImagePull")));
+        assert!(failing(died));
+        assert!(failing(json!({"phase": "Pending"})), "not scheduled");
+        // On its way, running or finished: not failing.
+        assert!(!failing(waiting("ContainerCreating")));
+        assert!(!failing(running()));
+        assert!(!failing(json!({"phase": "Succeeded"})));
+        // Killed for memory and running again: an OOM kill, not a failure.
+        let recovered = json!({"phase": "Running", "containerStatuses": [{"name": "main", "ready": true,
+            "state": {"running": {}}, "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]});
+        let counts = pod_counts(std::iter::once(&pod("p", "a", None, recovered)));
+        assert_eq!((counts.failing, counts.oom), (0, 1));
+    }
+
+    #[test]
+    fn health_counts_what_is_wrong_in_a_cluster() {
+        let mut down = node("b", "2", "4Gi");
+        down.data["status"]["conditions"] = json!([{"type": "Ready", "status": "False"}]);
+        let mut cordoned = node("c", "2", "4Gi");
+        cordoned.data["spec"] = json!({"unschedulable": true});
+        let nodes = [node("a", "4", "8Gi"), down, cordoned];
+        let killed = json!({"phase": "Running", "containerStatuses": [{"name": "main", "ready": false,
+            "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+            "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]});
+        let pods = [
+            pod("ok", "a", None, running()),
+            pod("oom", "a", None, killed),
+            pod("late", "", None, json!({"phase": "Pending"})),
+        ];
+        let capacities = node_capacities(nodes.iter(), pods.iter(), None);
+        let health = Health::of(&capacities, pod_counts(pods.iter()));
+        assert_eq!((health.nodes, health.ready(), health.not_ready, health.cordoned), (3, 2, 1, 1));
+        assert_eq!((health.pods.failing, health.pods.oom), (2, 1));
+        assert_eq!(health.troubles(), 4);
+        assert_eq!((health.capacity.allocatable.cpu, health.capacity.requests.cpu), (8000, 500));
+        assert_eq!(health.capacity.usage, None, "no metrics were read");
+        // Nothing wrong, and nothing at all.
+        let fine = Health::of(&capacities[..1], pod_counts(pods[..1].iter()));
+        assert_eq!((fine.troubles(), Health::default().troubles()), (0, 0));
     }
 
     #[test]

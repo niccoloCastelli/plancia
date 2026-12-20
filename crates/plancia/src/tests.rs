@@ -30,6 +30,7 @@ use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
+mod fleet;
 mod logs;
 mod palette;
 mod protect;

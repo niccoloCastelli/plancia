@@ -28,8 +28,9 @@ use crate::{devtools, trace};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabId(u64);
 
-#[cfg(feature = "screenshot")]
+#[cfg(any(test, feature = "screenshot"))]
 impl TabId {
+    #[cfg(feature = "screenshot")]
     pub fn raw(self) -> u64 {
         self.0
     }
@@ -43,6 +44,8 @@ impl TabId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Active {
     Catalog,
+    /// Every open cluster side by side.
+    Fleet,
     Cluster(TabId),
 }
 
@@ -274,6 +277,9 @@ pub enum Message {
     Poll(TabId),
     /// What they said.
     Polled(TabId, u64, crate::overview::Reading),
+    /// The fleet page: showing it, its readings of metrics-server, and
+    /// going from it to a view of a cluster.
+    Fleet(crate::fleet::Event),
     /// Rank the top consumers of the cluster page by memory, or by CPU.
     RankByMemory(TabId, bool),
     /// Go to the list of a kind and show this object in it.
@@ -359,6 +365,8 @@ pub struct App {
     pub catalog_loaded: bool,
     pub tabs: Vec<ClusterTab>,
     pub active: Active,
+    /// What the fleet page holds of the open clusters, while it shows.
+    pub fleet: Option<crate::fleet::Fleet>,
     pub appearance: Appearance,
     /// What is kept in the settings file. `appearance` is copied into it
     /// when it is saved.
@@ -507,6 +515,7 @@ impl App {
             catalog_loaded: false,
             tabs: Vec::new(),
             active: Active::Catalog,
+            fleet: None,
             appearance: settings.theme,
             custom_title_bar: settings.title_bar.is_custom(),
             settings,
@@ -565,7 +574,7 @@ impl App {
     pub fn active_tab(&self) -> Option<&ClusterTab> {
         match self.active {
             Active::Cluster(id) => self.tab(id),
-            Active::Catalog => None,
+            Active::Catalog | Active::Fleet => None,
         }
     }
 
@@ -663,6 +672,12 @@ impl App {
             let every = std::time::Duration::from_secs(crate::overview::POLL_SECONDS);
             subs.push(iced::time::every(every).with(tab.id).map(|(id, _)| Message::Poll(id)));
         }
+        // The fleet page asks what the nodes of every cluster use, less
+        // often: it is one request per cluster.
+        if self.active == Active::Fleet && self.window_open && self.tabs.iter().any(|tab| tab.session.is_some()) {
+            let every = std::time::Duration::from_secs(crate::fleet::POLL_SECONDS);
+            subs.push(iced::time::every(every).map(|_| Message::Fleet(crate::fleet::Event::Poll)));
+        }
         // The terminals of the automations that run and of the shells of
         // the dock, in every tab: they go on while the user looks elsewhere.
         for tab in &self.tabs {
@@ -726,7 +741,11 @@ impl App {
         }
         // The resource view may have asked for the keyboard to move.
         self.settle_focus();
-        task
+        // The fleet page holds what it shows of every connected cluster.
+        match self.sync_fleet() {
+            Some(read) => Task::batch([task, read]),
+            None => task,
+        }
     }
 
     /// Whether a cluster is protected or read-only, and the name it is
@@ -835,6 +854,7 @@ impl App {
             | Message::ArgoScrolled(..)
             | Message::Poll(_)
             | Message::Polled(..)
+            | Message::Fleet(crate::fleet::Event::Poll | crate::fleet::Event::Polled(..))
             | Message::Term(..)
             | Message::Forwarded(..)
             | Message::EventsLoaded(..)
@@ -993,6 +1013,11 @@ impl App {
                 }
                 if let Some(argo) = &mut tab.argo {
                     argo.apply(&updates, self.now);
+                }
+                if let Some(member) = self.fleet.as_mut().and_then(|fleet| fleet.members.get_mut(&id))
+                    && member.connection == connection
+                {
+                    member.apply(&updates);
                 }
                 if let Some(overview) = &mut tab.overview {
                     let was_live = overview.is_live("Node") && overview.is_live("Pod");
@@ -1190,6 +1215,7 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Fleet(event) => self.update_fleet(event),
             Message::RankByMemory(id, by_memory) => {
                 let now = object::now();
                 if let Some(overview) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.overview.as_mut()) {
@@ -1886,6 +1912,83 @@ impl App {
             _ => {
                 tab.overview = None;
                 Task::none()
+            }
+        }
+    }
+
+    /// Bring what the fleet page holds in line with what is on screen and
+    /// with the clusters that are open: it watches the nodes and the pods
+    /// of every connected cluster while it shows, and lets them go when it
+    /// does not. A cluster that just joined is asked what its nodes use.
+    fn sync_fleet(&mut self) -> Option<Task<Message>> {
+        if self.active != Active::Fleet {
+            self.fleet = None;
+            return None;
+        }
+        let fleet = self.fleet.get_or_insert_default();
+        // A cluster that was closed or connects again starts over.
+        let tabs = &self.tabs;
+        fleet.members.retain(|id, member| {
+            tabs.iter().any(|tab| tab.id == *id && tab.connection == member.connection && tab.browser.store.is_some())
+        });
+        let mut joined = Vec::new();
+        for tab in &self.tabs {
+            let (Some(store), Api::Loaded(catalog)) = (&tab.browser.store, &tab.browser.api) else { continue };
+            let member = fleet.members.entry(tab.id).or_insert_with(|| {
+                joined.push(tab.id);
+                crate::fleet::Member::open(store, catalog, tab.connection)
+            });
+            member.show_namespaces(&tab.browser.namespaces);
+        }
+        (!joined.is_empty()).then(|| Task::batch(joined.into_iter().map(|id| self.fleet_poll(id))))
+    }
+
+    /// Ask metrics-server what the nodes of a cluster use, for the fleet
+    /// page.
+    fn fleet_poll(&self, id: TabId) -> Task<Message> {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else { return Task::none() };
+        let (Some(session), connection) = (tab.session.clone(), tab.connection) else { return Task::none() };
+        Task::perform(async move { session.node_metrics().await.map_err(|err| err.to_string()) }, move |usage| {
+            Message::Fleet(crate::fleet::Event::Polled(id, connection, usage))
+        })
+    }
+
+    fn update_fleet(&mut self, event: crate::fleet::Event) -> Task<Message> {
+        use crate::fleet::{Event, Target};
+        match event {
+            Event::Show => {
+                self.active = Active::Fleet;
+                Task::none()
+            }
+            Event::Poll => {
+                let Some(fleet) = &self.fleet else { return Task::none() };
+                Task::batch(fleet.members.keys().map(|id| self.fleet_poll(*id)))
+            }
+            Event::Polled(id, connection, usage) => {
+                if let Some(member) = self.fleet.as_mut().and_then(|fleet| fleet.members.get_mut(&id))
+                    && member.connection == connection
+                {
+                    member.read(usage);
+                }
+                Task::none()
+            }
+            Event::Go(id, target) => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Task::none() };
+                self.active = Active::Cluster(id);
+                // The list of nodes whole; the pods filtered to those
+                // that fail or were OOM-killed.
+                let (section, kind, filter) = match target {
+                    Target::Overview => return self.update(Message::SelectSection(id, Section::Cluster)),
+                    Target::Nodes => (Section::Nodes, "Node", ""),
+                    Target::Failing => (Section::Workloads, "Pod", crate::browser::FAILING_FILTER),
+                    Target::OomKilled => (Section::Workloads, "Pod", crate::browser::OOM_FILTER),
+                };
+                // A cluster that cannot list the kind shows its page.
+                let Some(found) = tab.browser.catalog().and_then(|catalog| catalog.find("", kind)).cloned() else {
+                    return self.update(Message::SelectSection(id, Section::Cluster));
+                };
+                tab.browser.filter = filter.to_string();
+                self.update(Message::OpenKind(id, section, found))
             }
         }
     }
