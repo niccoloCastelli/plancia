@@ -227,6 +227,11 @@ impl App {
             (Section::Automations, None) => self.automations_page(tab),
             (_, None) => self.browser_page(tab),
         });
+        // What Argo CD was asked for is reported wherever the user went.
+        let page = match self.argo_toasts(tab).filter(|_| tab.section != Section::ArgoCd) {
+            Some(toasts) => iced::widget::stack![page, toasts].into(),
+            None => page,
+        };
         self.with_namespace_menu(tab, row![sidebar, widget::divider_v(t), page].height(Length::Fill).into())
     }
 

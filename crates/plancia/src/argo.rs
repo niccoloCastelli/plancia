@@ -70,6 +70,8 @@ pub enum Ask {
         patch: Value,
         act: Act,
     },
+    /// Sync every Application the list shows.
+    SyncAll(Box<Confirm>),
 }
 
 /// What Argo CD is asked to do with an Application.
@@ -124,6 +126,21 @@ impl Act {
             Act::Refresh { hard: true } => format!("Refreshed {name} from scratch"),
             Act::Stop => format!("Stopped the operation of {name}"),
             Act::Rollback(id) => format!("Rolled {name} back to deployment {id}"),
+        }
+    }
+
+    /// For all the Applications of the list at once: "Syncing", "Synced".
+    fn doing(self) -> &'static str {
+        match self {
+            Act::Refresh { .. } => "Refreshing",
+            _ => "Syncing",
+        }
+    }
+
+    fn did(self) -> &'static str {
+        match self {
+            Act::Refresh { .. } => "Refreshed",
+            _ => "Synced",
         }
     }
 
@@ -186,6 +203,28 @@ pub struct Pending {
     written: Option<String>,
     /// The refresh annotation was seen on the Application.
     seen: bool,
+    /// The [`Batch`] it is one of, which then speaks for it.
+    batch: Option<u64>,
+}
+
+/// The same thing asked for every Application the list shows, with one
+/// toast for all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    id: u64,
+    pub act: Act,
+    /// How many Applications it was asked for, and how many of them are
+    /// through.
+    pub total: usize,
+    pub ended: usize,
+    /// The ones it failed for, by name.
+    pub failed: Vec<String>,
+    toast: u64,
+}
+
+/// "1 application", "3 applications".
+fn applications(count: usize) -> String {
+    if count == 1 { "1 application".to_string() } else { format!("{count} applications") }
 }
 
 /// What the side panel says under the buttons about the last thing that
@@ -217,6 +256,10 @@ pub enum Event {
     },
     Terminate,
     Rollback(i64),
+    /// Sync, after a question, or refresh every Application the list
+    /// shows.
+    SyncAll,
+    RefreshAll,
     Cancel,
     Confirm,
     /// The patch of this [`Pending`] was taken, leaving the Application
@@ -237,6 +280,8 @@ pub enum Effect {
         action: String,
         pending: u64,
     },
+    /// Several patches at once.
+    Patches(Vec<Effect>),
 }
 
 #[derive(Debug)]
@@ -258,6 +303,10 @@ pub struct Argo {
     /// What was asked for and is not finished, oldest first.
     pending: Vec<Pending>,
     next_pending: u64,
+    batches: Vec<Batch>,
+    /// The Applications the filter lets through, by index, whether their
+    /// group is open or not.
+    shown: Vec<usize>,
     /// How the last thing asked for each Application went.
     notes: HashMap<ObjKey, Note>,
     pub table_offset: f32,
@@ -287,6 +336,8 @@ impl Argo {
             toasts: Toasts::default(),
             pending: Vec::new(),
             next_pending: 0,
+            batches: Vec::new(),
+            shown: Vec::new(),
             notes: HashMap::new(),
             table_offset: 0.0,
             _handle: handle,
@@ -323,13 +374,17 @@ impl Argo {
         apps.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
         self.apps = apps;
         let filter = self.filter.trim().to_lowercase();
-        let shown = (0..self.apps.len()).filter(|&at| {
-            let app = &self.apps[at];
-            filter.is_empty()
-                || [&app.name, &app.project, &app.sync, &app.health, &app.destination_namespace]
-                    .iter()
-                    .any(|text| text.to_lowercase().contains(&filter))
-        });
+        let shown: Vec<usize> = (0..self.apps.len())
+            .filter(|&at| {
+                let app = &self.apps[at];
+                filter.is_empty()
+                    || [&app.name, &app.project, &app.sync, &app.health, &app.destination_namespace]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&filter))
+            })
+            .collect();
+        self.shown.clone_from(&shown);
+        let shown = shown.into_iter();
         self.lines = match self.grouping {
             Grouping::None => shown.map(Line::App).collect(),
             grouping => {
@@ -400,13 +455,24 @@ impl Argo {
     /// it, say that it goes on, and send the patch.
     fn patch(&mut self, patch: Value, verb: &str, act: Act, now: i64) -> Effect {
         let Some(key) = self.detail.as_ref().map(|detail| detail.key.clone()) else { return Effect::None };
+        self.ask_for(key, patch, verb, act, None, now)
+    }
+
+    /// Whether something of the same slot goes on with an Application.
+    fn is_taken(&self, key: &ObjKey, act: Act) -> bool {
+        self.pending.iter().any(|pending| &pending.key == key && pending.act.slot() == act.slot())
+    }
+
+    /// Ask Argo CD for something on an Application, by itself or as one
+    /// of a [`Batch`].
+    fn ask_for(&mut self, key: ObjKey, patch: Value, verb: &str, act: Act, batch: Option<u64>, now: i64) -> Effect {
         // One of a kind at a time: its button is disabled meanwhile.
-        if self.pending.iter().any(|pending| pending.key == key && pending.act.slot() == act.slot()) {
+        if self.is_taken(&key, act) {
             return Effect::None;
         }
         let id = self.next_pending;
         self.next_pending += 1;
-        let app = self.selected();
+        let app = self.apps.iter().find(|app| Some(&app.namespace) == key.namespace.as_ref() && app.name == key.name);
         let operation = app.and_then(|app| app.operation.as_ref());
         let going = act.going(&key.name);
         let pending = Pending {
@@ -421,12 +487,105 @@ impl Argo {
             version: self.objects.get(&key).and_then(|object| object.metadata.resource_version.clone()),
             written: None,
             seen: false,
+            batch,
         };
-        let toast = self.toasts.push(toast::Kind::Running, going.clone(), now);
+        // One of many has no toast of its own: the batch has one.
+        let toast = match batch {
+            Some(_) => 0,
+            None => self.toasts.push(toast::Kind::Running, going.clone(), now),
+        };
         self.pending.push(Pending { toast, ..pending });
         self.notes
             .insert(key.clone(), Note { kind: toast::Kind::Running, text: format!("{going}: sending the request.") });
         Effect::Patch { key: key.clone(), patch, action: format!("{verb} Application {}", key.name), pending: id }
+    }
+
+    /// Ask the same of every Application the list shows that can take it:
+    /// one toast follows them all.
+    fn ask_all(&mut self, act: Act, now: i64) -> Effect {
+        let targets: Vec<ObjKey> = self.targets(act);
+        if targets.is_empty() {
+            let said = format!("Nothing to {}: no Application of the list can take it now", act.noun());
+            self.toasts.push(toast::Kind::Failure, said, now);
+            return Effect::None;
+        }
+        let id = self.next_pending;
+        self.next_pending += 1;
+        let said = format!("{} {}", act.doing(), applications(targets.len()));
+        let toast = self.toasts.push(toast::Kind::Running, said, now);
+        self.batches.push(Batch { id, act, total: targets.len(), ended: 0, failed: Vec::new(), toast });
+        let effects = targets
+            .into_iter()
+            .map(|key| {
+                let (patch, verb) = match act {
+                    Act::Refresh { hard } => (plancia_argocd::refresh_patch(hard), "refresh"),
+                    _ => (plancia_argocd::sync_patch(&SyncOptions::default()), "sync"),
+                };
+                self.ask_for(key, patch, verb, act, Some(id), now)
+            })
+            .collect();
+        Effect::Patches(effects)
+    }
+
+    /// The Applications of the list that something can be asked of now:
+    /// not the ones where it already goes on, and for a sync not the ones
+    /// with an operation running.
+    fn targets(&self, act: Act) -> Vec<ObjKey> {
+        let operates = matches!(act, Act::Sync { .. });
+        self.shown
+            .iter()
+            .filter_map(|&at| self.apps.get(at))
+            .filter(|app| !(operates && app.operation.as_ref().is_some_and(|operation| operation.is_running())))
+            .map(|app| ObjKey::new(Some(&app.namespace), &app.name))
+            .filter(|key| !self.is_taken(key, act))
+            .collect()
+    }
+
+    /// How many Applications the list shows, with the filter applied.
+    pub fn shown(&self) -> usize {
+        self.shown.len()
+    }
+
+    /// Whether a sync, or a refresh, of all the Applications goes on.
+    pub fn all_pending(&self, act: impl Fn(Act) -> bool) -> bool {
+        self.batches.iter().any(|batch| act(batch.act))
+    }
+
+    /// Whether something is still followed or still to be read: the
+    /// section is kept, with its watch, while the page shows another.
+    pub fn is_busy(&self) -> bool {
+        !self.pending.is_empty() || !self.toasts.is_empty()
+    }
+
+    /// One of a [`Batch`] is through: say how far the batch is, or how it
+    /// ended when that was the last.
+    fn batch_step(&mut self, id: u64, failed: Option<String>, now: i64) {
+        let Some(at) = self.batches.iter().position(|batch| batch.id == id) else { return };
+        let batch = &mut self.batches[at];
+        batch.ended += 1;
+        batch.failed.extend(failed);
+        if batch.ended < batch.total {
+            let said = format!("{} {}: {} done", batch.act.doing(), applications(batch.total), batch.ended);
+            let (toast, kind) = (batch.toast, toast::Kind::Running);
+            self.toasts.update(toast, kind, said, now);
+            return;
+        }
+        let batch = self.batches.remove(at);
+        self.toasts.dismiss(batch.toast);
+        if batch.failed.is_empty() {
+            let said = format!("{} {}", batch.act.did(), applications(batch.total));
+            self.toasts.push(toast::Kind::Success, said, now);
+        } else {
+            // Each one says why in its side panel.
+            let said = format!(
+                "The {} failed for {} of {}: {}",
+                batch.act.noun(),
+                batch.failed.len(),
+                batch.total,
+                batch.failed.join(", ")
+            );
+            self.toasts.push(toast::Kind::Failure, said, now);
+        }
     }
 
     /// What is going on with an Application because it was asked for
@@ -471,9 +630,17 @@ impl Argo {
     fn finish_with(&mut self, id: u64, kind: toast::Kind, text: String, more: &str, now: i64) {
         let Some(at) = self.pending.iter().position(|pending| pending.id == id) else { return };
         let pending = self.pending.remove(at);
-        // A toast that was closed meanwhile comes back with the outcome.
-        self.toasts.dismiss(pending.toast);
-        self.toasts.push(kind, text.clone(), now);
+        match pending.batch {
+            Some(batch) => {
+                let failed = (kind == toast::Kind::Failure).then(|| pending.key.name.clone());
+                self.batch_step(batch, failed, now);
+            }
+            None => {
+                // A toast that was closed meanwhile comes back with the outcome.
+                self.toasts.dismiss(pending.toast);
+                self.toasts.push(kind, text.clone(), now);
+            }
+        }
         self.notes.insert(
             pending.key,
             Note { kind, text: if more.is_empty() { format!("{text}.") } else { format!("{text}{more}") } },
@@ -564,8 +731,11 @@ impl Argo {
                 Some(Ok(said)) => self.finish(pending.id, toast::Kind::Success, said, now),
                 // A sync that was stopped here ended as asked: the stop says so.
                 Some(Err(_)) if stopping.contains(&pending.key) => {
-                    self.toasts.dismiss(pending.toast);
                     self.pending.retain(|held| held.id != pending.id);
+                    match pending.batch {
+                        Some(batch) => self.batch_step(batch, None, now),
+                        None => self.toasts.dismiss(pending.toast),
+                    }
                 }
                 Some(Err(said)) => self.finish(pending.id, toast::Kind::Failure, said, now),
                 None if pending.stage == Stage::Waiting && now - pending.since >= pending.act.patience() => {
@@ -603,12 +773,9 @@ impl Argo {
             Event::Select(position) => match self.lines.get(position).cloned() {
                 Some(Line::Group { .. }) => return self.update(Event::Toggle(position), cluster, now),
                 Some(Line::App(at)) => {
-                    // What ended is said once: the panel opens without it.
-                    self.notes.retain(|_, note| note.kind == toast::Kind::Running);
                     // A press on the open Application closes its panel.
                     if self.is_selected(position) {
-                        self.detail = None;
-                        return Effect::None;
+                        return self.update(Event::Close, cluster, now);
                     }
                     let app = &self.apps[at];
                     let tab = self.detail.as_ref().map_or(Tab::Summary, |detail| detail.tab);
@@ -621,8 +788,14 @@ impl Argo {
                 None => {}
             },
             Event::Close => {
-                self.detail = None;
-                self.notes.retain(|_, note| note.kind == toast::Kind::Running);
+                // How the last thing ended was read: the panel opens
+                // without it next time. The other Applications keep
+                // theirs until their panel was open.
+                if let Some(detail) = self.detail.take()
+                    && self.notes.get(&detail.key).is_some_and(|note| note.kind != toast::Kind::Running)
+                {
+                    self.notes.remove(&detail.key);
+                }
             }
             Event::Show(tab) => {
                 if let Some(detail) = &mut self.detail {
@@ -702,6 +875,29 @@ impl Argo {
                     }
                 }
             }
+            Event::SyncAll => {
+                let targets = self.targets(Act::Sync { dry_run: false });
+                if targets.is_empty() {
+                    return self.ask_all(Act::Sync { dry_run: false }, now);
+                }
+                let left_out = self.shown.len() - targets.len();
+                let mut sentence =
+                    "Argo CD syncs each of them to the revision it follows, without pruning.".to_string();
+                if left_out > 0 {
+                    sentence.push_str(&format!(" {left_out} with an operation running are left out."));
+                }
+                let ask = Confirm {
+                    title: format!("Sync {}?", applications(targets.len())),
+                    namespace: None,
+                    cluster: cluster.to_string(),
+                    sentence,
+                    objects: targets.into_iter().map(|key| key.name).collect(),
+                    action: "Sync all".to_string(),
+                    destructive: false,
+                };
+                self.ask = Some(Ask::SyncAll(Box::new(ask)));
+            }
+            Event::RefreshAll => return self.ask_all(Act::Refresh { hard: false }, now),
             Event::Cancel => self.ask = None,
             Event::Confirm => match self.ask.take() {
                 Some(Ask::Sync { prune, dry_run, only_picked }) => {
@@ -717,6 +913,7 @@ impl Argo {
                     };
                     return self.patch(patch, verb, act, now);
                 }
+                Some(Ask::SyncAll(_)) => return self.ask_all(Act::Sync { dry_run: false }, now),
                 None => {}
             },
             Event::Done(id, result) => match result {

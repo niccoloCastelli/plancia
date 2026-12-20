@@ -13,8 +13,11 @@ use crate::style::{self, Banner, Btn};
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
 
-/// An icon in one token colour.
+/// An icon in one token colour. The spinner, `loader-circle`, turns.
 pub fn icon<'a, M: 'a>(theme: &'a Theme, icon: Icon, size: f32, token: T) -> Element<'a, M> {
+    if icon == Icon::LoaderCircle {
+        return crate::spinner::spinner(size, theme.color(token));
+    }
     svg(icon.handle()).width(size).height(size).style(style::icon(theme, token)).into()
 }
 
@@ -113,12 +116,17 @@ pub fn labelled_button<'a, M: Clone + 'a>(
         };
         let alpha = if enabled { 1.0 } else { DISABLED_ALPHA };
         let hovered = if kind == Btn::Danger { T::OnDanger } else { token };
-        content = content.push(svg(glyph.handle()).width(ICON_MD).height(ICON_MD).style(move |_, status| svg::Style {
-            color: Some(iced::Color {
-                a: alpha,
-                ..theme.color(if status == svg::Status::Hovered { hovered } else { token })
-            }),
-        }));
+        content = content.push(if glyph == Icon::LoaderCircle {
+            // A button that waits: the spinner, turning, in the label's colour.
+            crate::spinner::spinner(ICON_MD, iced::Color { a: alpha, ..theme.color(token) })
+        } else {
+            Element::from(svg(glyph.handle()).width(ICON_MD).height(ICON_MD).style(move |_, status| svg::Style {
+                color: Some(iced::Color {
+                    a: alpha,
+                    ..theme.color(if status == svg::Status::Hovered { hovered } else { token })
+                }),
+            }))
+        });
     }
     content = content.push(text(label.into()).size(UI).font(weight).wrapping(Wrapping::None));
     button(container(content).center_y(Length::Fill))

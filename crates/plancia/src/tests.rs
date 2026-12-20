@@ -4261,7 +4261,7 @@ fn argo_applications_are_found_synced_and_watched_to_healthy() {
     let _ = app.update(Message::Reveal(id, "apps".into(), "Deployment".into(), ObjKey::new(Some("shop"), "web")));
     pump_live(&runtime, &mut app, id);
     assert_eq!(names(&app, id, 5), ["web"]);
-    assert!(app.tab(id).unwrap().argo.is_none(), "leaving the section lets its watch go");
+    assert!(app.tab(id).unwrap().argo.is_some(), "the refresh and the rollback are still followed");
 }
 
 /// Run a task the app returned as its runtime would, delivering what it
@@ -4274,6 +4274,178 @@ fn run_task(runtime: &Runtime, app: &mut App, task: iced::Task<Message>) {
             run_task(runtime, app, next);
         }
     }
+}
+
+/// A press on a button of the view; the tasks it starts are handed back,
+/// not run, so that the time a request takes can be looked at.
+fn press(app: &mut App, label: &str) -> Vec<iced::Task<Message>> {
+    let mut ui = simulator(app);
+    ui.click(label).expect("a press");
+    let messages: Vec<Message> = ui.into_messages().collect();
+    messages.into_iter().map(|message| app.update(message)).collect()
+}
+
+/// What was asked of Argo CD is followed after the user went to another
+/// section, and its outcome is said there.
+#[test]
+fn an_argo_action_is_followed_after_leaving_the_section() {
+    use crate::argo::{Event, Grouping};
+    use plancia_ui::toast::Kind;
+    let runtime = Runtime::new().unwrap();
+    let behaviour = shop_cluster()
+        .writable()
+        .with_object("applications", argo_app("shop", "retail", "OutOfSync", "Degraded", None));
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    let toasts = |app: &App| -> Vec<(Kind, String)> {
+        let argo = app.tabs[0].argo.as_ref().expect("the section is kept");
+        argo.toasts.shown().iter().map(|toast| (toast.kind, toast.text.clone())).collect()
+    };
+    let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
+    pump(&runtime, &mut app, id, "the applications", |app| {
+        app.tabs[0].argo.as_ref().is_some_and(|argo| argo.status == WatchStatus::Live)
+    });
+    let _ = app.update(Message::Argo(id, Event::Group(Grouping::None)));
+    let _ = app.update(Message::Argo(id, Event::Select(0)));
+    let _ = app.update(Message::Argo(id, Event::Sync));
+    let task = app.update(Message::Argo(id, Event::Confirm));
+    run_task(&runtime, &mut app, task);
+
+    // Away, to the nodes: the sync is still followed, and said there.
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    assert_eq!(app.tab(id).unwrap().section, Section::Nodes);
+    assert_eq!(toasts(&app), [(Kind::Running, "Syncing shop".to_string())]);
+    shows(&app, &["Syncing shop", "node-00"]);
+    let mut synced = server.object("applications", Some("argocd"), "shop").unwrap();
+    synced.as_object_mut().unwrap().remove("operation");
+    synced["status"]["operationState"] = json!({"phase": "Succeeded", "message": "successfully synced",
+        "startedAt": "2026-12-20T10:05:00Z", "finishedAt": "2026-12-20T10:05:20Z"});
+    server.apply("applications", synced);
+    pump(&runtime, &mut app, id, "the sync to end", |app| toasts(app) == [(Kind::Success, "Synced shop".to_string())]);
+    shows(&app, &["Synced shop", "node-00"]);
+    picture(&app, "argo-outcome-elsewhere");
+    // Once the outcome was read the section and its watch go.
+    let toast = app.tabs[0].argo.as_ref().unwrap().toasts.shown()[0].id;
+    let _ = app.update(Message::Argo(id, Event::DismissToast(toast)));
+    assert!(app.tabs[0].argo.is_none());
+    hides(&app, &["Synced shop"]);
+
+    // A section with nothing going on is let go at once, as before.
+    let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
+    assert!(app.tabs[0].argo.is_some());
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    assert!(app.tabs[0].argo.is_none());
+}
+
+/// Sync all and Refresh all ask the same of every Application the list
+/// shows, and one toast follows them all.
+#[test]
+fn argo_sync_all_and_refresh_all_follow_every_application_shown() {
+    use crate::argo::{Act, Ask, Event, Grouping, REFRESH_PATIENCE};
+    use plancia_ui::toast::Kind;
+    let runtime = Runtime::new().unwrap();
+    let mut busy = argo_app("billing", "retail", "OutOfSync", "Healthy", None);
+    busy["status"]["operationState"] = json!({"phase": "Running", "startedAt": "2026-12-20T09:00:00Z"});
+    let behaviour = shop_cluster()
+        .writable()
+        .with_object("applications", argo_app("shop", "retail", "OutOfSync", "Degraded", None))
+        .with_object("applications", busy)
+        .with_object("applications", argo_app("monitoring", "platform", "Synced", "Healthy", None));
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    fn argo(app: &App) -> &crate::argo::Argo {
+        app.tabs[0].argo.as_ref().expect("the Argo CD section watches")
+    }
+    let toasts = |app: &App| -> Vec<(Kind, String)> {
+        argo(app).toasts.shown().iter().map(|toast| (toast.kind, toast.text.clone())).collect()
+    };
+    let pending = |app: &App, name: &str| argo(app).pending(&ObjKey::new(Some("argocd"), name)).count();
+    let held = |name: &str| server.object("applications", Some("argocd"), name).unwrap();
+    let controller = |name: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut object = held(name);
+        change(&mut object);
+        server.apply("applications", object);
+    };
+    let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
+    pump(&runtime, &mut app, id, "the applications", |app| argo(app).status == WatchStatus::Live);
+    let _ = app.update(Message::Argo(id, Event::Group(Grouping::None)));
+    shows(&app, &["Sync all\u{2026}", "Refresh all", "All 3 applications."]);
+
+    // Refresh all: every Application, one toast.
+    let tasks = press(&mut app, "Refresh all");
+    assert_eq!(toasts(&app), [(Kind::Running, "Refreshing 3 applications".to_string())]);
+    assert!(argo(&app).all_pending(|act| matches!(act, Act::Refresh { .. })));
+    assert!(press(&mut app, "Refresh all").is_empty(), "the button waits");
+    hides(&app, &["Synced"]);
+    for task in tasks {
+        run_task(&runtime, &mut app, task);
+    }
+    for name in ["shop", "billing", "monitoring"] {
+        assert_eq!(held(name)["metadata"]["annotations"]["argocd.argoproj.io/refresh"], "normal");
+        assert_eq!(pending(&app, name), 1);
+    }
+    pump(&runtime, &mut app, id, "the annotations", |app| {
+        (0..3).all(|at| argo(app).app(at).is_some_and(|app| app.refresh.is_some()))
+    });
+    // The controller refreshes two of them, and never the third.
+    for name in ["shop", "billing"] {
+        controller(name, &|object| object["metadata"]["annotations"] = json!({}));
+    }
+    pump(&runtime, &mut app, id, "two refreshes to end", |app| pending(app, "shop") + pending(app, "billing") == 0);
+    assert_eq!(toasts(&app), [(Kind::Running, "Refreshing 3 applications: 2 done".to_string())]);
+    picture(&app, "argo-refresh-all");
+    let now = app.now;
+    app.tabs[0].argo.as_mut().unwrap().tick(now + REFRESH_PATIENCE);
+    assert_eq!(toasts(&app), [(Kind::Failure, "The refresh failed for 1 of 3: monitoring".to_string())]);
+    assert!(!argo(&app).all_pending(|_| true));
+    // Why is in the side panel of the one that failed.
+    let _ = app.update(Message::Argo(id, Event::Select(1)));
+    shows(
+        &app,
+        &["No response to the refresh of monitoring after 60 seconds: is Argo CD's application controller running?"],
+    );
+    let _ = app.update(Message::Argo(id, Event::Close));
+    controller("monitoring", &|object| object["metadata"]["annotations"] = json!({}));
+
+    // Sync all, of what the filter shows, after a question; the one with
+    // an operation running is left out.
+    let _ = app.update(Message::Argo(id, Event::Filter("retail".into())));
+    shows(&app, &["The 2 of 3 applications the filter shows."]);
+    // A question first.
+    let _ = press(&mut app, "Sync all\u{2026}");
+    assert!(matches!(argo(&app).ask, Some(Ask::SyncAll(_))));
+    shows(&app, &["Sync 1 application?", "shop", "Sync all"]);
+    shows(
+        &app,
+        &[
+            "Argo CD syncs each of them to the revision it follows, without pruning. 1 with an operation running are left out.",
+        ],
+    );
+    let task = app.update(Message::Argo(id, Event::Confirm));
+    assert_eq!(toasts(&app).last().unwrap(), &(Kind::Running, "Syncing 1 application".to_string()));
+    run_task(&runtime, &mut app, task);
+    assert_eq!(
+        held("shop")["operation"]["sync"],
+        json!({"prune": false, "dryRun": false, "syncStrategy": {"hook": {}}})
+    );
+    assert!(held("billing").get("operation").is_none() && held("monitoring").get("operation").is_none());
+    controller("shop", &|object| {
+        object.as_object_mut().unwrap().remove("operation");
+        object["status"]["operationState"] = json!({"phase": "Succeeded", "message": "successfully synced",
+            "startedAt": "2026-12-20T10:05:00Z", "finishedAt": "2026-12-20T10:05:20Z"});
+    });
+    pump(&runtime, &mut app, id, "the sync to end", |app| pending(app, "shop") == 0);
+    assert_eq!(toasts(&app).last().unwrap(), &(Kind::Success, "Synced 1 application".to_string()));
+
+    // Nothing that can take it: said, and nothing is sent.
+    let _ = app.update(Message::Argo(id, Event::Filter("billing".into())));
+    let task = app.update(Message::Argo(id, Event::SyncAll));
+    run_task(&runtime, &mut app, task);
+    assert!(argo(&app).ask.is_none());
+    assert_eq!(
+        toasts(&app).last().unwrap(),
+        &(Kind::Failure, "Nothing to sync: no Application of the list can take it now".to_string())
+    );
 }
 
 /// Every action of the Argo CD section says that it goes on, in its
@@ -4298,14 +4470,6 @@ fn argo_actions_say_what_goes_on_and_how_they_end() {
     let toasts = |app: &App| -> Vec<(Kind, String)> {
         argo(app).toasts.shown().iter().map(|toast| (toast.kind, toast.text.clone())).collect()
     };
-    // A press on a button of the view; the task it starts is handed back,
-    // not run, so that the time the request takes can be looked at.
-    fn press(app: &mut App, label: &str) -> Vec<iced::Task<Message>> {
-        let mut ui = simulator(app);
-        ui.click(label).expect("a press");
-        let messages: Vec<Message> = ui.into_messages().collect();
-        messages.into_iter().map(|message| app.update(message)).collect()
-    }
     let held = || server.object("applications", Some("argocd"), "shop").unwrap();
     // What Argo CD's controller would do, written by hand.
     let controller = |change: &dyn Fn(&mut serde_json::Value)| {

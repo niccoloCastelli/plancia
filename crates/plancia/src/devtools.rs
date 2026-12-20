@@ -34,7 +34,7 @@
 //!   `PLANCIA_SELECT_ALL=1`, each with a run of its own), `PLANCIA_CONFIRM=1` answers its
 //!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
 //!   the picture, for the run to get somewhere.
-//! - `PLANCIA_ARGO=<row>[:resources|history|refresh|hard|sync]` with
+//! - `PLANCIA_ARGO=<row>[:resources|history|refresh|hard|sync|sync-all|refresh-all]` with
 //!   `PLANCIA_SHOW=argocd` opens the Application at that row of the flat
 //!   list and shows that tab of its side panel, or asks Argo CD for that
 //!   as the buttons do (a sync is confirmed as the dialog offers it);
@@ -404,6 +404,8 @@ mod enabled {
                                 "refresh" => vec![Event::Refresh { hard: false }],
                                 "hard" => vec![Event::Refresh { hard: true }],
                                 "sync" => vec![Event::Sync, Event::Confirm],
+                                "sync-all" => vec![Event::Close, Event::SyncAll, Event::Confirm],
+                                "refresh-all" => vec![Event::Close, Event::RefreshAll],
                                 _ => Vec::new(),
                             });
                             steps = open_section(tab, section)

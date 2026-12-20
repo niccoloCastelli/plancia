@@ -51,6 +51,7 @@ pub mod nav;
 pub mod picker;
 pub mod scroll;
 pub mod space;
+pub mod spinner;
 pub mod status;
 pub mod style;
 pub mod table;

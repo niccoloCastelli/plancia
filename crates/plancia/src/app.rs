@@ -550,7 +550,9 @@ impl App {
                 || tab.argo.is_some()
                 || tab.section == Section::Automations
         };
-        if self.active_tab().is_some_and(ticks) || self.tabs.iter().any(|tab| !tab.automations.runs.is_empty()) {
+        // What Argo CD was asked for is followed in every tab, whatever shows.
+        let follows = |tab: &ClusterTab| !tab.automations.runs.is_empty() || tab.argo.is_some();
+        if self.active_tab().is_some_and(ticks) || self.tabs.iter().any(follows) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
         // The modifiers held, for Ctrl and Shift presses on rows. The keys
@@ -576,6 +578,11 @@ impl App {
         for tab in &mut self.tabs {
             if let Some(overview) = &mut tab.overview {
                 overview.show_namespaces(&tab.browser.namespaces, now);
+            }
+            // The Argo CD section that was kept to follow what it asked
+            // for goes once that ended and was read.
+            if tab.section != Section::ArgoCd && tab.argo.as_ref().is_some_and(|argo| !argo.is_busy()) {
+                tab.argo = None;
             }
         }
         // The resource view may have asked for the keyboard to move.
@@ -855,23 +862,8 @@ impl App {
                 let now = self.now;
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 let Some(argo) = &mut tab.argo else { return Task::none() };
-                match argo.update(event, &tab.context, now) {
-                    crate::argo::Effect::None => Task::none(),
-                    crate::argo::Effect::Patch { key, patch, action, pending } => {
-                        let done = move |result| Message::Argo(id, crate::argo::Event::Done(pending, result));
-                        let (Some(session), Some(kind)) = (tab.session.clone(), argo.kind.clone()) else {
-                            // Said, not dropped: the button would wait forever.
-                            return Task::done(done(Err(format!("could not {action}: the cluster is not connected"))));
-                        };
-                        Task::perform(
-                            async move {
-                                let patched = session.patch(&kind, &key, &patch, &action).await;
-                                patched.map(|object| object.metadata.resource_version).map_err(|err| err.to_string())
-                            },
-                            done,
-                        )
-                    }
-                }
+                let effect = argo.update(event, &tab.context, now);
+                self.run_argo(id, effect)
             }
             Message::Automations(id, event) => {
                 use crate::automations::Effect;
@@ -1467,6 +1459,33 @@ impl App {
     /// Bring the cluster page's watches in line with what is on screen: it
     /// watches while the page shows, and reads the cluster's state at once
     /// when it opens.
+    /// Do what the Argo CD section asks for: send its patches, and tell it
+    /// how each went.
+    fn run_argo(&mut self, id: TabId, effect: crate::argo::Effect) -> Task<Message> {
+        use crate::argo::{Effect, Event};
+        match effect {
+            Effect::None => Task::none(),
+            Effect::Patches(effects) => Task::batch(effects.into_iter().map(|effect| self.run_argo(id, effect))),
+            Effect::Patch { key, patch, action, pending } => {
+                let done = move |result| Message::Argo(id, Event::Done(pending, result));
+                let tab = self.tabs.iter().find(|t| t.id == id);
+                let session = tab.and_then(|tab| tab.session.clone());
+                let kind = tab.and_then(|tab| tab.argo.as_ref()).and_then(|argo| argo.kind.clone());
+                let (Some(session), Some(kind)) = (session, kind) else {
+                    // Said, not dropped: the button would wait forever.
+                    return Task::done(done(Err(format!("could not {action}: the cluster is not connected"))));
+                };
+                Task::perform(
+                    async move {
+                        let patched = session.patch(&kind, &key, &patch, &action).await;
+                        patched.map(|object| object.metadata.resource_version).map_err(|err| err.to_string())
+                    },
+                    done,
+                )
+            }
+        }
+    }
+
     fn sync_overview(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         // The Helm section watches Helm's Secrets while it shows.
@@ -1485,7 +1504,13 @@ impl App {
                 tab.argo = Some(crate::argo::Argo::open(store, catalog));
             }
             (Section::ArgoCd, ..) => {}
-            _ => tab.argo = None,
+            // Away from the section its watch is let go, unless something
+            // that was asked for is still followed there.
+            _ => {
+                if tab.argo.as_ref().is_some_and(|argo| !argo.is_busy()) {
+                    tab.argo = None;
+                }
+            }
         }
         match (tab.section, &tab.browser.store, &tab.browser.api) {
             (Section::Cluster, Some(store), Api::Loaded(catalog)) if tab.overview.is_none() => {

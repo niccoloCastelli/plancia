@@ -118,21 +118,26 @@ impl App {
             .into(),
             _ => self.argo_list(tab, argo, None),
         };
-        if argo.toasts.is_empty() {
-            return page;
+        match self.argo_toasts(tab) {
+            Some(toasts) => stack![page, toasts].into(),
+            None => page,
         }
+    }
+
+    /// The toasts of the Argo CD section, as a layer: over its own page,
+    /// and over the page of any other section while something that was
+    /// asked for is still followed or its outcome still to be read.
+    pub(crate) fn argo_toasts<'a>(&'a self, tab: &'a ClusterTab) -> Option<Element<'a, Message>> {
+        let argo = tab.argo.as_ref().filter(|argo| !argo.toasts.is_empty())?;
+        let id = tab.id;
         let send = move |event| Message::Argo(id, event);
-        stack![
-            page,
-            toast::stack(
-                t,
-                &argo.toasts,
-                move |toast| send(Event::DismissToast(toast)),
-                move |toast, hovered| send(Event::HoverToast(toast, hovered)),
-                move |toast| send(Event::DismissToast(toast)),
-            )
-        ]
-        .into()
+        Some(toast::stack(
+            self.theme(),
+            &argo.toasts,
+            move |toast| send(Event::DismissToast(toast)),
+            move |toast, hovered| send(Event::HoverToast(toast, hovered)),
+            move |toast| send(Event::DismissToast(toast)),
+        ))
     }
 
     fn argo_list<'a>(&'a self, tab: &'a ClusterTab, argo: &'a Argo, panel: Option<f32>) -> Element<'a, Message> {
@@ -164,7 +169,27 @@ impl App {
             Space::new().height(SPACE_3),
             widget::divider_h(t),
         ];
+        // The same for every Application the list shows: all of them, or
+        // the ones the filter lets through.
+        let (shown, total) = (argo.shown(), argo.total());
+        let syncing = argo.all_pending(|act| matches!(act, Act::Sync { .. }));
+        let refreshing = argo.all_pending(|act| matches!(act, Act::Refresh { .. }));
+        let scope = match (shown, total) {
+            (0, _) => String::new(),
+            (shown, total) if shown == total => format!("All {total} applications."),
+            (shown, total) => format!("The {shown} of {total} applications the filter shows."),
+        };
+        let all = row![
+            action(t, "Sync all\u{2026}", Btn::Secondary, syncing, (shown > 0).then(|| send(Event::SyncAll))),
+            action(t, "Refresh all", Btn::Secondary, refreshing, (shown > 0).then(|| send(Event::RefreshAll))),
+            widget::muted(t, scope),
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center);
         let mut area = column![header].spacing(SPACE_3);
+        if argo.kind.is_some() && total > 0 {
+            area = area.push(all);
+        }
         if let plancia_core::ConnectionState::Failed { error } = &tab.state {
             let retry = widget::text_button(t, "Retry", Btn::Secondary, Some(Message::Reconnect(tab.id)));
             area = area.push(widget::banner(t, Banner::Error, error.clone(), Some(retry)));
@@ -567,7 +592,7 @@ impl App {
         let ring = |position| self.dialog_ring(position).then_some(position);
         let argo = tab.argo.as_ref()?;
         Some(match argo.ask.as_ref()? {
-            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm(
+            Ask::Confirm { ask, .. } | Ask::SyncAll(ask) => plancia_ui::confirm::confirm(
                 t,
                 ask,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
