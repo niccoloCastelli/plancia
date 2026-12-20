@@ -10,6 +10,7 @@
 //! An imported kubeconfig is remembered by its path only. Credentials stay
 //! in the kubeconfig file and are never copied here.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,33 @@ pub struct ClusterNames {
     pub short: Option<String>,
 }
 
+/// The namespaces chosen for a cluster, which every list of a namespaced
+/// kind is limited to. No entry means all namespaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterNamespaces {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    pub chosen: Vec<String>,
+}
+
+/// What the user made of the columns of a kind's list: the ones hidden
+/// and the widths set by dragging, by column title.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnSettings {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+    /// Widths in pixels.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<String, u16>,
+}
+
+impl ColumnSettings {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.widths.is_empty()
+    }
+}
+
 /// The most letters a short name has.
 pub const SHORT_NAME_LETTERS: usize = 2;
 
@@ -102,6 +130,14 @@ pub struct Settings {
     /// are not listed come after, in kubeconfig order.
     #[serde(rename = "cluster-order", skip_serializing_if = "Vec::is_empty")]
     pub cluster_order: Vec<Favourite>,
+    /// The namespaces chosen for each cluster that has a choice.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub namespaces: Vec<ClusterNamespaces>,
+    /// The column layout of each kind that has one, by the name `kubectl`
+    /// gives the kind (`pods`, `deployments.apps`). The same for every
+    /// cluster.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, ColumnSettings>,
 }
 
 impl Default for Settings {
@@ -118,6 +154,8 @@ impl Default for Settings {
             clusters: Vec::new(),
             hidden: Vec::new(),
             cluster_order: Vec::new(),
+            namespaces: Vec::new(),
+            columns: BTreeMap::new(),
         }
     }
 }
@@ -291,6 +329,45 @@ impl Settings {
             }
             (true, false) => self.hidden.retain(|h| !(h.kubeconfig == kubeconfig && h.context == context)),
             _ => return false,
+        }
+        true
+    }
+
+    /// The namespaces chosen for a cluster; none means all of them.
+    pub fn namespaces_of(&self, kubeconfig: &Path, context: &str) -> &[String] {
+        let found = self.namespaces.iter().find(|n| n.kubeconfig == kubeconfig && n.context == context);
+        found.map(|n| n.chosen.as_slice()).unwrap_or_default()
+    }
+
+    /// Remember the namespaces chosen for a cluster; an empty choice (all
+    /// namespaces) is forgotten. Returns `false` if nothing changed.
+    pub fn set_namespaces(&mut self, kubeconfig: &Path, context: &str, chosen: Vec<String>) -> bool {
+        if self.namespaces_of(kubeconfig, context) == chosen {
+            return false;
+        }
+        self.namespaces.retain(|n| !(n.kubeconfig == kubeconfig && n.context == context));
+        if !chosen.is_empty() {
+            self.namespaces.push(ClusterNamespaces {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                chosen,
+            });
+        }
+        true
+    }
+
+    /// Remember the column layout of a kind; an empty one is forgotten.
+    /// Returns `false` if nothing changed.
+    pub fn set_columns(&mut self, kind: &str, columns: ColumnSettings) -> bool {
+        if self.columns.get(kind).is_some_and(|kept| *kept == columns)
+            || (columns.is_empty() && !self.columns.contains_key(kind))
+        {
+            return false;
+        }
+        if columns.is_empty() {
+            self.columns.remove(kind);
+        } else {
+            self.columns.insert(kind.to_string(), columns);
         }
         true
     }

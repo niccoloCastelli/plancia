@@ -519,7 +519,8 @@ impl App {
                 };
                 tab.browser.context_name.clone_from(&tab.context);
                 let effect = tab.browser.act(tab.section, action, names, now);
-                self.run(id, effect)
+                let saved = self.keep_view(id);
+                Task::batch([self.run(id, effect), saved])
             }
             Message::SetFilter(id, filter) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -592,12 +593,18 @@ impl App {
                     return Task::none();
                 };
                 tab.in_flight = None;
+                let mut effect = Effect::None;
                 tab.namespaces = match result {
-                    Ok(namespaces) => Namespaces::Loaded(namespaces),
+                    Ok(namespaces) => {
+                        let names: Vec<String> = namespaces.iter().map(|n| n.name.clone()).collect();
+                        effect = tab.browser.keep_namespaces(tab.section, &names);
+                        Namespaces::Loaded(namespaces)
+                    }
                     Err(err) => Namespaces::Failed(err.to_string()),
                 };
                 trace::mark("namespaces loaded");
-                devtools::settled()
+                let saved = self.keep_view(id);
+                Task::batch([self.run(id, effect), saved, devtools::settled()])
             }
             Message::CycleAppearance => {
                 let next = match self.appearance {
@@ -723,6 +730,18 @@ impl App {
         }
         let id = TabId(self.next_tab);
         self.next_tab += 1;
+        // What was kept for this cluster and for the lists: the namespace
+        // choice and the column layouts.
+        let mut browser = Browser::default();
+        if let Some(entry) = self.catalog.get(&context) {
+            browser.namespaces = self.settings.namespaces_of(&entry.source, &context).iter().cloned().collect();
+        }
+        browser.layouts = self
+            .settings
+            .columns
+            .iter()
+            .map(|(kind, kept)| (kind.clone(), crate::browser::ColumnLayout::from_settings(kept)))
+            .collect();
         self.tabs.push(ClusterTab {
             id,
             context,
@@ -730,7 +749,7 @@ impl App {
             state: ConnectionState::Disconnected,
             session: None,
             namespaces: Namespaces::NotLoaded,
-            browser: Browser::default(),
+            browser,
             request: 0,
             in_flight: None,
             connection: 0,
@@ -738,6 +757,24 @@ impl App {
         });
         self.active = Active::Cluster(id);
         self.connect(id)
+    }
+
+    /// Write the namespace choice and the column layouts of a tab to the
+    /// settings file, if the tab changed them.
+    fn keep_view(&mut self, id: TabId) -> Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        if !std::mem::take(&mut tab.browser.unsaved) {
+            return Task::none();
+        }
+        let mut changed = false;
+        if let Some(entry) = self.catalog.get(&tab.context) {
+            let chosen = tab.browser.namespaces.iter().cloned().collect();
+            changed |= self.settings.set_namespaces(&entry.source, &tab.context, chosen);
+        }
+        for (kind, layout) in &tab.browser.layouts {
+            changed |= self.settings.set_columns(kind, layout.to_settings());
+        }
+        if changed { self.save_settings() } else { Task::none() }
     }
 
     /// Make sure the sidebar group of `section` is open, if it is a group.

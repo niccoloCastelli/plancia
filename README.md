@@ -11,7 +11,8 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 ## Status
 
-Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
+Milestones **M0, Foundation**, **M1, Resource engine**, and **M2,
+Hierarchy**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -42,6 +43,14 @@ Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
   double click, and shown or hidden; this is remembered per kind. While the
   pointer is on a table its rows do not move: new rows wait behind an
   "N new" line and deleted ones stay dimmed until the pointer leaves.
+- Any row expands in place into its related resources, and those expand
+  again: a Deployment into its ReplicaSet, its pods and their containers; a
+  CronJob into its Jobs and their pods; a Service or a Node into its pods; a
+  pod into the ConfigMaps, Secrets, claims, service account and node it
+  uses, and each of those back into the pods that use it. Right and Left
+  open and close a row from the keyboard. Closed, a row says how the pods
+  under it stand ("1 CrashLoopBackOff", "3/4"), and carries an OOM badge
+  when one of them was OOM-killed.
 - Enter, or a press on a row, opens a read-only side panel that can be
   dragged wider: properties, labels, annotations, conditions and the YAML,
   which scrolls sideways and folds by block (Ctrl+Shift+[ and ] at the
@@ -50,7 +59,8 @@ Milestones **M0, Foundation**, and **M1, Resource engine**, are done.
 - Tab and F6 move the keyboard between the cluster bar, the left menu, the
   table and the side panel; Escape closes the panel, then clears the
   selection.
-- Only what is on screen is watched. A watch stops 30 seconds after its
+- Only what is on screen is watched: a list, the pods it rolls up, and
+  what an open row leads to. A watch stops 30 seconds after its
   list was left, and changes reach the window in batches, at most one
   every 100 ms.
 
@@ -82,7 +92,8 @@ define a context wins. Exec plugins and OIDC logins are honoured.
 Plancia keeps its settings in `$XDG_CONFIG_HOME/plancia/settings.toml`
 (`~/.config/plancia/settings.toml` when that variable is not set): the theme,
 the kubeconfig files you added, your favourites, the names you gave to
-clusters, the ones you hid and the order of the cluster bar. An added kubeconfig is
+clusters, the ones you hid, the order of the cluster bar, the namespaces
+chosen for each cluster and the column layout of each kind. An added kubeconfig is
 remembered by its path only; credentials stay in the kubeconfig file. Added
 files are read after `KUBECONFIG` or `~/.kube/config`, so those still win
 when two files define a context of the same name, and the catalog says which
@@ -106,6 +117,17 @@ short = "LB"
 [[hidden]]              # a cluster of ~/.kube/config that is not shown
 kubeconfig = "/home/me/.kube/config"
 context = "old-test"
+
+[[namespaces]]          # the namespaces chosen for a cluster
+kubeconfig = "/home/me/clusters/lab.yaml"
+context = "lab"
+chosen = ["shop", "payments"]
+
+[columns.pods]          # the columns of a kind, for every cluster
+hidden = ["IP"]
+
+[columns.pods.widths]
+Node = 140
 ```
 
 ### Without a window
@@ -132,7 +154,7 @@ cargo run --release -- --check --context my-context --get pods --namespace defau
 
 | Crate | Depends on | Holds |
 |---|---|---|
-| `plancia-core` | kube, k8s-openapi | Kubeconfig loading, cluster catalog, sessions, API discovery, the resource store, list views as data. No GUI code |
+| `plancia-core` | kube, k8s-openapi | Kubeconfig loading, cluster catalog, sessions, API discovery, the resource store, list views and the relation graph as data. No GUI code |
 | `plancia-ui` | iced | Theme and reusable widgets, among them the virtualised resource table and the detail panel. No Kubernetes types |
 | `plancia-helm`, `plancia-argocd`, `plancia-automation` | plancia-core | Stubs for milestones M5, M6 and M7 |
 | `plancia` | all of the above | The application; the only place core and UI meet |

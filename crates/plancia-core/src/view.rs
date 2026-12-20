@@ -27,6 +27,21 @@ pub enum Level {
     Unknown,
 }
 
+impl Level {
+    /// How much a level asks for attention, for picking the worst of
+    /// several: Error, then Warning, Unknown, Progress, Ok, Inactive.
+    pub const fn severity(self) -> u8 {
+        match self {
+            Level::Error => 5,
+            Level::Warning => 4,
+            Level::Unknown => 3,
+            Level::Progress => 2,
+            Level::Ok => 1,
+            Level::Inactive => 0,
+        }
+    }
+}
+
 /// The value of one table cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CellValue {
@@ -103,7 +118,14 @@ pub enum Source {
     Field(Path, Format),
     /// Anything that needs logic, e.g. a Pod's status.
     Computed(fn(&DynamicObject) -> CellValue),
+    /// How the pods under the object stand. It is not read from the
+    /// object: whoever holds its children fills the cell
+    /// ([`crate::relation::Rollup`]).
+    Rollup,
 }
+
+/// The title of the column that rolls up the pods under a row.
+pub const ROLLUP_TITLE: &str = "Pods";
 
 #[derive(Debug, Clone)]
 pub struct ColumnDef {
@@ -184,6 +206,10 @@ pub struct ListView {
     /// Every column reads metadata only, so the list can use a
     /// metadata-only watch.
     pub metadata_only: bool,
+    /// The status column that also says what is wrong with the pods under
+    /// a row, for the kinds whose status is about their pods anyway (a
+    /// Deployment): they need no column of their own for the roll-up.
+    pub problems_in: Option<usize>,
 }
 
 impl ListView {
@@ -222,13 +248,46 @@ impl ListView {
                 }
             }
         }
+        // A workload's status is about its pods: a problem of theirs shows
+        // there. Other kinds that roll pods up get a column for it.
+        let workload = matches!(
+            (kind.group.as_str(), kind.kind.as_str()),
+            ("apps", "Deployment" | "StatefulSet" | "DaemonSet") | ("batch", "Job")
+        );
+        let problems_in = columns.iter().position(|c| c.title == "Status").filter(|_| workload);
+        if crate::relation::rolls_up(kind) && problems_in.is_none() {
+            columns.push(ColumnDef::new(ROLLUP_TITLE, Size::Medium, Source::Rollup));
+        }
         if !has_age {
             columns.push(ColumnDef::new("Age", Size::Small, Source::Age));
         }
-        let metadata_only = columns
+        // Finding the children of a row may read its spec too.
+        let metadata_only = !crate::relation::reads_spec(kind)
+            && columns.iter().all(|c| {
+                matches!(c.source, Source::Name | Source::Namespace | Source::Age | Source::Meta(..) | Source::Rollup)
+            });
+        Self { columns, metadata_only, problems_in }
+    }
+
+    /// The index of the column that rolls up the pods under a row.
+    pub fn rollup_column(&self) -> Option<usize> {
+        self.columns.iter().position(|column| matches!(column.source, Source::Rollup))
+    }
+
+    /// The cells of `object`, an object of this view's kind, as a row
+    /// under the columns of `parent`: each column of the parent shows the
+    /// column of the same title here, and stays empty without one. This is
+    /// what lets a child of another kind sit in its parent's table.
+    pub fn cells_under(&self, parent: &ListView, object: &DynamicObject) -> Vec<CellValue> {
+        let own = self.cells(object);
+        parent
+            .columns
             .iter()
-            .all(|c| matches!(c.source, Source::Name | Source::Namespace | Source::Age | Source::Meta(..)));
-        Self { columns, metadata_only }
+            .map(|column| {
+                let at = self.columns.iter().position(|c| c.title == column.title);
+                at.map_or(CellValue::Empty, |at| own[at].clone())
+            })
+            .collect()
     }
 
     /// The cells of one row, in column order.
@@ -247,6 +306,7 @@ impl ListView {
                 }
                 Source::Field(path, format) => cell(path.get(&object.data), *format),
                 Source::Computed(f) => f(object),
+                Source::Rollup => CellValue::Empty,
             })
             .collect()
     }

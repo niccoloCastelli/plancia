@@ -23,6 +23,17 @@ use plancia_ui::{drawer, picker};
 
 use crate::section::Section;
 
+mod tree;
+
+pub use tree::{LineId, LineRef, NOTE};
+
+impl List {
+    /// How the object of a line stands, in the words of its own kind.
+    pub fn status_of(&self, line: &LineRef<'_>) -> Option<(Level, String)> {
+        self.view_of(line.kind).and_then(|view| row_status(view, &view.cells(line.object)))
+    }
+}
+
 /// What the cluster serves, once asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Api {
@@ -62,7 +73,13 @@ pub struct Property {
 /// The selected object, as the detail panel shows it.
 #[derive(Debug)]
 pub struct Detail {
+    /// The kind of the object: the list's, or that of a line under a row.
+    pub kind: ResourceKind,
     pub key: ObjKey,
+    /// The list holds only a part of the object (its metadata, or what is
+    /// kept of a kind that comes in thousands): the whole is read from the
+    /// cluster.
+    partial: bool,
     pub tab: DetailTab,
     pub state: DetailState,
     pub summary: Summary,
@@ -81,8 +98,10 @@ pub struct Detail {
 }
 
 impl Detail {
-    fn new(key: ObjKey, tab: DetailTab) -> Self {
+    fn new(kind: ResourceKind, key: ObjKey, tab: DetailTab) -> Self {
         Self {
+            kind,
+            partial: false,
             key,
             tab,
             state: DetailState::Loading,
@@ -99,7 +118,8 @@ impl Detail {
     /// Show `object` of `kind`. Does nothing when it is the version
     /// already shown, so a selection survives unrelated batches; a new
     /// version keeps the folded blocks of the YAML.
-    pub fn show(&mut self, kind: &ResourceKind, object: &DynamicObject, now: i64) {
+    pub fn show(&mut self, object: &DynamicObject, now: i64) {
+        let kind = &self.kind.clone();
         self.state = DetailState::Ready;
         self.deleted = false;
         if self.version.is_some() && self.version == object.metadata.resource_version {
@@ -155,18 +175,24 @@ pub struct Row {
     pub key: ObjKey,
     pub object: Arc<DynamicObject>,
     pub cells: Vec<CellValue>,
+    /// Pods under the row (or the row itself) with an OOM-killed container.
+    pub oom: usize,
     /// The row's text in lower case, for the filter.
     haystack: String,
 }
 
-impl Row {
-    /// How the object stands: its first status cell.
-    pub fn status(&self) -> Option<(Level, String)> {
-        self.cells.iter().find_map(|cell| match cell {
-            CellValue::Status { label, level } => Some((*level, label.clone())),
-            _ => None,
-        })
-    }
+/// How an object stands, from the cells of its row: its own status cell,
+/// or failing that the roll-up of its pods.
+pub fn row_status(view: &ListView, cells: &[CellValue]) -> Option<(Level, String)> {
+    let rollup = view.rollup_column();
+    let status = |(index, cell): (usize, &CellValue)| match cell {
+        CellValue::Status { label, level } if Some(index) != rollup => Some((*level, label.clone())),
+        _ => None,
+    };
+    cells.iter().enumerate().find_map(status).or_else(|| match rollup.and_then(|column| cells.get(column)) {
+        Some(CellValue::Status { label, level }) => Some((*level, label.clone())),
+        _ => None,
+    })
 }
 
 /// The list on screen: one kind, live, in the chosen namespaces.
@@ -190,16 +216,31 @@ pub struct List {
     /// The table's vertical scroll offset, and the height of what shows.
     pub offset: f32,
     pub viewport: f32,
-    /// The selected rows. A key whose object is gone selects nothing.
-    pub selection: BTreeSet<ObjKey>,
-    /// The row the keyboard is on: the last one pressed or moved to.
-    pub current: Option<ObjKey>,
-    /// Where a range selection starts: the last row pressed without Shift.
-    anchor: Option<ObjKey>,
+    /// The selected lines. One whose object is gone selects nothing.
+    pub selection: BTreeSet<LineId>,
+    /// The line the keyboard is on: the last one pressed or moved to.
+    pub current: Option<LineId>,
+    /// Where a range selection starts: the last line pressed without Shift.
+    anchor: Option<LineId>,
     rows: Vec<Row>,
     index: HashMap<ObjKey, usize>,
     /// The rows that pass the filter, in display order.
     order: Vec<u32>,
+    /// What the table shows: the rows in order and, under each open one,
+    /// its children. A display position is an index here.
+    lines: Vec<tree::Line>,
+    /// The lines that are open.
+    expanded: BTreeSet<LineId>,
+    /// The kinds that can appear under the rows; the first is the list's.
+    slots: Vec<tree::Slot>,
+    /// The namespaces chosen when the list opened.
+    namespaces: BTreeSet<String>,
+    /// Children that wait to join because the pointer is on the table,
+    /// and whether one that went away is still shown.
+    held: usize,
+    stale: bool,
+    /// Something the roll-ups are made from changed.
+    rollup_dirty: bool,
     filter: String,
     /// The status of each watch of `scope`, in its order.
     statuses: Vec<WatchStatus>,
@@ -240,12 +281,35 @@ pub struct ColumnLayout {
     pub hidden: BTreeSet<String>,
 }
 
+impl ColumnLayout {
+    /// The layout as the settings file keeps it.
+    pub fn to_settings(&self) -> plancia_core::ColumnSettings {
+        plancia_core::ColumnSettings {
+            hidden: self.hidden.iter().cloned().collect(),
+            widths: self.widths.iter().map(|(title, width)| (title.clone(), width.round() as u16)).collect(),
+        }
+    }
+
+    pub fn from_settings(kept: &plancia_core::ColumnSettings) -> Self {
+        Self {
+            hidden: kept.hidden.iter().cloned().collect(),
+            widths: kept.widths.iter().map(|(title, width)| (title.clone(), f32::from(*width))).collect(),
+        }
+    }
+}
+
 /// The columns of `view` to show under `layout`: for each, its index in
 /// the view and how the table draws it. The first column, the name, is
 /// always shown.
 /// The width of a status column, before the user resizes it.
-fn status_column() -> f32 {
-    plancia_ui::table::width_for(18, Align::Left) + plancia_ui::space::STATUS_DOT + 6.0
+fn status_column(problems: bool) -> f32 {
+    // With a count before the word when it is about pods: "1 CrashLoopBackOff".
+    plancia_ui::table::width_for(if problems { 19 } else { 17 }, Align::Left) + plancia_ui::space::STATUS_DOT + 6.0
+}
+
+/// The width of the column that rolls up the pods under a row.
+fn rollup_column() -> f32 {
+    plancia_ui::table::width_for(20, Align::Left) + plancia_ui::space::STATUS_DOT + 6.0
 }
 
 /// For a column that shares the free room: the least it gets, and the
@@ -257,10 +321,19 @@ const NAME_COLUMN: (f32, f32) = (160.0, 220.0);
 const LARGE_COLUMN: (f32, f32) = (76.0, 150.0);
 const MEDIUM_COLUMN: (f32, f32) = (64.0, 130.0);
 
-/// The width of a small column, before the user resizes it.
+/// The width of a small column of numbers and of one of short words
+/// ("1/1", "True"), before the user resizes it.
 const SMALL_COLUMN: f32 = 76.0;
+const SMALL_TEXT_COLUMN: f32 = 64.0;
 
-fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)> {
+/// The room the chevron and the icon take before a name in a tree, and
+/// how much of it the least width of a name makes up for.
+const TREE_CHROME: f32 = 44.0;
+const TREE_NAME_SPARE: f32 = 30.0;
+
+fn table_columns(view: &ListView, layout: &ColumnLayout, tree: bool) -> Vec<(usize, Column)> {
+    // In a tree the chevron and the icon take room before the name.
+    let chrome = if tree { TREE_CHROME } else { 0.0 };
     view.columns
         .iter()
         .enumerate()
@@ -270,10 +343,17 @@ fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)>
                 (Some(width), _) => ColumnWidth::Fixed(*width),
                 // A number keeps a gap to the line at its right.
                 (None, Size::Small) if column.numeric => ColumnWidth::Fixed(SMALL_COLUMN + SPACE_3),
-                (None, Size::Small) => ColumnWidth::Fixed(SMALL_COLUMN),
-                // A status is never squeezed: its mark and about 18
-                // characters, enough for "ContainerCreating".
-                (None, _) if column.title == "Status" => ColumnWidth::Fixed(status_column()),
+                (None, Size::Small) => ColumnWidth::Fixed(SMALL_TEXT_COLUMN),
+                // A status is never squeezed: its mark and 17 characters,
+                // enough for "ContainerCreating".
+                (None, _) if column.title == "Status" => {
+                    ColumnWidth::Fixed(status_column(view.problems_in == Some(index)))
+                }
+                // A roll-up shows its count and the start of what is wrong;
+                // the rest is in the tooltip, so the nodes fit the window.
+                (None, _) if matches!(column.source, plancia_core::view::Source::Rollup) => {
+                    ColumnWidth::Fixed(rollup_column())
+                }
                 (None, Size::Medium) => ColumnWidth::Fill(2),
                 (None, Size::Large) => ColumnWidth::Fill(3),
                 // The name gets the most of what the fixed columns leave.
@@ -284,7 +364,9 @@ fn table_columns(view: &ListView, layout: &ColumnLayout) -> Vec<(usize, Column)>
             // smallest useful width; a table too narrow for all of them
             // scrolls sideways under the name.
             let (least, roomy) = match column.size {
-                _ if index == 0 => NAME_COLUMN,
+                // The least a name keeps grows by what the pods' columns
+                // leave free in a window of the default size.
+                _ if index == 0 => (NAME_COLUMN.0 + chrome.min(TREE_NAME_SPARE), NAME_COLUMN.1 + chrome),
                 Size::Large => LARGE_COLUMN,
                 _ => MEDIUM_COLUMN,
             };
@@ -300,6 +382,7 @@ impl List {
     /// when the watches were still running from an earlier visit.
     fn open(
         store: &ResourceStore,
+        catalog: &ApiCatalog,
         kind: ResourceKind,
         namespaces: &BTreeSet<String>,
         printer: &[PrinterColumn],
@@ -308,8 +391,10 @@ impl List {
     ) -> Self {
         let view = ListView::for_kind(&kind, printer);
         let scope = Scope::new(&kind, namespaces, view.metadata_only);
+        let slots = Self::make_slots(&kind, &view, catalog);
         let handles: Vec<WatchHandle> = scope.queries.iter().map(|query| store.subscribe(query.clone())).collect();
-        let (shown, columns) = table_columns(&view, layout).into_iter().unzip();
+        let tree = slots[0].is_pod() || !plancia_core::relation::relations(&kind).is_empty();
+        let (shown, columns) = table_columns(&view, layout, tree).into_iter().unzip();
         let mut list = Self {
             columns,
             shown,
@@ -327,6 +412,13 @@ impl List {
             rows: Vec::new(),
             index: HashMap::new(),
             order: Vec::new(),
+            lines: Vec::new(),
+            expanded: BTreeSet::new(),
+            slots,
+            namespaces: namespaces.clone(),
+            held: 0,
+            stale: false,
+            rollup_dirty: true,
             filter: filter.trim().to_lowercase(),
             statuses: Vec::new(),
             refreshing: 0,
@@ -348,8 +440,16 @@ impl List {
             }
         }
         list.status = combined(&list.statuses);
+        list.sync_watches(store);
+        list.settle();
         list.reorder();
         list
+    }
+
+    /// Whether the list holds only a part of the objects of `kind`: their
+    /// metadata, or what is kept of a kind that comes in thousands.
+    fn is_partial(&self, kind: &ResourceKind) -> bool {
+        plancia_core::slim::applies(kind) || self.view_of(kind).is_none_or(|view| view.metadata_only)
     }
 
     fn upsert(&mut self, object: Arc<DynamicObject>) {
@@ -360,9 +460,21 @@ impl List {
         let key = ObjKey::of(&object);
         let cells = self.view.cells(&object);
         let haystack = cells.iter().map(CellValue::text).collect::<Vec<_>>().join(" ").to_lowercase();
-        let row = Row { key: key.clone(), object, cells, haystack };
+        let oom = usize::from(self.slots[0].is_pod() && plancia_core::relation::oom_killed(&object));
+        let mut row = Row { key: key.clone(), object, cells, oom, haystack };
+        self.rollup_dirty = true;
         match self.index.get(&key) {
-            Some(&at) => self.rows[at] = row,
+            Some(&at) => {
+                // The roll-up is not read from the object: it stays until
+                // the next one is made.
+                if let Some(column) = self.view.rollup_column() {
+                    row.cells[column] = std::mem::replace(&mut self.rows[at].cells[column], CellValue::Empty);
+                }
+                if self.view.rollup_column().is_some() {
+                    row.oom = self.rows[at].oom;
+                }
+                self.rows[at] = row
+            }
             None => {
                 self.index.insert(key.clone(), self.rows.len());
                 self.rows.push(row);
@@ -382,7 +494,8 @@ impl List {
     /// Merge one batch of changes, if it is from one of this list's
     /// watches. The caller reorders afterwards.
     fn apply(&mut self, update: &Update) -> bool {
-        let Some(at) = self.scope.queries.iter().position(|query| *query == update.query) else { return false };
+        let related = self.apply_related(update);
+        let Some(at) = self.scope.queries.iter().position(|query| *query == update.query) else { return related };
         for object in &update.applied {
             self.upsert(object.clone());
         }
@@ -407,7 +520,7 @@ impl List {
 
     /// Show the columns as `layout` says.
     fn lay_out(&mut self, layout: &ColumnLayout) {
-        (self.shown, self.columns) = table_columns(&self.view, layout).into_iter().unzip();
+        (self.shown, self.columns) = table_columns(&self.view, layout, self.is_tree()).into_iter().unzip();
     }
 
     /// The sort as the table shows it: by a shown column, or none when the
@@ -434,7 +547,9 @@ impl List {
             .max()
             .unwrap_or(0);
         let align = if self.view.columns[column].numeric { Align::Right } else { Align::Left };
-        plancia_ui::table::width_for(title.max(longest) + 1, align)
+        // The name of a tree has a chevron and an icon before it.
+        let tree = if column == 0 && self.is_tree() { TREE_CHROME } else { 0.0 };
+        plancia_ui::table::width_for(title.max(longest) + 1, align) + tree
     }
 
     /// Recompute which rows show and in what order: the filter, then the
@@ -451,6 +566,12 @@ impl List {
             .collect();
         order.sort_by(|&a, &b| self.compare(a, b));
         self.order = order;
+        self.rebuild(false);
+    }
+
+    /// Make the lines again from the rows in order and the open lines.
+    fn rebuild(&mut self, frozen: bool) {
+        (self.lines, self.held, self.stale) = self.build_lines(frozen);
     }
 
     /// The order of two rows: by the sorted column, then by namespace and
@@ -473,6 +594,7 @@ impl List {
     /// joins at its place only if that is below what shows; otherwise it
     /// waits, and the table says how many do.
     fn after_batch(&mut self) {
+        self.settle();
         if !self.hovered {
             return self.reorder();
         }
@@ -484,12 +606,18 @@ impl List {
             }
             let at = at as u32;
             let position = self.order.partition_point(|&other| self.compare(other, at).is_lt());
-            if position >= below {
+            // Where the row would show: at the line of the row it goes before.
+            let line = match self.order.get(position) {
+                Some(&next) => self.lines.iter().position(|line| matches!(line, tree::Line::Top(top) if *top == next)),
+                None => None,
+            };
+            if line.unwrap_or(self.lines.len()) >= below {
                 self.order.insert(position, at);
             } else {
                 self.waiting += 1;
             }
         }
+        self.rebuild(true);
     }
 
     /// The pointer came over the table or left it. When it leaves, the
@@ -506,7 +634,7 @@ impl List {
 
     fn hover(&mut self, hovered: bool) {
         self.hovered = hovered;
-        if !hovered && (self.waiting > 0 || !self.gone.is_empty()) {
+        if !hovered && (self.waiting > 0 || self.held > 0 || self.stale || !self.gone.is_empty()) {
             self.reorder();
         }
     }
@@ -530,13 +658,17 @@ impl List {
 
     /// How many new rows wait to join the list because the pointer is on it.
     pub fn waiting(&self) -> usize {
-        self.waiting
+        self.waiting + self.held
     }
 
-    /// Whether the row at a display position was deleted and only stays
+    /// Whether the line at a display position was deleted and only stays
     /// until the list is put in order again.
     pub fn is_gone(&self, position: usize) -> bool {
-        self.row(position).is_some_and(|row| self.gone.contains(&row.key))
+        match self.lines.get(position) {
+            Some(tree::Line::Top(at)) => self.gone.contains(&self.rows[*at as usize].key),
+            Some(tree::Line::Child(child)) => child.gone,
+            None => false,
+        }
     }
 
     /// The first list has been loading for longer than [`LOADING_DELAY`]:
@@ -550,8 +682,15 @@ impl List {
         self.refreshing > 0
     }
 
-    /// The number of rows shown, after the filter.
+    /// The number of lines shown: the rows after the filter, and what is
+    /// open under them.
     pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The number of rows of the list shown, after the filter: the lines
+    /// without what is open under them.
+    pub fn rows_shown(&self) -> usize {
         self.order.len()
     }
 
@@ -560,32 +699,54 @@ impl List {
         self.rows.len() - self.gone.len()
     }
 
-    /// The row at a display position.
+    /// The row of the list at a display position; `None` for a line
+    /// under a row.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn row(&self, position: usize) -> Option<&Row> {
-        self.order.get(position).map(|&i| &self.rows[i as usize])
+        match self.lines.get(position)? {
+            tree::Line::Top(at) => Some(&self.rows[*at as usize]),
+            tree::Line::Child(_) => None,
+        }
     }
 
-    /// The display position of a row, if the filter shows it.
-    pub fn position_of(&self, key: &ObjKey) -> Option<usize> {
-        let at = *self.index.get(key)? as u32;
-        self.order.iter().position(|&i| i == at)
+    /// The display position of a line, if it shows.
+    pub fn position_of(&self, id: &LineId) -> Option<usize> {
+        if id.is_top() {
+            let at = *self.index.get(id.key())? as u32;
+            return self.lines.iter().position(|line| matches!(line, tree::Line::Top(top) if *top == at));
+        }
+        self.lines.iter().position(|line| matches!(line, tree::Line::Child(child) if child.id == *id))
     }
 
-    /// Whether the row at a display position is selected.
+    /// Whether the line at a display position is selected.
     pub fn is_selected(&self, position: usize) -> bool {
-        self.row(position).is_some_and(|row| self.selection.contains(&row.key))
+        !self.selection.is_empty() && self.line_id(position).is_some_and(|id| self.selection.contains(&id))
     }
 
-    /// The selected rows that exist, in display order.
-    pub fn selected_rows(&self) -> Vec<&Row> {
-        self.order.iter().map(|&i| &self.rows[i as usize]).filter(|row| self.selection.contains(&row.key)).collect()
+    /// The selected lines that stand for an object, in display order.
+    pub fn selected_rows(&self) -> Vec<LineRef<'_>> {
+        if self.selection.is_empty() {
+            return Vec::new();
+        }
+        // The rows of the list are looked up by key, so that a selection
+        // of thousands costs one pass.
+        let tops: std::collections::HashMap<&ObjKey, &LineId> =
+            self.selection.iter().filter(|id| id.is_top()).map(|id| (id.key(), id)).collect();
+        self.lines
+            .iter()
+            .filter_map(|line| match line {
+                tree::Line::Top(at) => tops.get(&self.rows[*at as usize].key).copied(),
+                tree::Line::Child(child) => self.selection.get(&child.id),
+            })
+            .filter_map(|id| self.resolve(id))
+            .collect()
     }
 
-    /// The one selected row, if exactly one is.
-    pub fn only_selected(&self) -> Option<&Row> {
-        let mut keys = self.selection.iter().filter_map(|key| self.index.get(key));
-        match (keys.next(), keys.next()) {
-            (Some(&at), None) => Some(&self.rows[at]),
+    /// The one selected line, if exactly one is and it stands for an object.
+    pub fn only_selected(&self) -> Option<LineRef<'_>> {
+        let mut found = self.selection.iter().filter_map(|id| self.resolve(id));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Some(line),
             _ => None,
         }
     }
@@ -595,16 +756,16 @@ impl List {
         self.position_of(self.current.as_ref()?)
     }
 
-    /// Select the rows from the anchor to `position`, in display order.
+    /// Select the lines from the anchor to `position`, in display order.
     fn select_range(&mut self, position: usize, add: bool) {
-        let from = self.anchor.as_ref().and_then(|key| self.position_of(key)).unwrap_or(position);
+        let from = self.anchor.as_ref().and_then(|id| self.position_of(id)).unwrap_or(position);
         let (first, last) = (from.min(position), from.max(position));
         if !add {
             self.selection.clear();
         }
         for at in first..=last {
-            if let Some(row) = self.row(at) {
-                self.selection.insert(row.key.clone());
+            if let Some(id) = self.line_id(at).filter(|id| id.slot() != NOTE) {
+                self.selection.insert(id);
             }
         }
     }
@@ -717,6 +878,8 @@ pub enum Action {
     Pointer(iced::Point),
     /// The row at this display position was pressed with the right button.
     Context(usize),
+    /// The chevron of the line at this display position was pressed.
+    Toggle(usize),
     CloseContext,
     /// A command of the context menu was chosen.
     Run(Command),
@@ -794,6 +957,9 @@ pub struct Browser {
     /// The columns as the user arranged them, by kind (`pods`,
     /// `deployments.apps`). Kept while the app runs.
     pub layouts: HashMap<String, ColumnLayout>,
+    /// The namespace choice or a column layout changed and should be
+    /// written to the settings file; the app takes the flag.
+    pub unsaved: bool,
     /// Where the pointer is over the list.
     pointer: iced::Point,
     /// The context of the cluster, for kubectl commands.
@@ -827,6 +993,7 @@ impl Default for Browser {
             context: None,
             chooser: None,
             layouts: HashMap::new(),
+            unsaved: false,
             pointer: iced::Point::ORIGIN,
             context_name: String::new(),
             toasts: Toasts::default(),
@@ -894,14 +1061,14 @@ impl Browser {
     pub fn open(&mut self, section: Section, kind: ResourceKind) -> Effect {
         self.leave();
         self.chosen.insert(section, kind.clone());
-        let Some(store) = &self.store else { return Effect::None };
+        let (Some(store), Api::Loaded(catalog)) = (&self.store, &self.api) else { return Effect::None };
         if kind.custom && !self.printer.contains_key(&kind) {
             self.opening = Some(kind.clone());
             return Effect::LoadColumns(kind);
         }
         let printer = self.printer.get(&kind).map(Vec::as_slice).unwrap_or_default();
         let layout = self.layouts.get(&kind.id()).cloned().unwrap_or_default();
-        self.list = Some(List::open(store, kind, &self.namespaces, printer, &self.filter, &layout));
+        self.list = Some(List::open(store, catalog, kind, &self.namespaces, printer, &self.filter, &layout));
         Effect::ListOpened
     }
 
@@ -919,6 +1086,18 @@ impl Browser {
             Some(kind) if kind.namespaced => self.open(section, kind),
             _ => Effect::None,
         }
+    }
+
+    /// The namespaces the cluster has are known: a chosen one that is not
+    /// among them (it was deleted since the choice was kept) is dropped.
+    pub fn keep_namespaces(&mut self, section: Section, existing: &[String]) -> Effect {
+        let before = self.namespaces.len();
+        self.namespaces.retain(|chosen| existing.contains(chosen));
+        if self.namespaces.len() == before {
+            return Effect::None;
+        }
+        self.unsaved = true;
+        self.namespaces_changed(section)
     }
 
     /// How many objects of `kind` there are in the chosen namespaces, if
@@ -958,6 +1137,7 @@ impl Browser {
                 | Action::TableScrolled(..)
                 | Action::Pointer(_)
                 | Action::Context(_)
+                | Action::Toggle(_)
                 | Action::CloseContext
                 | Action::Run(_)
                 | Action::ClearSelection
@@ -984,6 +1164,7 @@ impl Browser {
                     self.namespace_names = names;
                 }
                 let changed = self.picker.update(event, &self.namespace_names, &mut self.namespaces);
+                self.unsaved |= changed;
                 match (changed, opening) {
                     (true, _) => self.namespaces_changed(section),
                     (false, true) => Effect::FocusPicker,
@@ -1011,7 +1192,7 @@ impl Browser {
                 // A row outside the selection is selected first; inside a
                 // selection of several the menu is about all of them.
                 if let Some(list) = &mut self.list
-                    && let Some(key) = list.row(position).map(|row| row.key.clone())
+                    && let Some(key) = list.line_id(position).filter(|id| id.slot() != NOTE)
                 {
                     if !list.selection.contains(&key) {
                         list.selection = BTreeSet::from([key.clone()]);
@@ -1022,6 +1203,11 @@ impl Browser {
                     self.context = Some(ContextMenu { at: self.pointer, highlighted: None });
                 }
                 self.sync_detail(now)
+            }
+            Action::Toggle(position) => {
+                self.toggle(position);
+                self.focus_want = Some(FocusWant::TableByPointer);
+                Effect::None
             }
             Action::CloseContext => {
                 self.context = None;
@@ -1200,6 +1386,7 @@ impl Browser {
             layout.hidden.insert(title);
         }
         list.lay_out(layout);
+        self.unsaved = true;
     }
 
     /// The edge of a shown column was grabbed, dragged, dropped or
@@ -1218,6 +1405,8 @@ impl Browser {
             Resize::Drop => {
                 list.resizing = None;
                 list.drag = None;
+                // The width is kept once the drag is over, not on every move.
+                self.unsaved = true;
                 return;
             }
             Resize::Drag(x) => match &mut list.drag {
@@ -1227,6 +1416,7 @@ impl Browser {
             Resize::Fit => {
                 list.resizing = None;
                 list.drag = None;
+                self.unsaved = true;
                 list.fitted_width(column, now)
             }
         };
@@ -1241,7 +1431,8 @@ impl Browser {
     /// with Shift it selects the range from the last row pressed.
     pub fn select(&mut self, position: usize, now: i64) -> Effect {
         let Some(list) = &mut self.list else { return Effect::None };
-        let Some(key) = list.row(position).map(|row| row.key.clone()) else { return Effect::None };
+        // A line that only says something cannot be selected.
+        let Some(key) = list.line_id(position).filter(|id| id.slot() != NOTE) else { return Effect::None };
         let (ctrl, shift) = (self.modifiers.command(), self.modifiers.shift());
         if shift {
             list.select_range(position, ctrl);
@@ -1253,7 +1444,8 @@ impl Browser {
         } else {
             // A press on the row whose panel is open closes the panel;
             // the row stays selected, and another press opens it again.
-            let open_here = self.panel_open && self.detail.as_ref().is_some_and(|detail| detail.key == key);
+            let open_here =
+                self.panel_open && self.detail.is_some() && list.selection.len() == 1 && list.selection.contains(&key);
             list.selection = BTreeSet::from([key.clone()]);
             list.anchor = Some(key.clone());
             self.panel_open = !open_here;
@@ -1275,35 +1467,52 @@ impl Browser {
             self.detail = None;
             return Effect::None;
         };
-        let Some(row) = list.only_selected().filter(|_| self.panel_open) else {
+        let Some(line) = list.only_selected().filter(|_| self.panel_open) else {
             if let Some(detail) = self.detail.take() {
                 self.detail_tab = detail.tab;
             }
             return Effect::None;
         };
-        if self.detail.as_ref().is_some_and(|detail| detail.key == row.key) {
+        if self.detail.as_ref().is_some_and(|detail| detail.key == *line.key && detail.kind == *line.kind) {
             return Effect::None;
         }
         let tab = self.detail.as_ref().map_or(self.detail_tab, |d| d.tab);
-        let mut detail = Detail::new(row.key.clone(), tab);
-        detail.status = row.status();
-        let effect = if list.view.metadata_only {
+        let mut detail = Detail::new(line.kind.clone(), line.key.clone(), tab);
+        detail.partial = list.is_partial(line.kind);
+        detail.status = list.view_of(line.kind).and_then(|view| row_status(view, &view.cells(line.object)));
+        let effect = if detail.partial {
             // Show what the list knows while the whole object is read.
-            detail.summarise(&list.kind, &row.object, now);
-            Effect::Fetch(list.kind.clone(), row.key.clone())
+            detail.summarise(line.kind, line.object, now);
+            Effect::Fetch(line.kind.clone(), line.key.clone())
         } else {
-            detail.show(&list.kind, &row.object, now);
+            detail.show(line.object, now);
             Effect::None
         };
         self.detail = Some(detail);
         effect
     }
 
+    /// Open or close the line at a display position, and watch what its
+    /// children need.
+    fn toggle(&mut self, position: usize) {
+        let (Some(list), Some(store)) = (&mut self.list, &self.store) else { return };
+        if list.toggle_at(position).is_none() {
+            return;
+        }
+        let Some(id) = list.line_id(position) else { return };
+        list.toggle(id);
+        list.sync_watches(store);
+        list.settle();
+        let frozen = list.hovered;
+        list.rebuild(frozen);
+        self.context = None;
+    }
+
     /// The rows of the context menu, in their fixed order.
     pub fn context_items(&self) -> Vec<plancia_ui::menu::MenuItem<Command>> {
         use plancia_ui::Icon;
         use plancia_ui::menu::MenuItem;
-        let several = self.list.as_ref().is_some_and(|list| list.selected_rows().len() > 1);
+        let several = self.list.as_ref().is_some_and(|list| list.selection.len() > 1);
         let name = if several { "Copy names" } else { "Copy name" };
         vec![
             MenuItem::action(name, Command::CopyName).with_icon(Some(Icon::Copy)),
@@ -1315,19 +1524,21 @@ impl Browser {
     /// and the namespace spelled out: one line per namespace.
     pub fn kubectl_command(&self) -> Option<String> {
         let list = self.list.as_ref()?;
-        let mut by_namespace: Vec<(Option<&str>, Vec<&str>)> = Vec::new();
-        for row in list.selected_rows() {
-            let namespace = row.key.namespace.as_deref();
-            match by_namespace.iter_mut().find(|(ns, _)| *ns == namespace) {
-                Some((_, names)) => names.push(&row.key.name),
-                None => by_namespace.push((namespace, vec![&row.key.name])),
+        // One line per kind and namespace; a container stands for its pod.
+        let mut groups: Vec<(&ResourceKind, Option<&str>, Vec<&str>)> = Vec::new();
+        for line in list.selected_rows() {
+            let namespace = line.key.namespace.as_deref();
+            match groups.iter_mut().find(|(kind, ns, _)| *kind == line.kind && *ns == namespace) {
+                Some((_, _, names)) if names.contains(&line.key.name.as_str()) => {}
+                Some((_, _, names)) => names.push(&line.key.name),
+                None => groups.push((line.kind, namespace, vec![&line.key.name])),
             }
         }
-        let lines: Vec<String> = by_namespace
+        let lines: Vec<String> = groups
             .into_iter()
-            .map(|(namespace, names)| {
+            .map(|(kind, namespace, names)| {
                 let scope = namespace.map(|ns| format!(" -n {ns}")).unwrap_or_default();
-                format!("kubectl --context {} get {} {}{scope}", self.context_name, list.kind.id(), names.join(" "))
+                format!("kubectl --context {} get {} {}{scope}", self.context_name, kind.id(), names.join(" "))
             })
             .collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -1338,7 +1549,7 @@ impl Browser {
         let Some(list) = &self.list else { return Effect::None };
         match command {
             Command::CopyName => {
-                let names: Vec<&str> = list.selected_rows().iter().map(|row| row.key.name.as_str()).collect();
+                let names: Vec<&str> = list.selected_rows().iter().map(|line| line.name).collect();
                 let what = match names.as_slice() {
                     [] => return Effect::None,
                     [name] => name.to_string(),
@@ -1505,17 +1716,47 @@ impl Browser {
         let Some(list) = &mut self.list else { return Effect::None };
         let last = list.len().saturating_sub(1);
         let here = list.current_position();
-        let target = match key.as_ref() {
+        let mut target = match key.as_ref() {
             Key::Named(Named::ArrowDown) => Some(here.map_or(0, |at| (at + 1).min(last))),
             Key::Named(Named::ArrowUp) => Some(here.map_or(0, |at| at.saturating_sub(1))),
             Key::Named(Named::Home) => Some(0),
             Key::Named(Named::End) => Some(last),
             _ => None,
         };
+        // In a tree, Right opens a closed line or goes to its first child;
+        // Left closes an open one or goes to the line it is under.
+        match (key.as_ref(), here) {
+            (Key::Named(Named::ArrowRight), Some(at)) => match list.toggle_at(at) {
+                Some(false) => {
+                    self.toggle(at);
+                    return Effect::None;
+                }
+                Some(true) => target = Some((at + 1).min(last)),
+                None => return Effect::None,
+            },
+            (Key::Named(Named::ArrowLeft), Some(at)) => match list.toggle_at(at) {
+                Some(true) => {
+                    self.toggle(at);
+                    return Effect::None;
+                }
+                _ => match list.line_id(at).and_then(|id| id.parent()).and_then(|id| list.position_of(&id)) {
+                    Some(parent) => target = Some(parent),
+                    None => return Effect::None,
+                },
+            },
+            _ => {}
+        }
+        // A line that only says something is passed over.
+        if let Some(position) = target
+            && list.line_id(position).is_some_and(|id| id.slot() == NOTE)
+        {
+            let up = matches!(key.as_ref(), Key::Named(Named::ArrowUp | Named::End));
+            target = if up { position.checked_sub(1) } else { Some(position + 1).filter(|next| *next <= last) };
+        }
         if let Some(position) = target.filter(|_| list.len() > 0) {
             // The arrows move the selection; they do not open the panel,
             // but an open panel follows.
-            let Some(key) = list.row(position).map(|row| row.key.clone()) else { return Effect::None };
+            let Some(key) = list.line_id(position) else { return Effect::None };
             if modifiers.shift() {
                 list.select_range(position, false);
             } else {
@@ -1538,8 +1779,8 @@ impl Browser {
                 self.sync_detail(now)
             }
             Key::Character("a") if modifiers.command() => {
-                let all: BTreeSet<ObjKey> =
-                    (0..list.len()).filter_map(|at| list.row(at)).map(|row| row.key.clone()).collect();
+                let all: BTreeSet<LineId> =
+                    (0..list.len()).filter_map(|at| list.line_id(at)).filter(|id| id.slot() != NOTE).collect();
                 list.selection = all;
                 self.sync_detail(now)
             }
@@ -1568,12 +1809,21 @@ impl Browser {
         self.focus_want = Some(FocusWant::Table);
     }
 
+    /// The object the side panel shows and should read again: the list
+    /// holds a part of it, in a newer version than the panel has.
+    #[cfg(test)]
+    pub fn stale_detail(&self) -> Option<(ResourceKind, ObjKey)> {
+        let (detail, list) = (self.detail.as_ref()?, self.list.as_ref()?);
+        let held = list.find(&detail.kind, &detail.key)?;
+        let stale = detail.partial && !detail.deleted && detail.version != held.metadata.resource_version;
+        stale.then(|| (detail.kind.clone(), detail.key.clone()))
+    }
+
     /// The whole object the detail panel asked for arrived.
     pub fn fetched(&mut self, kind: &ResourceKind, key: &ObjKey, result: Result<Arc<DynamicObject>, String>, now: i64) {
-        let on_screen = self.list.as_ref().is_some_and(|l| &l.kind == kind);
-        let Some(detail) = self.detail.as_mut().filter(|d| on_screen && &d.key == key) else { return };
+        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else { return };
         match result {
-            Ok(object) => detail.show(kind, &object, now),
+            Ok(object) => detail.show(&object, now),
             Err(error) => detail.state = DetailState::Failed(error),
         }
     }
@@ -1589,18 +1839,20 @@ impl Browser {
                 continue;
             }
             changed = true;
-            let Some(detail) = &mut self.detail else { continue };
+            let Some(detail) = self.detail.as_mut().filter(|detail| detail.kind == update.query.kind) else {
+                continue;
+            };
             if update.deleted.contains(&detail.key) {
                 detail.deleted = true;
             }
             if let Some(object) = update.applied.iter().find(|o| ObjKey::of(o) == detail.key) {
-                detail.status = list.index.get(&detail.key).and_then(|&at| list.rows[at].status());
-                if list.view.metadata_only {
+                detail.status = list.view_of(&detail.kind).and_then(|view| row_status(view, &view.cells(object)));
+                if detail.partial {
                     if detail.version != object.metadata.resource_version {
-                        effect = Effect::Fetch(list.kind.clone(), detail.key.clone());
+                        effect = Effect::Fetch(detail.kind.clone(), detail.key.clone());
                     }
                 } else {
-                    detail.show(&list.kind, object, now);
+                    detail.show(object, now);
                 }
             }
         }

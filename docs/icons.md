@@ -132,7 +132,7 @@ Every name in the mapping below is bundled.
 | Sorted descending | arrow-down |
 | Choose columns | columns-3 |
 | Expand row, submenu | chevron-right |
-| Drop-down | chevron-down |
+| Drop-down, open row of a tree | chevron-down |
 | Back | arrow-left |
 | Forward | arrow-right |
 | Close | x |
@@ -196,6 +196,13 @@ Every name in the mapping below is bundled.
 | IngressClass | signpost |
 | A custom resource kind | component |
 | Any other built-in kind | box |
+
+### Trees (M2)
+
+A line of a tree starts with the icon of its kind from the Resources table
+above: a container with `container`, a custom resource with `component`,
+a built-in kind without its own with `box`. The OOM badge uses
+`oom-killed`. M2 needed no icon that the set did not have.
 
 ## Gaps
 

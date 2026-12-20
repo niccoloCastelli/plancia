@@ -771,3 +771,61 @@ fn the_wheel_scrolls_the_rows_of_a_table() -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// The rows of a tree: a press on a chevron opens or closes that row and
+/// does not select it; a press anywhere else on the row selects it.
+#[test]
+fn a_tree_row_reports_its_chevron_apart_from_the_row() -> Result<(), Error> {
+    use plancia_ui::table::{TREE_INDENT, TreeCell};
+    #[derive(Debug, Clone, PartialEq)]
+    enum Said {
+        Toggle(usize),
+        Select(usize),
+    }
+    let columns = [Column::new("Name", ColumnWidth::Fill(1)), Column::new("Status", ColumnWidth::Fixed(160.0))];
+    fn rows<'a>(row: usize) -> Vec<Cell<'a>> {
+        let (depth, toggle, label, badge) = match row {
+            0 => (0, Some(true), "web", Some("1 OOM")),
+            1 => (1, Some(false), "web-7d9f", None),
+            _ => (1, None, "Nothing related", None),
+        };
+        vec![
+            Cell::Tree(TreeCell {
+                depth,
+                toggle,
+                icon: Some(plancia_ui::Icon::Deployment),
+                kind: "Deployment".into(),
+                label: label.into(),
+                badge: badge.map(Into::into),
+                status: (row == 1).then(|| (Status::Error, "CrashLoopBackOff".into())),
+                note: row == 2,
+            }),
+            Cell::Empty,
+        ]
+    }
+    let table = || -> Element<'_, Said> {
+        Table::new(Theme::dark(), &columns, 3, rows).on_toggle(Said::Toggle).on_select(Said::Select).view()
+    };
+    let mut ui = simulator(table());
+    // Everything a row has to say beside its name is there.
+    for text in ["web", "1 OOM", "web-7d9f", "CrashLoopBackOff", "Nothing related"] {
+        ui.find(text)?;
+    }
+    ui.click("web-7d9f")?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Said::Select(1)]);
+
+    // The chevron of the second row sits one level in, in the middle of
+    // its 32 px row under the 28 px header and its line.
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let mut ui = simulator(table());
+    ui.point_at(iced::Point::new(12.0 + TREE_INDENT + 8.0, 29.0 + 32.0 + 16.0));
+    let _ = ui.simulate([press.clone(), release.clone()]);
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Said::Toggle(1)]);
+    // A leaf keeps the chevron's room, and a press there is on the row.
+    let mut ui = simulator(table());
+    ui.point_at(iced::Point::new(12.0 + TREE_INDENT + 8.0, 29.0 + 64.0 + 16.0));
+    let _ = ui.simulate([press, release]);
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Said::Select(2)]);
+    Ok(())
+}

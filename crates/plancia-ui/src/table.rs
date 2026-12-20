@@ -115,6 +115,60 @@ pub enum Cell<'a> {
     Number(Cow<'a, str>),
     /// A status mark and its word.
     Status(Status, Cow<'a, str>),
+    /// The name of a row of a tree: indented, with a chevron when the row
+    /// has children and the icon of its kind.
+    Tree(TreeCell<'a>),
+}
+
+/// The first cell of a row in a table whose rows expand into their
+/// children. The application says how deep the row is and whether it is
+/// open; the table draws it and reports a press on the chevron through
+/// [`Table::on_toggle`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TreeCell<'a> {
+    /// 0 for a row of the list itself; each level is indented further.
+    pub depth: u8,
+    /// `Some(open)` when the row has children; `None` for a leaf, which
+    /// keeps the chevron's room so names stay aligned.
+    pub toggle: Option<bool>,
+    /// The icon of the row's kind, and the kind in words for its tooltip.
+    pub icon: Option<Icon>,
+    pub kind: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    /// A count that must not be missed, on the soft danger ground with
+    /// the OOM mark: `OOM` on a pod, `2 OOM` on what holds it.
+    pub badge: Option<Cow<'a, str>>,
+    /// The row's status, when no column of the table shows it: its mark
+    /// and word follow the name.
+    pub status: Option<(Status, Cow<'a, str>)>,
+    /// The row says something ("Nothing related") rather than naming an
+    /// object: muted text, no icon.
+    pub note: bool,
+}
+
+/// How far each level of a tree is indented.
+pub const TREE_INDENT: f32 = SPACE_5;
+
+/// The room a tree cell needs beside its label: the indent, the chevron,
+/// the icon and the badge, with their gaps.
+fn tree_chrome(tree: &TreeCell<'_>) -> f32 {
+    let icon = if tree.icon.is_some() && !tree.note { ICON_MD + NAV_GAP } else { 0.0 };
+    let badge = tree.badge.as_ref().map_or(0.0, |badge| badge_width(badge) + NAV_GAP);
+    let status = tree
+        .status
+        .as_ref()
+        .map_or(0.0, |(_, word)| SPACE_3 + STATUS_DOT + 6.0 + word.chars().count() as f32 * UI * UI_ADVANCE);
+    tree.depth as f32 * TREE_INDENT + FOLD_MARKER + NAV_GAP + icon + badge + status
+}
+
+/// The width of a badge with this text.
+fn badge_width(label: &str) -> f32 {
+    ICON_XS + SPACE_1 + label.chars().count() as f32 * UI_SMALL * UI_ADVANCE + 2.0 * SPACE_1
+}
+
+/// The width that shows a tree cell whole, for fitting its column.
+pub fn tree_width(tree: &TreeCell<'_>) -> f32 {
+    (tree_chrome(tree) + tree.label.chars().count() as f32 * UI * UI_ADVANCE + SPACE_2).ceil()
 }
 
 /// The column a table is sorted by.
@@ -398,6 +452,7 @@ pub struct Table<'a, M> {
     on_context: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_pointer: Option<Rc<dyn Fn(Point) -> M + 'a>>,
     on_resize: Option<Rc<dyn Fn(usize, Resize) -> M + 'a>>,
+    on_toggle: Option<Rc<dyn Fn(usize) -> M + 'a>>,
 }
 
 impl<'a, M: Clone + 'a> Table<'a, M> {
@@ -436,7 +491,16 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             on_context: None,
             on_pointer: None,
             on_resize: None,
+            on_toggle: None,
         }
+    }
+
+    /// Called with the row whose chevron was pressed, in a table whose
+    /// first cells are [`Cell::Tree`]. The application opens or closes the
+    /// row and hands back the rows as they are then.
+    pub fn on_toggle(mut self, f: impl Fn(usize) -> M + 'a) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
     }
 
     /// The vertical scroll offset last reported through [`Table::on_scroll`].
@@ -623,6 +687,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             on_context,
             on_pointer,
             on_resize,
+            on_toggle,
         } = self;
         let padding = Padding::from([0.0, SPACE_3]);
 
@@ -760,7 +825,9 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 for ((column, width), cell) in columns.iter().zip(&widths).zip(cells(index)) {
                     let gap = end_gap(column.align);
                     let end = Padding { right: gap, ..Padding::ZERO };
-                    let cell = container(cell_view(theme, cell, *width - gap, alpha)).width(Length::Fill).clip(true);
+                    let toggle = on_toggle.as_ref().map(|f| f(index));
+                    let cell =
+                        container(cell_view(theme, cell, *width - gap, alpha, toggle)).width(Length::Fill).clip(true);
                     let cell = match column.align {
                         Align::Left => cell,
                         Align::Right => cell.align_right(Length::Fill),
@@ -936,7 +1003,13 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
 
 /// A cell `width` pixels wide. Text that does not fit is cut, and the
 /// whole of it shows in a tooltip.
-fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>, width: f32, alpha: f32) -> Element<'a, M> {
+fn cell_view<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    cell: Cell<'a>,
+    width: f32,
+    alpha: f32,
+    toggle: Option<M>,
+) -> Element<'a, M> {
     let plain = |value: Cow<'a, str>, token: T| {
         let color = theme.color(token);
         text(value).size(UI).color(iced::Color { a: color.a * alpha, ..color }).wrapping(Wrapping::None)
@@ -968,6 +1041,46 @@ fn cell_view<'a, M: 'a>(theme: &'a Theme, cell: Cell<'a>, width: f32, alpha: f32
             let whole = word.to_string();
             let (word, cut) = fit(word, width - STATUS_DOT - 6.0, UI * UI_ADVANCE);
             (status::status(theme, state, word), cut.then_some(whole))
+        }
+        Cell::Tree(tree) => {
+            let room = (width - tree_chrome(&tree)).max(0.0);
+            let TreeCell { depth, toggle: open, icon, kind, label, badge, status: trailing, note } = tree;
+            let chevron: Element<'a, M> = match open {
+                Some(open) => {
+                    let glyph = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+                    button(widget::icon(theme, glyph, ICON_SM, T::TextSecondary))
+                        .padding((FOLD_MARKER - ICON_SM) / 2.0)
+                        .style(style::fold_marker(theme))
+                        .on_press_maybe(toggle)
+                        .into()
+                }
+                None => Space::new().width(FOLD_MARKER).into(),
+            };
+            let mut line =
+                row![Space::new().width(depth as f32 * TREE_INDENT), chevron].spacing(0).align_y(Alignment::Center);
+            line = line.push(Space::new().width(NAV_GAP));
+            if let Some(icon) = icon.filter(|_| !note) {
+                let glyph = widget::icon(theme, icon, ICON_MD, T::TextSecondary);
+                let glyph = if kind.is_empty() { glyph } else { tip::tip(theme, glyph, kind.into_owned()) };
+                line = line.push(glyph).push(Space::new().width(NAV_GAP));
+            }
+            let whole = label.to_string();
+            let (label, cut) = fit(label, room, UI * UI_ADVANCE);
+            let label: Element<'a, M> = plain(label, if note { T::TextMuted } else { T::Text }).into();
+            line = line.push(if cut { tip::tip(theme, label, whole) } else { label });
+            if let Some((state, word)) = trailing {
+                line = line.push(Space::new().width(SPACE_3)).push(status::status(theme, state, word));
+            }
+            if let Some(badge) = badge {
+                let mark = widget::icon(theme, Icon::OomKilled, ICON_XS, T::DangerText);
+                let word = text(badge).size(UI_SMALL).font(font::UI_MEDIUM).color(theme.color(T::DangerText));
+                let badge =
+                    container(row![mark, word.wrapping(Wrapping::None)].spacing(SPACE_1).align_y(Alignment::Center))
+                        .padding(Padding::from([0.0, SPACE_1]))
+                        .style(style::danger_badge(theme));
+                line = line.push(Space::new().width(NAV_GAP)).push(badge);
+            }
+            (line.into(), None)
         }
     };
     match whole {

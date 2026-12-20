@@ -655,6 +655,17 @@ pub fn count_badge(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style +
     }
 }
 
+/// A count that must not be missed, e.g. "1 OOM": danger text on the
+/// solid soft danger ground, small corners.
+pub fn danger_badge(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::DangerSoft).into()),
+        text_color: Some(theme.color(T::DangerText)),
+        border: border::rounded(RADIUS_SM),
+        ..Default::default()
+    }
+}
+
 /// The small copy button beside a value in a panel: no fill until the
 /// pointer is on it.
 pub fn copy_button(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {

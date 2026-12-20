@@ -48,7 +48,10 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", 
 thiserror = "2"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `preserve_order` keeps the fields of an object in the order the API server
+# wrote them, and lets the maps of a slimmed object give back the room of
+# the fields that were dropped.
+serde_json = { version = "1", features = ["preserve_order"] }
 # The settings file.
 toml = "1"
 # Native open dialog (XDG portal on Linux, no GTK dev headers needed).

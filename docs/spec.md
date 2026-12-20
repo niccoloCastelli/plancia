@@ -218,7 +218,7 @@ Development runs in ten milestones, each ending in something usable and each wit
 
 ### Status
 
-M0 and M1 are done (19 December 2026). M2 is next.
+M0, M1 and M2 are done (20 December 2026). M3 is next.
 
 ### Decisions made in M1
 
@@ -246,6 +246,18 @@ M0 and M1 are done (19 December 2026). M2 is next.
 - **Counts in the left menu.** Counts beside a kind exist only for kinds that are being watched, in the chosen namespaces: counting the others would mean watching them.
 - **Confirmation dialog.** Built as a widget for M3 and shown in the gallery only: the question, where (namespace and cluster), one sentence on what happens, the objects by name (eight, then a count). Focus starts on Cancel; Left and Right move between the buttons and Enter runs the focused one.
 
+### Decisions made in M2
+
+- **Relations are a table in `plancia-core`** (`relation.rs`). A relation names the kind of the children and how parent and child find each other: by a key both carry (an owner's UID, a name that is referred to, a node name, a namespace) or by a label selector. A parent and a child that both live in a namespace must share it. The table covers the rows of "Hierarchical views" above except Helm and Argo CD, which come with their milestones, and adds the way back: a ConfigMap, a Secret, a ServiceAccount and a PersistentVolumeClaim open into the pods that use them. A custom resource opens into what it owns of the kinds operators create (workloads, pods, Services, ConfigMaps, Secrets, claims).
+- **Any row expands in place.** The first column of a list whose kind has relations carries a chevron and the icon of the kind; children are lines of the same table, indented one step per level, and expand again. A pod opens into its containers (init containers first) and then into what it reads. A Deployment shows the ReplicaSets that have or want pods, not its history.
+- **A child sits under its parent's columns.** A column of the list shows, for a child of another kind, the column of the same title in the child's own list (a pod under a Deployment fills Ready, Status and Age). When no column shows the child's status, it goes under the roll-up column, and failing that after the name.
+- **Roll-up.** A kind that leads to pods through relations marked eager (workloads, CronJobs, Services, Ingresses and Gateway routes, Nodes) says how those pods stand while its rows are closed. A workload says it in its Status column: a problem of its pods replaces its own status ("1 CrashLoopBackOff"). The other kinds get a Pods column ("3/4 · 1 CrashLoopBackOff", "2 completed"). The worst problem is the most severe one, and of those the most common. A pod with an OOM-killed container carries an OOM badge, and every line above it the count ("1 OOM").
+- **What is watched.** The kinds a list rolls up are watched with the list, in the namespaces chosen for the cluster (so the pods under a Node are those of the chosen namespaces). Every other kind is watched only while a line that leads to it is open, and then in that line's namespace: up to five namespaces one by one, beyond that all of them. Closing the line lets the watch go after the usual grace period. A line whose children are not known yet says "Loading…", one that has none "Nothing related", and a kind that may not be read gives the reason.
+- **Selection and keyboard.** A line under a row is selected, copied and opened in the side panel like a row; the kubectl command names its kind, and a container stands for its pod. Right opens a line or goes to its first child, Left closes it or goes to the line it is under. Under the pointer the lines of an open row keep their place like rows do: a child that goes stays dimmed, a new one waits behind the "N new" line.
+- **Slim pods and ReplicaSets.** Of these two kinds the store keeps only what lists, relations and roll-ups read (`slim.rs`), and their list is read from the server one object at a time, each slimmed before the next is parsed. The side panel reads the whole object from the cluster when one is selected, as it does for lists watched as metadata only. JSON objects keep the order of their fields (`preserve_order`), which also lets a slimmed map give back the room of what was dropped.
+- **Kept across restarts.** The namespaces chosen for a cluster and the column layout of each kind (widths and hidden columns; the same for every cluster) are in the settings file. A chosen namespace that no longer exists is dropped when the cluster's namespaces are known.
+- **Not in M2.** A "Related" section in the side panel (the tree in the list is the only place relations show), an OOM-killed filter for pod lists and the roll-up on Namespaces (both with the cluster page, M4), and the tree widget in the gallery example.
+
 ### Where the resource views differ because of iced 0.14
 
 The general differences are in [design-review-1.md](design-review-1.md#where-the-code-differs). For the resource views:
@@ -261,9 +273,8 @@ The general differences are in [design-review-1.md](design-review-1.md#where-the
 
 - The refresh line is static. A travelling line needs a redraw every frame while a refresh runs.
 - Dragging a column header to reorder columns.
-- Column layouts and the namespace choice are not written to the settings file; they last while the app runs.
 - In the YAML view: a fill on the hovered line and a fold chip that can be pressed.
-- One frame of about 48 ms in most 10 second scroll runs is unexplained. It appears with and without changes arriving, at a random point, while building the view stays near 0.04 ms a frame; the benchmark prints which frames were slow.
+- One frame of about 48 ms in most 10 second scroll runs is still unexplained, and was not measured again in M2: the benchmark needs a display that draws, and the machine's screen was locked. It appears with and without changes arriving, at a random point, while building the view stays near 0.04 ms a frame; the benchmark prints which frames were slow.
 - Building the view takes about 0.12 ms a frame since the left menu measures its labels with the font to cut them (it was 0.04 ms); with the menu collapsed it is 0.02 ms. A cache of the cut labels would bring it back.
 
 ### Measurements
@@ -280,11 +291,11 @@ Taken at M1 on the development machine (release build, 1200 by 800 window at sca
 | Scrolling 5,000 live pods, 96 px per frame | 59.8 fps; frame interval p50 16.7 ms, p99 18.0 ms, one frame of 48 ms in 600 | smooth |
 | Scrolling 5,000 live pods, 800 px per frame | 59.7 fps; p99 17.8 ms, one frame of 57 ms in 600 | smooth |
 | Memory, 131 pods on screen | 112 MB resident | under 150 MB |
-| Memory, 5,000 pods on screen | 268 MB resident | |
+| Memory, 5,000 pods on screen | 268 MB resident at M1; 138 to 140 MB at M2 | under 150 MB |
 
 After design review 1 the scroll figures are unchanged: 59.8 to 59.9 fps, p99 17.6 to 18.9 ms, and one slow frame of 46 to 53 ms in six of nine runs (two or three in the others, on a machine busy with other builds). Four runs with no pods changing each showed the same single frame, so it does not come from live updates.
 
-Memory with very long lists is the open point: whole objects are kept as JSON trees, which costs about 30 kB per pod. Options for later are a metadata-only pod list with the status columns read from a slimmer projection, or dropping fields the views never read.
+Memory with very long lists was the open point at M1: whole objects were kept as JSON trees, about 27 kB per pod, and the list of 5,000 existed whole for a moment, which the allocator never gave back. Since M2 a pod is kept slim (about 6 kB, of which 1 kB is metadata) and the list is read one object at a time. The M2 figure was taken through X11 at scale 2, where a list of 131 pods is 92 MB; on the real cluster the Nodes list with its pods rolled up is 108 MB.
 
 Testing follows the crate split. `plancia-core` is tested against a fake API server in the test suite (no cluster needed); a kind or k3d cluster in CI is still to be added. `plancia-ui` uses the headless testing that iced 0.14 provides. Startup time and memory are measured from M1 onward so regressions show early.
 

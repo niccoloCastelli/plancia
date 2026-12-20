@@ -836,7 +836,23 @@ fn pump(runtime: &Runtime, app: &mut App, id: TabId, what: &str, done: impl Fn(&
         if let Ok(Some(batch)) = runtime.block_on(next) {
             let _ = app.update(Message::Resources(id, app.connection(id), Arc::new(batch)));
         }
+        read_detail(runtime, app, id);
     }
+}
+
+/// Do what the app's runtime does when the side panel shows an object the
+/// list holds only a part of: read the whole of it from the cluster.
+fn read_detail(runtime: &Runtime, app: &mut App, id: TabId) {
+    if let Some((kind, key)) = app.tab(id).unwrap().browser.stale_detail() {
+        perform(runtime, app, id, Effect::Fetch(kind, key));
+    }
+}
+
+/// Press the row at a display position, and read its object if the side
+/// panel needs it.
+fn select_row(runtime: &Runtime, app: &mut App, id: TabId, position: usize) {
+    let _ = app.update(Message::SelectRow(id, position));
+    read_detail(runtime, app, id);
 }
 
 fn pump_live(runtime: &Runtime, app: &mut App, id: TabId) {
@@ -930,7 +946,7 @@ fn a_built_in_kind_is_browsed_live() {
     assert!(list(&app, id).loading_long());
     shows(&app, &["NAME", "NAMESPACE", "STATUS"]);
     hides(&app, &["No pods"]);
-    hides(&app, &["StatefulSets", "CronJobs"]);
+    hides(&app, &["StatefulSets", "DaemonSets"]);
     pump_live(&runtime, &mut app, id);
     shows(&app, &["40", "NAME", "NAMESPACE", "READY", "STATUS", "RESTARTS", "NODE", "AGE"]);
     shows(&app, &["Running", "2/2", "node-03"]);
@@ -996,7 +1012,7 @@ fn a_built_in_kind_is_browsed_live() {
 
     // Selecting a row opens the read-only detail panel.
     let position = (0..40).find(|&i| list(&app, id).row(i).unwrap().key.name == pod_name(0)).unwrap();
-    let _ = app.update(Message::SelectRow(id, position));
+    select_row(&runtime, &mut app, id, position);
     let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
     assert_eq!(detail.state, DetailState::Ready);
     shows(&app, &["Pod", "Summary", "YAML", "Properties", "Labels", "Conditions", "Controlled by"]);
@@ -1098,7 +1114,7 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     let _ = app.update(Message::OpenKind(id, Section::Config, secrets));
     pump_live(&runtime, &mut app, id);
     shows(&app, &["Secrets", "Opaque"]);
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let yaml = app.tab(id).unwrap().browser.detail.as_ref().unwrap().yaml.source();
     assert!(yaml.contains("password:") && !yaml.contains("c2VjcmV0"), "{yaml}");
 }
@@ -1130,7 +1146,8 @@ fn watches_follow_what_is_on_screen() {
     let watches = store.watches();
     assert_eq!(watches.len(), 2);
     let users = |plural: &str| watches.iter().find(|w| w.query.kind.plural == plural).unwrap().subscribers;
-    assert_eq!((users("pods"), users("nodes")), (0, 1));
+    // The nodes roll up their pods, so the pods are still watched.
+    assert_eq!((users("pods"), users("nodes")), (1, 1));
 
     // A section without a list uses none.
     let _ = app.update(Message::SelectSection(id, Section::Cluster));
@@ -1357,7 +1374,7 @@ fn the_detail_drawer_keeps_the_pointer_and_can_be_resized() {
     let (mut app, id) = connected(&runtime, &server);
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     pump_live(&runtime, &mut app, id);
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let selected = list(&app, id).selection.clone();
 
     // A press on the drawer's text is not a press on the row under it.
@@ -1405,7 +1422,7 @@ fn the_detail_drawer_keeps_the_pointer_and_can_be_resized() {
     }
     assert_eq!(app.drawer.width(), 560.0);
     let _ = app.update(Message::CloseDetail(id));
-    let _ = app.update(Message::SelectRow(id, 1));
+    select_row(&runtime, &mut app, id, 1);
     assert_eq!(app.drawer.width(), 560.0);
     for event in [drawer::Event::Grab, drawer::Event::Drag(100.0), drawer::Event::Drag(900.0), drawer::Event::Drop] {
         let _ = app.update(drag(event));
@@ -1422,7 +1439,7 @@ fn text_can_be_selected_or_copied_and_yaml_folds() {
     let (mut app, id) = connected(&runtime, &server);
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     pump_live(&runtime, &mut app, id);
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let name = list(&app, id).row(0).unwrap().key.name.clone();
     let section = app.tab(id).unwrap().section;
     let now = app.now;
@@ -1461,7 +1478,7 @@ fn text_can_be_selected_or_copied_and_yaml_folds() {
     let _ = app.update(Message::Shell(crate::shell::Msg::Key(escape, Default::default(), false)));
     assert!(app.tab(id).unwrap().browser.detail.is_none());
     assert!(app.shell.focus.is_current(crate::keys::TABLE));
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
 
     // The YAML: selectable, read-only, copied whole, and its blocks fold.
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
@@ -1520,24 +1537,24 @@ fn rows_are_selected_with_the_pointer_and_the_keyboard() {
     let panel = |app: &App| app.tab(id).unwrap().browser.detail.as_ref().map(|d| d.key.name.clone());
 
     // A press selects one row and opens it in the side panel.
-    let _ = app.update(Message::SelectRow(id, 2));
+    select_row(&runtime, &mut app, id, 2);
     assert_eq!(selected(&app), [2]);
     assert_eq!(panel(&app), Some(name(&app, 2)));
 
     // Ctrl adds and removes; with several selected the panel is a summary
     // and a bar above the table says how many.
     hold(&mut app, Modifiers::CTRL);
-    let _ = app.update(Message::SelectRow(id, 5));
+    select_row(&runtime, &mut app, id, 5);
     assert_eq!(selected(&app), [2, 5]);
     assert_eq!(panel(&app), None);
     shows(&app, &["2 pods selected", "Clear selection", "2 pods", "By status", "Running"]);
-    let _ = app.update(Message::SelectRow(id, 2));
+    select_row(&runtime, &mut app, id, 2);
     assert_eq!(selected(&app), [5]);
     assert_eq!(panel(&app), Some(name(&app, 5)), "one left: the panel shows it again");
 
     // Shift selects the range from the last row pressed without it.
     hold(&mut app, Modifiers::SHIFT);
-    let _ = app.update(Message::SelectRow(id, 8));
+    select_row(&runtime, &mut app, id, 8);
     assert_eq!(selected(&app), [2, 3, 4, 5, 6, 7, 8], "row 2 was the last one pressed");
     shows(&app, &["7 pods selected"]);
     hold(&mut app, Modifiers::default());
@@ -1581,7 +1598,7 @@ fn rows_are_selected_with_the_pointer_and_the_keyboard() {
 
     // Ctrl+A selects every row that passes the filter.
     let _ = app.update(Message::SetFilter(id, "payments".into()));
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Character("a".into()), Modifiers::CTRL, false)));
     assert_eq!(list(&app, id).selected_rows().len(), list(&app, id).len());
     assert_eq!(list(&app, id).len(), 8);
@@ -1616,7 +1633,7 @@ fn the_context_menu_copies_names_and_kubectl_commands() {
 
     // Inside a selection of several it is about all of them.
     let _ = app.update(Message::Browse(id, Action::Modifiers(Modifiers::CTRL)));
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let _ = app.update(Message::Browse(id, Action::Modifiers(Modifiers::default())));
     let _ = app.update(Message::Browse(id, Action::Context(0)));
     assert_eq!(list(&app, id).selection.len(), 2);
@@ -1687,7 +1704,9 @@ fn columns_can_be_resized_hidden_and_are_remembered_per_kind() {
     act(&mut app, Action::Resize(0, Resize::Fit));
     let ColumnWidth::Fixed(fitted) = list(&app, id).columns[0].width else { panic!("the name column has a width") };
     let longest = (0..40).map(|i| list(&app, id).row(i).unwrap().key.name.chars().count()).max().unwrap();
-    assert!(fitted >= longest as f32 * 6.5 && fitted < longest as f32 * 9.0, "{fitted} for {longest} characters");
+    // The name of a list whose rows expand has a chevron and an icon before it.
+    let text = fitted - 44.0;
+    assert!(text >= longest as f32 * 6.5 && text < longest as f32 * 9.0, "{fitted} for {longest} characters");
 
     // The chooser lists every column, checked when shown; the name's row
     // cannot be pressed.
@@ -1835,7 +1854,7 @@ fn shortcuts_open_the_namespace_list_and_fold_yaml() {
     pump_live(&runtime, &mut app, id);
 
     // Ctrl+Shift+[ folds the block the caret is in, Ctrl+Shift+] opens it.
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
     pump(&runtime, &mut app, id, "the YAML", |app| {
         app.tab(id).unwrap().browser.detail.as_ref().is_some_and(|detail| detail.yaml.len() > 1)
@@ -1877,7 +1896,7 @@ fn the_table_and_the_side_panel_share_the_shells_focus() {
     assert_eq!(selected(&app), 0);
 
     // A pressed row focuses the table, without a ring until a key moves.
-    let _ = app.update(Message::SelectRow(id, 2));
+    select_row(&runtime, &mut app, id, 2);
     let _ = app.update(Message::CloseDetail(id));
     assert!(app.shell.focus.is_current(TABLE) && !app.shows_ring(TABLE));
     press(&mut app, Named::ArrowDown);
@@ -2003,7 +2022,7 @@ fn the_resource_view_leaves_the_shells_shortcuts_alone() {
 
     // A row selected and the side panel on its YAML, where the view has
     // shortcuts and Escape of its own.
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
     assert!(app.tab(id).unwrap().browser.detail.is_some());
     free(&app, "side panel", true);
@@ -2042,26 +2061,26 @@ fn pressing_the_open_row_again_closes_its_panel() {
         let _ = app.update(Message::Browse(id, Action::Modifiers(modifiers)));
     };
 
-    let _ = app.update(Message::SelectRow(id, 2));
+    select_row(&runtime, &mut app, id, 2);
     let name = open(&app).expect("the first press opens the panel");
     // The second press closes it and the row stays selected.
-    let _ = app.update(Message::SelectRow(id, 2));
+    select_row(&runtime, &mut app, id, 2);
     assert_eq!(open(&app), None);
     assert_eq!(selected(&app), 1);
     // The third opens it again; a press on another row moves the panel.
-    let _ = app.update(Message::SelectRow(id, 2));
+    select_row(&runtime, &mut app, id, 2);
     assert_eq!(open(&app), Some(name.clone()));
-    let _ = app.update(Message::SelectRow(id, 3));
+    select_row(&runtime, &mut app, id, 3);
     assert!(open(&app).is_some_and(|other| other != name));
 
     // Ctrl and Shift keep their meaning: they change the selection.
     hold(&mut app, iced::keyboard::Modifiers::CTRL);
-    let _ = app.update(Message::SelectRow(id, 3));
+    select_row(&runtime, &mut app, id, 3);
     assert_eq!(selected(&app), 0);
-    let _ = app.update(Message::SelectRow(id, 3));
+    select_row(&runtime, &mut app, id, 3);
     assert_eq!(selected(&app), 1);
     hold(&mut app, iced::keyboard::Modifiers::SHIFT);
-    let _ = app.update(Message::SelectRow(id, 5));
+    select_row(&runtime, &mut app, id, 5);
     assert_eq!(selected(&app), 3);
 }
 
@@ -2164,7 +2183,7 @@ fn the_side_panel_pushes_the_list_only_while_the_list_keeps_its_width() {
     let (mut app, id) = connected(&runtime, &server);
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     pump_live(&runtime, &mut app, id);
-    let _ = app.update(Message::SelectRow(id, 0));
+    select_row(&runtime, &mut app, id, 0);
     let settings = || iced::Settings {
         fonts: font::files().map(Cow::Borrowed).collect(),
         default_font: font::UI,
@@ -2230,11 +2249,11 @@ fn the_list_scrolls_sideways_beside_the_side_panel() {
     let narrow = column_widths(columns, 480.0);
     let span = Span::new(&narrow, 480.0);
     assert!(span.scrolls());
-    assert_eq!(narrow[0], 220.0, "the name has its roomy width");
-    assert!(narrow.iter().all(|width| *width >= 76.0), "no column is squeezed: {narrow:?}");
+    assert_eq!(narrow[0], 264.0, "the name has its roomy width, with room for the chevron and the icon");
+    assert!(narrow.iter().all(|width| *width >= 64.0), "no column is squeezed: {narrow:?}");
 
     // The wheel and the bar move it; rows, selection and the keyboard go on as before.
-    let _ = app.update(Message::SelectRow(id, 2));
+    select_row(&runtime, &mut app, id, 2);
     let max = span.max();
     act(&mut app, Action::Sideways(Sideways::Wheel { x: -120.0, y: 0.0, max }));
     assert_eq!(sideways(&app), 120.0);
@@ -2289,4 +2308,387 @@ fn the_list_scrolls_sideways_beside_the_side_panel() {
         let moved = messages.iter().any(|m| matches!(m, Message::Browse(_, Action::TableScrolled(y, _)) if *y > 0.0));
         assert!(moved, "at {window} px the wheel scrolls the rows: {messages:?}");
     }
+}
+
+// ---------------------------------------------------------------------
+// M2: rows that expand into their related resources.
+// ---------------------------------------------------------------------
+
+/// A small shop: a Deployment with a current and an old ReplicaSet and two
+/// pods (one crash-looping after an OOM kill), a CronJob with a Job and its
+/// finished pod, a Service that selects the web pods, and a node.
+fn shop_cluster() -> Behaviour {
+    let owned = |name: &str, uid: &str, kind: &str, owner: &str| {
+        json!({"name": name, "namespace": "shop", "uid": uid, "labels": {"app": "web"},
+            "ownerReferences": [{"apiVersion": "apps/v1", "kind": kind, "name": "owner", "uid": owner}]})
+    };
+    let pod = |name: &str, owner: &str, status: serde_json::Value| {
+        json!({"metadata": owned(name, &format!("pod-{name}"), "ReplicaSet", owner),
+            "spec": {"nodeName": "node-00", "serviceAccountName": "web",
+                "containers": [{"name": "main", "image": "web:1"}],
+                "volumes": [{"name": "cfg", "configMap": {"name": "settings"}}]},
+            "status": status})
+    };
+    let running = json!({"phase": "Running", "containerStatuses": [
+        {"name": "main", "ready": true, "restartCount": 0, "state": {"running": {"startedAt": "2026-12-01T08:00:00Z"}}}]});
+    let crashing = json!({"phase": "Running", "containerStatuses": [
+        {"name": "main", "ready": false, "restartCount": 7, "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+         "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]});
+    let finished = json!({"phase": "Succeeded", "containerStatuses": [
+        {"name": "main", "ready": false, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}}]});
+    let set = |name: &str, replicas: u64| {
+        json!({"metadata": owned(name, &format!("rs-{name}"), "Deployment", "d-web"),
+            "spec": {"replicas": replicas, "template": {"spec": {"containers": [{"name": "main"}]}}},
+            "status": {"replicas": replicas, "readyReplicas": replicas.saturating_sub(1)}})
+    };
+    Behaviour::with_namespaces(&[("shop", "Active"), ("other", "Active")])
+        .with_object(
+            "deployments",
+            json!({"metadata": {"name": "web", "namespace": "shop", "uid": "d-web"}, "spec": {"replicas": 2},
+                "status": {"readyReplicas": 1, "updatedReplicas": 2, "availableReplicas": 1}}),
+        )
+        .with_object(
+            "deployments",
+            json!({"metadata": {"name": "idle", "namespace": "shop", "uid": "d-idle"}, "spec": {"replicas": 0}}),
+        )
+        .with_object("replicasets", set("web-old", 0))
+        .with_object("replicasets", set("web-new", 2))
+        .with_object("pods", pod("web-new-a", "rs-web-new", running))
+        .with_object("pods", pod("web-new-b", "rs-web-new", crashing))
+        .with_object(
+            "cronjobs",
+            json!({"metadata": {"name": "backup", "namespace": "shop", "uid": "cj"}, "spec": {"schedule": "0 3 * * *"}}),
+        )
+        .with_object(
+            "jobs",
+            json!({"metadata": owned("backup-1", "job-1", "CronJob", "cj"), "spec": {"completions": 1},
+                "status": {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]}}),
+        )
+        .with_object("pods", pod("backup-1-x", "job-1", finished))
+        .with_object(
+            "services",
+            json!({"metadata": {"name": "web", "namespace": "shop"},
+                "spec": {"type": "ClusterIP", "clusterIP": "10.43.0.9", "selector": {"app": "web"},
+                    "ports": [{"port": 80, "protocol": "TCP"}]}}),
+        )
+        .with_object(
+            "nodes",
+            json!({"metadata": {"name": "node-00"}, "status": {
+            "conditions": [{"type": "Ready", "status": "True"}], "nodeInfo": {"kubeletVersion": "v1.34.1"}}}),
+        )
+        .with_object("configmaps", json!({"metadata": {"name": "settings", "namespace": "shop"}, "data": {"a": "1"}}))
+}
+
+/// Draw the screen into `target/snapshots/` for looking at.
+fn picture(app: &App, name: &str) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if stale.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
+            let _ = std::fs::remove_file(stale.path());
+        }
+    }
+    let mut ui = simulator(app);
+    let snapshot = ui.snapshot(&app.iced_theme()).expect("a picture of the screen");
+    assert!(snapshot.matches_image(dir.join(name)).expect("the picture is written"));
+}
+
+/// The names of the lines on screen, each after two spaces per level.
+fn tree(app: &App, id: TabId) -> Vec<String> {
+    let list = list(app, id);
+    (0..list.len())
+        .map(|at| {
+            let depth = list.line_id(at).unwrap().depth();
+            let name = match list.line_look(at).and_then(|look| look.note.map(str::to_string)) {
+                Some(note) => format!("({note})"),
+                None => list.line_cells(at)[0].text(),
+            };
+            format!("{}{name}", "  ".repeat(depth))
+        })
+        .collect()
+}
+
+/// The cell of the line at a display position under the column `title`.
+fn cell(app: &App, id: TabId, position: usize, title: &str) -> String {
+    let list = list(app, id);
+    let column = list.view.columns.iter().position(|c| c.title == title).unwrap_or_else(|| panic!("no {title}"));
+    list.line_cells(position)[column].text()
+}
+
+fn open_kind(runtime: &Runtime, app: &mut App, id: TabId, section: Section, plural: &str) {
+    let kind = app.tab(id).unwrap().browser.catalog().unwrap().lookup(plural).unwrap().clone();
+    let _ = app.update(Message::OpenKind(id, section, kind));
+    pump_live(runtime, app, id);
+}
+
+fn toggle(app: &mut App, id: TabId, position: usize) {
+    let _ = app.update(Message::Browse(id, Action::Toggle(position)));
+}
+
+/// The M2 exit test, first part: a Deployment expands into its ReplicaSet,
+/// that into its pods, a pod into its containers and what it reads; and a
+/// failing pod shows on the Deployment while the tree is closed.
+#[test]
+fn a_deployment_expands_into_replica_sets_pods_and_containers() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+
+    // The list watches what it rolls up, in the namespaces chosen for it.
+    assert_eq!(list(&app, id).related_watches(), [("ReplicaSet", None), ("Pod", None)]);
+    pump(&runtime, &mut app, id, "the roll-up", |app| cell(app, id, 1, "Status") != "Progressing");
+    assert_eq!(tree(&app, id), ["idle", "web"]);
+    // Closed, the Deployment says what is wrong with its pods and that one
+    // was OOM-killed; one without a problem keeps its own status.
+    assert_eq!(cell(&app, id, 1, "Status"), "1 CrashLoopBackOff");
+    assert_eq!(cell(&app, id, 0, "Status"), "Scaled to zero");
+    shows(&app, &["1 CrashLoopBackOff", "1 OOM"]);
+    // A Deployment without pods has nothing to open.
+    assert_eq!((list(&app, id).toggle_at(0), list(&app, id).toggle_at(1)), (None, Some(false)));
+
+    // Open: the ReplicaSet that has pods, not the old one; then its pods.
+    toggle(&mut app, id, 1);
+    assert_eq!(tree(&app, id), ["idle", "web", "  web-new"]);
+    assert_eq!(cell(&app, id, 2, "Status"), "1/2 \u{b7} 1 CrashLoopBackOff");
+    toggle(&mut app, id, 2);
+    assert_eq!(tree(&app, id), ["idle", "web", "  web-new", "    web-new-a", "    web-new-b"]);
+    // A child shows under the columns of the list what its own kind has
+    // under the same title.
+    assert_eq!(
+        (cell(&app, id, 3, "Status"), cell(&app, id, 4, "Status")),
+        ("Running".into(), "CrashLoopBackOff".into())
+    );
+    assert_eq!(cell(&app, id, 4, "Ready"), "0/1");
+    shows(&app, &["web-new", "web-new-b", "CrashLoopBackOff", "OOM"]);
+
+    // A pod opens into its containers at once, and into what it reads once
+    // that is watched: only then, and only in its namespace.
+    assert!(!list(&app, id).related_watches().iter().any(|(kind, _)| *kind == "ConfigMap"));
+    toggle(&mut app, id, 4);
+    assert_eq!(tree(&app, id)[5], "      main");
+    assert!(list(&app, id).related_watches().contains(&("ConfigMap", Some("shop"))));
+    pump(&runtime, &mut app, id, "the ConfigMap", |app| tree(app, id).contains(&"      settings".to_string()));
+    assert_eq!(tree(&app, id)[4..], ["    web-new-b", "      main", "      settings", "      node-00"]);
+    picture(&app, "tree-deployment");
+    // The count in the header is of Deployments, not of lines.
+    hides(&app, &["8 of 2"]);
+    assert_eq!(cell(&app, id, 5, "Status"), "CrashLoopBackOff");
+
+    // A line under a row is selected like a row: the side panel shows the
+    // pod, read whole from the cluster, and commands name its kind.
+    select_row(&runtime, &mut app, id, 4);
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!((detail.kind.kind.as_str(), detail.key.name.as_str()), ("Pod", "web-new-b"));
+    assert_eq!(detail.state, DetailState::Ready);
+    assert!(detail.yaml.source().contains("serviceAccountName: web"), "the whole pod, not what the list keeps");
+    assert_eq!(
+        app.tab(id).unwrap().browser.kubectl_command().as_deref(),
+        Some("kubectl --context fake get pods web-new-b -n shop")
+    );
+    // A container stands for its pod.
+    select_row(&runtime, &mut app, id, 5);
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!((detail.kind.kind.as_str(), detail.key.name.as_str()), ("Pod", "web-new-b"));
+    let _ = app.update(Message::CloseDetail(id));
+
+    // The tree follows the cluster: the pod heals, and the roll-up with it.
+    let mut healed = server_pod("web-new-b");
+    healed["status"] = json!({"phase": "Running", "containerStatuses": [
+        {"name": "main", "ready": true, "restartCount": 7, "state": {"running": {}}}]});
+    server.apply("pods", healed);
+    pump(&runtime, &mut app, id, "the healed pod", |app| cell(app, id, 1, "Status") == "Progressing");
+    assert_eq!(cell(&app, id, 2, "Status"), "2/2");
+    assert_eq!(cell(&app, id, 4, "Status"), "Running");
+    hides(&app, &["1 OOM"]);
+
+    // Closing a line closes what is under it, and stops asking for it.
+    toggle(&mut app, id, 1);
+    assert_eq!(tree(&app, id), ["idle", "web"]);
+    assert!(!list(&app, id).related_watches().iter().any(|(kind, _)| *kind == "ConfigMap"));
+    // Opened again, the lines under it are as they were left.
+    toggle(&mut app, id, 1);
+    assert_eq!(tree(&app, id).len(), 8);
+}
+
+/// A pod of the shop as the fake server would hold it, to change it.
+fn server_pod(name: &str) -> serde_json::Value {
+    let (_, pod) = shop_cluster()
+        .objects
+        .into_iter()
+        .find(|(plural, object)| plural == "pods" && object["metadata"]["name"] == name)
+        .unwrap();
+    pod
+}
+
+/// The M2 exit test, second part: CronJob to Job to Pod, Service to Pod and
+/// Node to Pod expand in place.
+#[test]
+fn cron_jobs_services_and_nodes_expand_in_place() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+
+    open_kind(&runtime, &mut app, id, Section::Workloads, "cronjobs");
+    pump(&runtime, &mut app, id, "the job's pod", |app| !cell(app, id, 0, "Pods").is_empty());
+    assert_eq!(cell(&app, id, 0, "Pods"), "1 completed");
+    toggle(&mut app, id, 0);
+    toggle(&mut app, id, 1);
+    assert_eq!(tree(&app, id)[..3], ["backup", "  backup-1", "    backup-1-x"]);
+    // The CronJob's columns have no status: the pod's goes where the
+    // roll-up of its parents is.
+    assert_eq!(cell(&app, id, 2, "Pods"), "Completed");
+
+    // A Service finds its pods by their labels, in its namespace.
+    open_kind(&runtime, &mut app, id, Section::Network, "services");
+    pump(&runtime, &mut app, id, "the service's pods", |app| !cell(app, id, 0, "Pods").is_empty());
+    assert_eq!(cell(&app, id, 0, "Pods"), "1/2 \u{b7} 1 CrashLoopBackOff");
+    toggle(&mut app, id, 0);
+    assert_eq!(tree(&app, id), ["web", "  backup-1-x", "  web-new-a", "  web-new-b"]);
+    assert_eq!(cell(&app, id, 3, "Pods"), "CrashLoopBackOff");
+
+    // A Node holds the pods that run on it, whatever owns them.
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    pump(&runtime, &mut app, id, "the node's pods", |app| !cell(app, id, 0, "Pods").is_empty());
+    toggle(&mut app, id, 0);
+    assert_eq!(tree(&app, id), ["node-00", "  backup-1-x", "  web-new-a", "  web-new-b"]);
+    assert_eq!(cell(&app, id, 0, "Status"), "Ready");
+    assert_eq!(cell(&app, id, 3, "Status"), "CrashLoopBackOff");
+    shows(&app, &["node-00", "web-new-b", "1 OOM"]);
+    picture(&app, "tree-node");
+
+    // The namespaces chosen for the cluster limit what is under a row too.
+    choose(&mut app, id, &["other"]);
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    assert_eq!(list(&app, id).related_watches(), [("Pod", Some("other"))]);
+    assert_eq!(list(&app, id).toggle_at(0), None, "no pods of the node in that namespace");
+
+    // The other way round: a ConfigMap opens into the pods that read it.
+    choose(&mut app, id, &[]);
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    assert!(list(&app, id).related_watches().is_empty(), "nothing is watched before a row is opened");
+    toggle(&mut app, id, 0);
+    assert_eq!(tree(&app, id), ["settings", "  (Loading\u{2026})"]);
+    pump(&runtime, &mut app, id, "the pods", |app| tree(app, id).len() == 4);
+    assert_eq!(tree(&app, id), ["settings", "  backup-1-x", "  web-new-a", "  web-new-b"]);
+    // No column of a ConfigMap shows a status: it follows the pod's name.
+    shows(&app, &["web-new-b", "CrashLoopBackOff"]);
+    picture(&app, "tree-configmap");
+}
+
+/// The keyboard in a tree, and lines that keep their place under the pointer.
+#[test]
+fn a_tree_is_walked_with_the_arrows_and_does_not_move_under_the_pointer() {
+    use iced::keyboard::Key;
+    use iced::keyboard::key::Named;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+    pump(&runtime, &mut app, id, "the roll-up", |app| cell(app, id, 1, "Status") != "Progressing");
+    let key = |app: &mut App, named: Named| {
+        let _ = app.update(Message::Browse(id, Action::TableKey(Key::Named(named), Default::default())));
+    };
+    let current = |app: &App| list(app, id).current_position();
+
+    // Right opens a line, then goes to its first child; Left goes back to
+    // the parent, then closes it.
+    key(&mut app, Named::ArrowDown);
+    key(&mut app, Named::ArrowDown);
+    assert_eq!(current(&app), Some(1));
+    key(&mut app, Named::ArrowRight);
+    assert_eq!(tree(&app, id), ["idle", "web", "  web-new"]);
+    assert_eq!(current(&app), Some(1), "opening does not move");
+    key(&mut app, Named::ArrowRight);
+    assert_eq!(current(&app), Some(2));
+    key(&mut app, Named::ArrowRight);
+    key(&mut app, Named::ArrowRight);
+    assert_eq!(current(&app), Some(3));
+    assert_eq!(list(&app, id).selected_rows()[0].name, "web-new-a");
+    key(&mut app, Named::ArrowLeft);
+    assert_eq!(current(&app), Some(2), "from a leaf, Left goes to the line it is under");
+    key(&mut app, Named::ArrowLeft);
+    assert_eq!(tree(&app, id), ["idle", "web", "  web-new"]);
+    key(&mut app, Named::ArrowRight);
+
+    // Under the pointer the lines of an open row keep their place: a pod
+    // that goes stays, dimmed, and a new one waits behind the notice.
+    let _ = app.update(Message::Browse(id, Action::TableHover(true)));
+    server.delete("pods", Some("shop"), "web-new-a");
+    let mut another = server_pod("web-new-a");
+    another["metadata"]["name"] = json!("web-new-0");
+    another["metadata"]["uid"] = json!("pod-web-new-0");
+    server.apply("pods", another);
+    pump(&runtime, &mut app, id, "the changes", |app| list(app, id).waiting() == 1 && list(app, id).is_gone(3));
+    assert_eq!(tree(&app, id), ["idle", "web", "  web-new", "    web-new-a", "    web-new-b"]);
+    shows(&app, &["1 new"]);
+    let _ = app.update(Message::Browse(id, Action::TableHover(false)));
+    assert_eq!(tree(&app, id), ["idle", "web", "  web-new", "    web-new-0", "    web-new-b"]);
+    assert_eq!(list(&app, id).waiting(), 0);
+}
+
+/// The namespace choice of a cluster and the column layouts are written to
+/// the settings file and are there after a restart.
+#[test]
+fn the_namespace_choice_and_the_columns_survive_a_restart() {
+    use plancia_ui::table::Resize;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("settings.toml");
+    let start = |settings: Settings| {
+        let (mut app, _) = App::with_settings(None, settings, Some(settings_path.clone()), None);
+        let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&[server.kubeconfig()])));
+        let id = open(&mut app, fake_apiserver::CONTEXT);
+        let catalog = app.catalog.clone();
+        let session = runtime
+            .block_on(ClusterSession::connect(&catalog, fake_apiserver::CONTEXT, ConnectOptions::default()))
+            .unwrap();
+        let _ = app.update(Message::Connected(id, app.pending_request(id), Ok(session.clone())));
+        let listed = runtime.block_on(session.namespaces());
+        let _ = app.update(Message::NamespacesLoaded(id, app.pending_request(id), listed));
+        let api = runtime.block_on(session.discover());
+        let _ = app.update(Message::ApiLoaded(id, app.connection(id), api));
+        (app, id)
+    };
+
+    let (mut app, id) = start(Settings::default());
+    choose(&mut app, id, &["shop"]);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let act = |app: &mut App, action| {
+        let _ = app.update(Message::Browse(id, action));
+    };
+    // Hide the IP, and drag the node's column 40 px wider.
+    let ip = list(&app, id).view.columns.iter().position(|c| c.title == "IP").unwrap();
+    act(&mut app, Action::ToggleColumn(ip));
+    let node = list(&app, id).columns.iter().position(|c| c.title == "Node").unwrap();
+    act(&mut app, Action::Resize(node, Resize::Grab(100.0)));
+    act(&mut app, Action::Resize(node, Resize::Drag(500.0)));
+    act(&mut app, Action::Resize(node, Resize::Drag(540.0)));
+    act(&mut app, Action::Resize(node, Resize::Drop));
+    assert_eq!(app.settings.namespaces_of(&server.kubeconfig(), fake_apiserver::CONTEXT), ["shop"]);
+    let kept = &app.settings.columns["pods"];
+    assert_eq!((kept.hidden.as_slice(), kept.widths["Node"]), (["IP".to_string()].as_slice(), 140));
+    // The tasks of these tests are dropped, so the file is written by hand.
+    app.settings.save(&settings_path).unwrap();
+    let text = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(text.contains("[columns.pods]") && text.contains("chosen = [\"shop\"]"), "{text}");
+
+    let loaded = Settings::load(&settings_path);
+    assert_eq!(loaded.warning, None);
+    let (mut restarted, id) = start(loaded.settings);
+    assert_eq!(restarted.tab(id).unwrap().browser.namespaces.iter().collect::<Vec<_>>(), ["shop"]);
+    open_kind(&runtime, &mut restarted, id, Section::Workloads, "pods");
+    assert_eq!(scopes(&restarted, id), [Some("shop")]);
+    let titles: Vec<&str> = list(&restarted, id).columns.iter().map(|c| c.title.as_str()).collect();
+    assert!(!titles.contains(&"IP") && titles.contains(&"Node"), "{titles:?}");
+    let node = list(&restarted, id).columns.iter().find(|c| c.title == "Node").unwrap();
+    assert_eq!(node.width, plancia_ui::table::ColumnWidth::Fixed(140.0));
+
+    // A chosen namespace that no longer exists is dropped when the
+    // cluster's namespaces are known.
+    let mut stale = restarted.settings.clone();
+    stale.set_namespaces(&server.kubeconfig(), fake_apiserver::CONTEXT, vec!["gone".into(), "shop".into()]);
+    let (app, id) = start(stale);
+    assert_eq!(app.tab(id).unwrap().browser.namespaces.iter().collect::<Vec<_>>(), ["shop"]);
+    assert_eq!(app.settings.namespaces_of(&server.kubeconfig(), fake_apiserver::CONTEXT), ["shop"]);
 }

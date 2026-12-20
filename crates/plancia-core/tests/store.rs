@@ -103,9 +103,13 @@ async fn discovery_finds_built_in_and_custom_kinds() {
             "nodes",
             "pods",
             "secrets",
+            "services",
             "customresourcedefinitions.apiextensions.k8s.io",
             "deployments.apps",
-            "widgets.example.test"
+            "replicasets.apps",
+            "cronjobs.batch",
+            "jobs.batch",
+            "widgets.example.test",
         ]
     );
     let pods = catalog.lookup("pods").unwrap();

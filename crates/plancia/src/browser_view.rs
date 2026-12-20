@@ -15,7 +15,7 @@ use plancia_ui::detail::{self, ConditionRow};
 use plancia_ui::menu::{self, MenuItem};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
-use plancia_ui::table::{Cell, Table};
+use plancia_ui::table::{Cell, Table, TreeCell};
 use plancia_ui::typography::*;
 use plancia_ui::widget;
 use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, empty, font, input, picker, toast};
@@ -61,14 +61,20 @@ pub fn status_of(level: Level) -> Status {
     }
 }
 
-/// The cells of the row at a display position.
+/// The cells of the line at a display position.
 fn cells(list: &List, position: usize, now: i64) -> Vec<Cell<'_>> {
-    let Some(row) = list.row(position) else { return Vec::new() };
+    let values = list.line_cells(position);
+    if values.is_empty() {
+        return Vec::new();
+    }
     let gone = list.is_gone(position);
+    let tree = list.is_tree();
     list.shown
         .iter()
-        .map(|&index| (&row.cells[index], &list.view.columns[index]))
-        .map(|(cell, column)| match cell {
+        .map(|&index| (index, &values[index], &list.view.columns[index]))
+        .map(|(index, cell, column)| match cell {
+            // In a list whose rows expand, the name carries the tree.
+            _ if index == 0 && tree => tree_cell(list, position, cell),
             // A deleted row says so where its status was.
             CellValue::Status { .. } if gone => Cell::Status(Status::Inactive, Cow::Borrowed("Deleted")),
             CellValue::Empty => Cell::Empty,
@@ -86,6 +92,44 @@ fn cells(list: &List, position: usize, now: i64) -> Vec<Cell<'_>> {
             CellValue::Status { label, level } => Cell::Status(status_of(*level), Cow::Borrowed(label.as_str())),
         })
         .collect()
+}
+
+/// The name of a line in a list whose rows expand: how deep it is, its
+/// chevron, the icon of its kind, and what must show beside the name.
+fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'a> {
+    let label = match name {
+        CellValue::Text(name) => Cow::Borrowed(name.as_str()),
+        other => Cow::Owned(other.text()),
+    };
+    let Some(look) = list.line_look(position) else { return Cell::Text(label) };
+    if let Some(note) = look.note {
+        return Cell::Tree(TreeCell {
+            depth: look.depth as u8,
+            label: Cow::Borrowed(note),
+            note: true,
+            ..TreeCell::default()
+        });
+    }
+    let (icon, kind) = match (look.container, look.kind) {
+        (Some(init), _) => (Icon::by_name("container"), if init { "Init container" } else { "Container" }),
+        (None, Some(kind)) => (crate::icons::icon_of(&kind.kind, kind.custom), kind.kind.as_str()),
+        (None, None) => (None, ""),
+    };
+    let badge = match look.oom {
+        0 => None,
+        _ if look.single => Some(Cow::Borrowed("OOM")),
+        count => Some(Cow::Owned(format!("{count} OOM"))),
+    };
+    Cell::Tree(TreeCell {
+        depth: look.depth as u8,
+        toggle: look.toggle,
+        icon,
+        kind: Cow::Borrowed(kind),
+        label,
+        badge,
+        status: look.trailing.map(|(level, word)| (status_of(*level), Cow::Borrowed(word.as_str()))),
+        note: false,
+    })
 }
 
 /// The columns whose text is an address, a version or an image.
@@ -315,10 +359,10 @@ impl App {
             );
         }
 
-        let count = if list.len() == list.total() {
+        let count = if list.rows_shown() == list.total() {
             list.total().to_string()
         } else {
-            format!("{} of {}", list.len(), list.total())
+            format!("{} of {}", list.rows_shown(), list.total())
         };
         left = left.push(text(count).size(MONO).font(font::MONO).color(t.color(T::TextMuted)));
 
@@ -395,6 +439,7 @@ impl App {
                 .on_select(move |position| Message::SelectRow(id, position))
                 .on_scroll(move |offset, height| Message::Browse(id, Action::TableScrolled(offset, height)))
                 .on_context(move |position| Message::Browse(id, Action::Context(position)))
+                .on_toggle(move |position| Message::Browse(id, Action::Toggle(position)))
                 .on_pointer(move |point| Message::Browse(id, Action::Pointer(point)))
                 .view()
         } else if list.total() > 0 {
@@ -444,8 +489,11 @@ impl App {
             }
         };
         // With several rows selected a bar above the table says how many.
-        let selected = list.selected_rows().len();
+        let chosen = list.selected_rows();
+        let selected = chosen.len();
         if selected > 1 {
+            // Lines of other kinds under the rows may be among them.
+            let what = if chosen.iter().all(|line| line.top) { list.kind.plural.as_str() } else { "resources" };
             let clear = widget::text_button(
                 t,
                 "Clear selection",
@@ -453,11 +501,10 @@ impl App {
                 Some(Message::Browse(id, Action::ClearSelection)),
             );
             // The button sits by the count, clear of the side panel.
-            let bar =
-                row![text(format!("{selected} {} selected", list.kind.plural)).size(UI).font(font::UI_MEDIUM), clear]
-                    .spacing(SPACE_3)
-                    .align_y(Alignment::Center)
-                    .padding(Padding::from([SPACE_1, SPACE_3]));
+            let bar = row![text(format!("{selected} {what} selected")).size(UI).font(font::UI_MEDIUM), clear]
+                .spacing(SPACE_3)
+                .align_y(Alignment::Center)
+                .padding(Padding::from([SPACE_1, SPACE_3]));
             area = area.push(container(bar).width(Length::Fill).style(style::tag(t)));
         }
         // The column chooser hangs from the right end of the header, under
@@ -529,7 +576,7 @@ impl App {
         let rows = list.selected_rows();
         let mut by_status: Vec<(plancia_core::Level, String, usize)> = Vec::new();
         for row in &rows {
-            if let Some((level, word)) = row.status() {
+            if let Some((level, word)) = list.status_of(row) {
                 match by_status.iter_mut().find(|(_, w, _)| *w == word) {
                     Some(entry) => entry.2 += 1,
                     None => by_status.push((level, word, 1)),
@@ -552,8 +599,10 @@ impl App {
             .spacing(6)
             .into()
         };
-        let meta = detail::meta_line(t, crate::icons::kind_icon(&list.kind.kind), "selected", None, None);
-        let title = format!("{} {}", rows.len(), list.kind.plural);
+        let same = rows.iter().all(|line| line.top);
+        let icon = if same { crate::icons::kind_icon(&list.kind.kind) } else { None };
+        let meta = detail::meta_line(t, icon, "selected", None, None);
+        let title = format!("{} {}", rows.len(), if same { list.kind.plural.as_str() } else { "resources" });
         let body = detail::sections(t, [detail::section(t, "By status", breakdown)]);
         detail::side_panel(t, title, meta, width, Message::CloseDetail(tab.id), body)
     }
@@ -613,10 +662,11 @@ impl App {
             .height(Length::Fill)
             .into(),
         };
+        let _ = list;
         let meta = detail::meta_line(
             t,
-            crate::icons::kind_icon(&list.kind.kind),
-            list.kind.kind.clone(),
+            crate::icons::icon_of(&panel.kind.kind, panel.kind.custom),
+            panel.kind.kind.clone(),
             panel.key.namespace.clone(),
             panel.status.clone().map(|(level, word)| (status_of(level), word)),
         );
@@ -718,7 +768,15 @@ impl App {
         }
         let moves = matches!(
             key.as_ref(),
-            Key::Named(Named::ArrowDown | Named::ArrowUp | Named::Home | Named::End | Named::Enter)
+            Key::Named(
+                Named::ArrowDown
+                    | Named::ArrowUp
+                    | Named::ArrowLeft
+                    | Named::ArrowRight
+                    | Named::Home
+                    | Named::End
+                    | Named::Enter
+            )
         );
         if moves {
             self.shell.focus.used_keyboard();

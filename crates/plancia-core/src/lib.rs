@@ -12,6 +12,9 @@
 //!   [`DynamicObject`]s, watched on demand and delivered in batches.
 //! - [`view`] describes the list of a kind as data ([`ListView`]): its
 //!   columns and how each cell is read from an object.
+//! - [`relation`] is the relation graph: which kinds are children of which
+//!   and how they find each other, and how pods roll up into their parents.
+//! - [`slim`] names what the store keeps of the kinds that come in thousands.
 //! - [`object`], [`path`] and [`yaml`] are helpers over dynamic objects:
 //!   identity and summary, printer-column paths, YAML rendering.
 //!
@@ -23,8 +26,10 @@ pub mod discovery;
 pub mod kubeconfig;
 pub mod object;
 pub mod path;
+pub mod relation;
 pub mod session;
 pub mod settings;
+pub mod slim;
 pub mod store;
 pub mod view;
 pub mod yaml;
@@ -32,10 +37,11 @@ pub mod yaml;
 pub use catalog::{Catalog, ClusterEntry, ConnectionState, display_path};
 pub use kubeconfig::{LoadWarning, LoadedKubeconfig};
 pub use session::{ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ServerVersion, SessionError};
-pub use settings::{ClusterNames, Favourite, Settings, ThemeChoice, TitleBar};
+pub use settings::{ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Settings, ThemeChoice, TitleBar};
 
 pub use discovery::{ApiCatalog, ResourceKind};
 pub use kube::api::DynamicObject;
 pub use object::{Condition, ObjKey, Owner, Summary};
+pub use relation::{ChildIndex, Container, Relation, Rollup};
 pub use store::{Query, ResourceStore, Scope, StoreOptions, Update, WatchHandle, WatchInfo, WatchStatus};
 pub use view::{CellValue, ColumnDef, Level, ListView, PrinterColumn, Size};

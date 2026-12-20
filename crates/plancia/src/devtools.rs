@@ -7,6 +7,8 @@
 //! - `PLANCIA_FILTER=<text>`, `PLANCIA_SORT=<column index>`,
 //!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml` then filter and sort
 //!   the list, select a row and switch the detail panel to its YAML tab.
+//!   `PLANCIA_EXPAND=<line,line>` opens those lines of the list, one after
+//!   the other, before the row is selected.
 //! - `PLANCIA_NAMESPACES=<a,b>` chooses those namespaces before the list
 //!   opens; `PLANCIA_PICKER=open|<search text>` leaves the namespace
 //!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
@@ -15,6 +17,8 @@
 //!   the table sideways by that much, with its scrollbar showing.
 //! - `PLANCIA_BENCH_SCROLL=<frames>[:<pixels per frame>]` scrolls the list
 //!   by that much on every frame and prints how long the frames took.
+//! - `PLANCIA_MEMORY=<seconds>` waits that long once the list is up, then
+//!   prints how much memory the process holds.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
 //!   with that menu or dialog open; `rename:<context>`,
 //!   `cluster-settings:<context>` and `remove:<context>` with that dialog
@@ -84,7 +88,8 @@ pub fn catalog_loaded() -> Task<Message> {
         {
             return Task::done(Message::ImportPicked(Some(path.into())));
         }
-        if std::env::var_os("PLANCIA_SCREENSHOT").is_some() {
+        // With a list to show, the picture waits for the list.
+        if std::env::var_os("PLANCIA_SCREENSHOT").is_some() && std::env::var_os("PLANCIA_SHOW").is_none() {
             return enabled::capture_soon();
         }
     }
@@ -226,6 +231,20 @@ mod enabled {
         if let Some(column) = env("PLANCIA_SORT").and_then(|v| v.parse().ok()) {
             steps.push(Message::SortBy(tab, column));
         }
+        // Each line is opened a moment after the one before, so that
+        // what it shows has arrived.
+        let expand: Vec<usize> =
+            env("PLANCIA_EXPAND").iter().flat_map(|v| v.split(',')).filter_map(|v| v.parse().ok()).collect();
+        let pause = || {
+            Task::perform(tokio::time::sleep(Duration::from_millis(700)), move |()| Message::Browse(tab, Action::Woke))
+        };
+        let expand = expand
+            .into_iter()
+            .map(|line| pause().chain(Task::done(Message::Browse(tab, Action::Toggle(line)))).chain(pause()))
+            .fold(Task::none(), Task::chain);
+        let mut after = Vec::new();
+        std::mem::swap(&mut steps, &mut after);
+        let before = after;
         if let Some(row) = env("PLANCIA_SELECT").and_then(|v| v.parse().ok()) {
             steps.push(Message::SelectRow(tab, row));
         }
@@ -254,10 +273,12 @@ mod enabled {
                 steps.push(pick(picker::Event::Search(search)));
             }
         }
-        steps
+        before
             .into_iter()
             .map(Task::done)
             .fold(Task::none(), Task::chain)
+            .chain(expand)
+            .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
             .chain(later(Duration::from_millis(800), Msg::Ready(tab)))
     }
 
@@ -328,6 +349,22 @@ mod enabled {
                 Task::done(Message::Dev(Msg::Capture))
             }
             Msg::Capture => {
+                // `PLANCIA_MEMORY=<seconds>`: wait that long, then say how
+                // much memory the process holds (Linux only).
+                static WAITED: AtomicBool = AtomicBool::new(false);
+                if let Some(seconds) = env("PLANCIA_MEMORY").and_then(|v| v.parse().ok()) {
+                    if !WAITED.swap(true, Ordering::Relaxed) {
+                        return later(Duration::from_secs(seconds), Msg::Capture);
+                    }
+                    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                    let kilobytes = |field: &str| {
+                        let line = status.lines().find(|line| line.starts_with(field))?;
+                        line.split_whitespace().nth(1)?.parse::<u64>().ok()
+                    };
+                    if let (Some(now), Some(peak)) = (kilobytes("VmRSS:"), kilobytes("VmHWM:")) {
+                        eprintln!("memory: {} MB resident, {} MB at its highest", now / 1024, peak / 1024);
+                    }
+                }
                 if std::env::var_os("PLANCIA_SCREENSHOT").is_none() {
                     return iced::exit();
                 }

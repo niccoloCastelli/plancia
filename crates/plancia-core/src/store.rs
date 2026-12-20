@@ -401,6 +401,9 @@ fn release(inner: &Arc<Inner>, query: &Query) {
 /// watcher re-lists when the server says its position is too old, and the
 /// backoff spaces out retries after errors.
 async fn run_watch(inner: Weak<Inner>, client: kube::Client, query: Query) {
+    if !query.metadata_only && crate::slim::applies(&query.kind) {
+        return run_slim_watch(inner, client, query).await;
+    }
     let resource = query.kind.api_resource();
     let namespace = query.namespace.as_deref().filter(|_| query.kind.namespaced);
     // "Any" lets the API server answer the first list from its watch cache
@@ -440,6 +443,193 @@ async fn run_watch(inner: Weak<Inner>, client: kube::Client, query: Query) {
     }
 }
 
+/// The watch of a kind that is kept slim: the same list-then-watch as
+/// kube's watcher, but the list is read one object at a time, each slimmed
+/// down before the next is parsed. Through the watcher a list of thousands
+/// exists whole in memory for a moment (about 30 kB a pod), and what is
+/// freed afterwards is too scattered to be given back to the system.
+async fn run_slim_watch(inner: Weak<Inner>, client: kube::Client, query: Query) {
+    use kube::api::{ListParams, WatchEvent, WatchParams};
+    let resource = query.kind.api_resource();
+    let namespace = query.namespace.as_deref().filter(|_| query.kind.namespaced);
+    let path = <DynamicObject as kube::Resource>::url_path(&resource, namespace);
+    let api: Api<DynamicObject> = match namespace {
+        Some(namespace) => Api::namespaced_with(client.clone(), namespace, &resource),
+        None => Api::all_with(client.clone(), &resource),
+    };
+    let send = |event: watcher::Result<Event<DynamicObject>>| match inner.upgrade() {
+        Some(inner) => apply(&inner, &query, event),
+        None => false,
+    };
+    let mut backoff = Backoff::default();
+    'list: loop {
+        // "Any": the API server answers from its watch cache, in one response.
+        let listed = async {
+            let request = kube::core::Request::new(&path)
+                .list(&ListParams::default().match_any())
+                .map_err(kube::Error::BuildRequest)?;
+            client.request_text(request).await
+        };
+        let body = match listed.await {
+            Ok(body) => body,
+            Err(error) => {
+                if !send(Err(watcher::Error::InitialListFailed(error))) {
+                    return;
+                }
+                backoff.wait().await;
+                continue;
+            }
+        };
+        if !send(Ok(Event::Init)) {
+            return;
+        }
+        let mut alive = true;
+        let version = read_list(&body, |object| alive = alive && send(Ok(Event::InitApply(object))));
+        drop(body);
+        if !alive {
+            return;
+        }
+        let mut version = match version {
+            Ok(version) => version,
+            Err(error) => {
+                if !send(Err(watcher::Error::InitialListFailed(kube::Error::SerdeError(error)))) {
+                    return;
+                }
+                backoff.wait().await;
+                continue;
+            }
+        };
+        if !send(Ok(Event::InitDone)) {
+            return;
+        }
+        backoff.reset();
+        loop {
+            let mut events = match api.watch(&WatchParams::default(), &version).await {
+                Ok(events) => std::pin::pin!(events),
+                // The server no longer has our position: list again.
+                Err(kube::Error::Api(status)) if status.code == 410 => continue 'list,
+                Err(error) => {
+                    if !send(Err(watcher::Error::WatchStartFailed(error))) {
+                        return;
+                    }
+                    backoff.wait().await;
+                    continue;
+                }
+            };
+            while let Some(event) = events.next().await {
+                let alive = match event {
+                    Ok(WatchEvent::Added(object) | WatchEvent::Modified(object)) => {
+                        version = object.metadata.resource_version.clone().unwrap_or(version);
+                        backoff.reset();
+                        send(Ok(Event::Apply(object)))
+                    }
+                    Ok(WatchEvent::Deleted(object)) => {
+                        version = object.metadata.resource_version.clone().unwrap_or(version);
+                        send(Ok(Event::Delete(object)))
+                    }
+                    Ok(WatchEvent::Bookmark(bookmark)) => {
+                        version = bookmark.metadata.resource_version;
+                        true
+                    }
+                    // The server no longer has our position: list again.
+                    Ok(WatchEvent::Error(status)) if status.code == 410 => continue 'list,
+                    Ok(WatchEvent::Error(status)) => {
+                        let alive = send(Err(watcher::Error::WatchError(status)));
+                        backoff.wait().await;
+                        alive
+                    }
+                    Err(error) => {
+                        let alive = send(Err(watcher::Error::WatchFailed(error)));
+                        backoff.wait().await;
+                        alive
+                    }
+                };
+                if !alive {
+                    return;
+                }
+            }
+            // The server closed the watch, as it does now and then: go on
+            // from where it stopped.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// Waits between attempts after errors: a second, doubling up to thirty.
+#[derive(Default)]
+struct Backoff(u32);
+
+impl Backoff {
+    async fn wait(&mut self) {
+        tokio::time::sleep(Duration::from_secs(1 << self.0.min(5)).min(Duration::from_secs(30))).await;
+        self.0 += 1;
+    }
+
+    fn reset(&mut self) {
+        self.0 = 0;
+    }
+}
+
+/// Read the JSON of a list, handing each of its items to `each` as soon as
+/// it is parsed. Returns the resource version of the list.
+fn read_list(body: &str, each: impl FnMut(DynamicObject)) -> Result<String, serde_json::Error> {
+    use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+    struct Items<F>(F);
+    impl<'de, F: FnMut(DynamicObject)> DeserializeSeed<'de> for &mut Items<F> {
+        type Value = ();
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            // An empty list may be written as `null`.
+            deserializer.deserialize_any(self)
+        }
+    }
+    impl<'de, F: FnMut(DynamicObject)> Visitor<'de> for &mut Items<F> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the items of a list")
+        }
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<(), A::Error> {
+            while let Some(object) = items.next_element::<DynamicObject>()? {
+                (self.0)(object);
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ListMeta {
+        #[serde(default, rename = "resourceVersion")]
+        resource_version: String,
+    }
+
+    struct List<F>(Items<F>);
+    impl<'de, F: FnMut(DynamicObject)> Visitor<'de> for List<F> {
+        type Value = String;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of objects")
+        }
+        fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<String, A::Error> {
+            let mut version = String::new();
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "metadata" => version = map.next_value::<ListMeta>()?.resource_version,
+                    "items" => map.next_value_seed(&mut self.0)?,
+                    _ => drop(map.next_value::<IgnoredAny>()?),
+                }
+            }
+            Ok(version)
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_str(body);
+    let version = deserializer.deserialize_map(List(Items(each)))?;
+    deserializer.end()?;
+    Ok(version)
+}
+
 fn convert<A, B>(event: Event<A>, f: impl Fn(A) -> B) -> Event<B> {
     match event {
         Event::Apply(object) => Event::Apply(f(object)),
@@ -456,6 +646,7 @@ fn apply(inner: &Inner, query: &Query, event: watcher::Result<Event<DynamicObjec
     let mut state = inner.lock();
     let State { watches, pending, .. } = &mut *state;
     let Some(watch) = watches.get_mut(query) else { return false };
+    let mut listed = 0;
     let pending = pending.entry(query.clone()).or_default();
     let mut set_status = |watch: &mut Watch, status: WatchStatus| {
         if watch.status != status {
@@ -467,6 +658,8 @@ fn apply(inner: &Inner, query: &Query, event: watcher::Result<Event<DynamicObjec
         // Server-side apply bookkeeping: often half of an object's size and
         // never shown.
         object.metadata.managed_fields = None;
+        // Of the kinds that come in thousands only what lists read is kept.
+        crate::slim::prune(&query.kind, &mut object);
         // Items of a list come without their type; say what they are.
         if object.types.is_none() {
             object.types = Some(TypeMeta { api_version: query.kind.api_version(), kind: query.kind.kind.clone() });
@@ -495,6 +688,7 @@ fn apply(inner: &Inner, query: &Query, event: watcher::Result<Event<DynamicObjec
             }
             set_status(watch, WatchStatus::Live);
             pending.listed = true;
+            listed = watch.objects.len();
         }
         Ok(Event::Apply(object)) => {
             let (key, object) = prepare(object);
@@ -521,8 +715,28 @@ fn apply(inner: &Inner, query: &Query, event: watcher::Result<Event<DynamicObjec
         }
     }
     drop(state);
+    if listed >= TRIM_AFTER {
+        release_freed_memory();
+    }
     inner.changed.notify_one();
     true
+}
+
+/// A list of at least this many objects gives its memory back when done.
+const TRIM_AFTER: usize = 1000;
+
+/// Hand the memory that was freed back to the system. Reading a list of
+/// thousands allocates every object whole before it is slimmed down or
+/// replaced, and the allocator would keep all of that for later: the
+/// process would stay as large as its largest moment.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            safe fn malloc_trim(pad: usize) -> i32;
+        }
+        malloc_trim(0);
+    }
 }
 
 fn watch_error(error: &watcher::Error, action: &str) -> String {
@@ -540,6 +754,18 @@ mod tests {
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_list_is_read_one_item_at_a_time() {
+        let body = r#"{"kind": "PodList", "apiVersion": "v1", "metadata": {"resourceVersion": "42"},
+            "items": [{"metadata": {"name": "a"}, "spec": {"nodeName": "n"}}, {"metadata": {"name": "b"}}]}"#;
+        let mut names = Vec::new();
+        let version = read_list(body, |object| names.push(object.metadata.name.unwrap())).unwrap();
+        assert_eq!((version.as_str(), names), ("42", vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(read_list(r#"{"items": null, "metadata": {}}"#, |_| panic!("no items")).unwrap(), "");
+        assert!(read_list(r#"{"items": []}"#, |_| panic!("no items")).unwrap().is_empty());
+        assert!(read_list("not json", |_| {}).is_err());
     }
 
     #[test]
