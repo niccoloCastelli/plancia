@@ -62,8 +62,10 @@ impl Again {
     /// And the sentence that explains them.
     pub fn explanation(self) -> &'static str {
         match self {
-            Again::Start => "This is the resource this tree started from, so it does not open again.",
-            Again::Above => "This resource is already open further up in this tree, so it does not open again.",
+            Again::Start => "Back to start: this is the resource this tree started from, so it does not open again.",
+            Again::Above => {
+                "Already shown above: this resource is open further up in this tree, so it does not open again."
+            }
         }
     }
 }

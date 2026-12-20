@@ -315,7 +315,7 @@ pub fn links<'a, M: Clone + 'a>(
             link.place.as_ref().map_or(0.0, |place| crate::measure::width(place, UI_SMALL, font::UI) + SPACE_2);
         let icon_width = if link.icon.is_some() { ICON_MD + SPACE_2 } else { 0.0 };
         // The place gives way to the name: at most a third of the line.
-        let place_room = place_width.min(width / 3.0);
+        let place_room = place_width.min(width / 3.0).ceil();
         let room = (width - 2.0 * SPACE_2 - icon_width - place_room).max(0.0);
         let (shown, cut) = crate::measure::fit(&link.name, UI, font::UI, room);
         let mut line = row![].spacing(SPACE_2).align_y(Alignment::Center);
@@ -327,7 +327,11 @@ pub fn links<'a, M: Clone + 'a>(
         line = line.push(if cut { tip::tip(theme, name, link.name.clone()) } else { name });
         line = line.push(Space::new().width(Length::Fill));
         if let Some(place) = link.place {
-            let (place, _) = crate::measure::fit(&place, UI_SMALL, font::UI, place_room - SPACE_2);
+            // Cut only when it was held to less than it needs.
+            let (place, _) = match place_width > place_room {
+                true => crate::measure::fit(&place, UI_SMALL, font::UI, place_room - SPACE_2),
+                false => (place, false),
+            };
             line = line.push(text(place).size(UI_SMALL).color(theme.color(T::TextSecondary)).wrapping(Wrapping::None));
         }
         button(container(line).id(id).center_y(Length::Fill))

@@ -164,9 +164,12 @@ fn tree_chrome(tree: &TreeCell<'_>) -> f32 {
         .status
         .as_ref()
         .map_or(0.0, |(_, word)| SPACE_3 + STATUS_DOT + 6.0 + word.chars().count() as f32 * UI * UI_ADVANCE);
-    let aside =
-        tree.aside.as_ref().map_or(0.0, |(words, _)| SPACE_2 + words.chars().count() as f32 * UI_SMALL * UI_ADVANCE);
-    tree.depth as f32 * TREE_INDENT + FOLD_MARKER + NAV_GAP + icon + badge + status + aside
+    tree.depth as f32 * TREE_INDENT + FOLD_MARKER + NAV_GAP + icon + badge + status
+}
+
+/// The room the remark after the name takes when it shows whole.
+fn aside_width(tree: &TreeCell<'_>) -> f32 {
+    tree.aside.as_ref().map_or(0.0, |(words, _)| SPACE_2 + words.chars().count() as f32 * UI_SMALL * UI_ADVANCE)
 }
 
 /// The width of a badge with this text.
@@ -176,7 +179,7 @@ fn badge_width(label: &str) -> f32 {
 
 /// The width that shows a tree cell whole, for fitting its column.
 pub fn tree_width(tree: &TreeCell<'_>) -> f32 {
-    (tree_chrome(tree) + tree.label.chars().count() as f32 * UI * UI_ADVANCE + SPACE_2).ceil()
+    (tree_chrome(tree) + aside_width(tree) + tree.label.chars().count() as f32 * UI * UI_ADVANCE + SPACE_2).ceil()
 }
 
 /// The column a table is sorted by.
@@ -1085,9 +1088,13 @@ fn cell_view<'a, M: Clone + 'a>(
             }
             let whole = label.to_string();
             let (label, cut) = fit(label, room, UI * UI_ADVANCE);
+            // The name comes first: the remark has what the name leaves,
+            // cut if need be, and its tooltip says it whole.
+            let left = room - label.chars().count() as f32 * UI * UI_ADVANCE - SPACE_2;
             let label: Element<'a, M> = plain(label, if note { T::TextMuted } else { T::Text }).into();
             line = line.push(if cut { tip::tip(theme, label, whole) } else { label });
-            if let Some((words, why)) = aside {
+            if let Some((words, why)) = aside.filter(|_| left >= 3.0 * UI_SMALL * UI_ADVANCE) {
+                let (words, _) = fit(words, left, UI_SMALL * UI_ADVANCE);
                 let words = text(words).size(UI_SMALL).color(theme.color(T::TextMuted)).wrapping(Wrapping::None);
                 line = line.push(Space::new().width(SPACE_2)).push(tip::tip(theme, words, why.into_owned()));
             }

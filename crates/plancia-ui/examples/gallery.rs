@@ -62,9 +62,11 @@ const fn tree_line(parent: Option<usize>, label: &'static str, kind: &'static st
 /// What the note under a node says while namespaces are chosen.
 pub const TREE_NODE_NOTE: &str = "All namespaces. The namespace filter does not apply here.";
 const BACK_TO_START: (&str, &str) =
-    ("back to start", "This is the resource this tree started from, so it does not open again.");
-const SHOWN_ABOVE: (&str, &str) =
-    ("already shown above", "This resource is already open further up in this tree, so it does not open again.");
+    ("back to start", "Back to start: this is the resource this tree started from, so it does not open again.");
+const SHOWN_ABOVE: (&str, &str) = (
+    "already shown above",
+    "Already shown above: this resource is open further up in this tree, so it does not open again.",
+);
 
 /// The sample tree: a list of ConfigMaps whose rows open into the pods
 /// that read them. It has every kind of line: a closed row, an open one,
