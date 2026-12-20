@@ -218,7 +218,7 @@ Development runs in ten milestones, each ending in something usable and each wit
 
 ### Status
 
-M0 to M4 are done (20 December 2026). M5 is next.
+M0 to M5 are done (20 December 2026). M6 is next.
 
 ### Decisions made in M1
 
@@ -283,6 +283,18 @@ M0 to M4 are done (20 December 2026). M5 is next.
 - **Top consumers**: the five pods, workloads and namespaces that use the most CPU or memory. A pod counts for the workload that owns it, through its ReplicaSet.
 - **OOM-killed filter.** A list of pods has an OOM-killed button that keeps the pods with a container that was OOM-killed (it sets the text filter, which also finds them when typed).
 - **Not in M4.** The pod honeycomb of the design system, per-node history, the roll-up of OOM kills on the Namespaces list, node-level OOM events as their own entries (they show among the warning events), and gauges in the side panel of a pod.
+
+### Decisions made in M5
+
+- **Reading is native.** `plancia-helm` decodes Helm's release Secrets (type `helm.sh/release.v1`: JSON, gzipped, in base64 twice), so the Helm section works with cluster access alone. It was checked against Secrets written by Helm 4.3.
+- **Only Helm's Secrets are watched.** A store query can carry a label selector; the section watches Secrets with `owner=helm` in every namespace, so no other Secret of the cluster is ever sent. The watch runs while the section shows.
+- **A release is the newest of its revisions.** The list has one row per release: name, namespace, chart, chart version, app version, status, revision, when it was deployed. The namespaces chosen for the cluster and a text filter limit it. Revisions are decoded when first looked at and kept while the section shows.
+- **The side panel** has five tabs. Summary: chart, versions, revision, what Helm said, the notes, and the actions. Values: the ones the user supplied, or the ones the chart computes with (the chart's own, overridden key by key). Manifest: the rendered YAML. History: every revision the cluster keeps; one can be shown in the other tabs or compared with the one shown. Resources: the objects of the manifest, each a way to the list of its kind filtered to it, where it shows live and expands.
+- **Comparing** two revisions shows the differences of the supplied values and of the manifest, line by line, from the older to the newer, with three unchanged lines around each change.
+- **Changing a release goes through the `helm` CLI**: roll back to a revision, uninstall, upgrade. The command names the kubeconfig file, the context and the namespace, so nothing depends on the user's shell; a rollback and an uninstall show it in the confirmation. Without `helm` on the `PATH` the actions are disabled and the page says why. What Helm prints becomes the toast.
+- **Upgrade** asks for the chart as `helm upgrade` takes it (a repository chart, an `oci://` reference, a folder), a version, and the values, starting from the ones supplied. Helm does not record where a chart came from, so the chart reference is the user's to give. The values go to `helm` in a file only the user can read, deleted when the command ends.
+- **Tests.** `crates/plancia-helm/tests/live.rs` installs, upgrades, reads, compares, rolls back, upgrades again and uninstalls a release of its own with the real `helm` on a throwaway cluster when `PLANCIA_LIVE_CONTEXT` is set.
+- **Not in M5.** The live state of a release's objects inside the Resources tab (they link to their lists), hooks, a diff of computed values, watching a running command's output, keyboard focus in the release list, and installing charts (after 1.0).
 
 ### Where the resource views differ because of iced 0.14
 

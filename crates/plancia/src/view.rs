@@ -218,6 +218,7 @@ impl App {
                 format!("This section is not built yet. It arrives with milestone {milestone}."),
             ),
             (Section::Cluster, None) => self.cluster_page(tab),
+            (Section::Helm, None) => self.helm_page(tab),
             (_, None) => self.browser_page(tab),
         };
         self.with_namespace_menu(tab, row![sidebar, widget::divider_v(t), page].height(Length::Fill).into())

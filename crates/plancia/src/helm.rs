@@ -1,0 +1,630 @@
+//! The Helm section of a cluster tab: the releases, the one that is
+//! selected, and what the user does with it.
+//!
+//! Releases are read from Helm's Secrets, watched through the store with
+//! Helm's label selector, so nothing else of the cluster's Secrets is ever
+//! sent. A release is the newest of its revisions; the revisions are
+//! decoded when they are first looked at and kept. Changing a release is
+//! handed to the `helm` CLI.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::widget::text_editor;
+use plancia_core::{ApiCatalog, DynamicObject, ObjKey, Query, ResourceStore, Update, WatchHandle, WatchStatus};
+use plancia_helm::cli::{self, Action as CliAction};
+use plancia_helm::{DiffLine, ManifestObject, Release};
+use plancia_ui::code::CodeDoc;
+use plancia_ui::confirm::Confirm;
+use plancia_ui::toast::{self, Toasts};
+
+/// The revisions of every release, by namespace and name: each revision
+/// with its status and the Secret that holds it, the newest last.
+type Revisions = BTreeMap<(String, String), Vec<(i64, String, ObjKey)>>;
+
+/// How many unchanged lines show around a change in a comparison.
+const CONTEXT: usize = 3;
+
+/// One release in the list: its newest revision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub namespace: String,
+    pub name: String,
+    pub revision: i64,
+    pub status: String,
+    pub chart: String,
+    pub chart_version: String,
+    pub app_version: String,
+    pub updated: Option<i64>,
+    /// How many revisions the cluster keeps of it.
+    pub revisions: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Summary,
+    Values,
+    Manifest,
+    History,
+    Resources,
+}
+
+/// A revision of the selected release, in its history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub revision: i64,
+    pub status: String,
+    pub chart_version: String,
+    pub app_version: String,
+    pub updated: Option<i64>,
+    pub description: String,
+}
+
+/// The selected release, as the side panel shows it.
+#[derive(Debug)]
+pub struct Detail {
+    pub namespace: String,
+    pub name: String,
+    pub tab: Tab,
+    /// The revision shown; the newest unless one of the history is chosen.
+    pub revision: i64,
+    /// Show the newest revision, whichever that becomes.
+    follow: bool,
+    pub release: Option<Arc<Release>>,
+    /// Why the revision cannot be shown, when it cannot.
+    pub error: Option<String>,
+    /// Show the values the chart computes with, not only the supplied ones.
+    pub computed: bool,
+    pub values: CodeDoc,
+    pub manifest: CodeDoc,
+    pub offset: f32,
+    pub history: Vec<HistoryEntry>,
+    pub resources: Vec<ManifestObject>,
+    /// The revision the shown one is compared with, and the differences
+    /// of the supplied values and of the manifest.
+    pub compared: Option<(i64, Vec<DiffLine>, Vec<DiffLine>)>,
+}
+
+/// A question before a release is changed.
+#[derive(Debug)]
+pub enum Ask {
+    Confirm {
+        ask: Confirm,
+        action: CliAction,
+    },
+    /// Upgrade: the chart to upgrade to, its version, and the values.
+    Upgrade {
+        chart: String,
+        version: String,
+        values: text_editor::Content,
+    },
+}
+
+/// What the user does in the Helm section.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Filter(String),
+    Select(usize),
+    Close,
+    Show(Tab),
+    /// Show the supplied values, or the computed ones.
+    Computed(bool),
+    /// Show this revision of the release.
+    Revision(i64),
+    /// Compare the shown revision with this one; `None` ends it.
+    Compare(Option<i64>),
+    Code(text_editor::Action),
+    Fold(usize),
+    Scrolled(f32),
+    Wheel(f32),
+    Copy(String),
+    /// Ask to roll back to a revision, to uninstall, or to upgrade.
+    Rollback(i64),
+    Uninstall,
+    Upgrade,
+    UpgradeChart(String),
+    UpgradeVersion(String),
+    UpgradeValues(text_editor::Action),
+    Cancel,
+    Confirm,
+    /// The `helm` command ended.
+    Ran(String, Result<String, String>),
+    DismissToast(u64),
+    HoverToast(u64, bool),
+}
+
+/// What the app does after an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    None,
+    Copy(String),
+    Scroll(f32),
+    /// Run `helm` with this action; the label says what for the toast.
+    Run(CliAction, String),
+}
+
+#[derive(Debug)]
+pub struct Helm {
+    query: Option<Query>,
+    pub status: WatchStatus,
+    secrets: HashMap<ObjKey, Arc<DynamicObject>>,
+    /// The decoded revisions, by their Secret.
+    decoded: HashMap<ObjKey, Result<Arc<Release>, String>>,
+    rows: Vec<Row>,
+    /// The rows that show, after the namespace choice and the filter.
+    shown: Vec<usize>,
+    pub filter: String,
+    pub detail: Option<Detail>,
+    pub ask: Option<Ask>,
+    /// A `helm` command is running.
+    pub running: bool,
+    /// The `helm` binary, when it is installed.
+    pub helm: Option<PathBuf>,
+    pub toasts: Toasts,
+    pub table_offset: f32,
+    _handle: Option<WatchHandle>,
+}
+
+impl Helm {
+    /// Start watching Helm's Secrets. A cluster that does not serve
+    /// Secrets (it always does) shows no releases.
+    pub fn open(store: &ResourceStore, catalog: &ApiCatalog) -> Self {
+        let query = catalog.find("", "Secret").map(|kind| Query::labelled(kind.clone(), None, plancia_helm::SELECTOR));
+        let handle = query.as_ref().map(|query| store.subscribe(query.clone()));
+        let (objects, status) =
+            query.as_ref().and_then(|query| store.snapshot(query)).unwrap_or((Vec::new(), WatchStatus::Loading));
+        let mut helm = Self {
+            query,
+            status,
+            secrets: objects.into_iter().map(|object| (ObjKey::of(&object), object)).collect(),
+            decoded: HashMap::new(),
+            rows: Vec::new(),
+            shown: Vec::new(),
+            filter: String::new(),
+            detail: None,
+            ask: None,
+            running: false,
+            helm: cli::find(),
+            toasts: Toasts::default(),
+            table_offset: 0.0,
+            _handle: handle,
+        };
+        helm.rebuild(&Default::default());
+        helm
+    }
+
+    /// Merge a batch from the store; `namespaces` is the cluster's choice.
+    pub fn apply(&mut self, updates: &[Update], namespaces: &std::collections::BTreeSet<String>) {
+        let mut changed = false;
+        for update in updates.iter().filter(|update| Some(&update.query) == self.query.as_ref()) {
+            for object in &update.applied {
+                let key = ObjKey::of(object);
+                // A revision is written once; only its labels change after.
+                self.secrets.insert(key, object.clone());
+            }
+            for key in &update.deleted {
+                self.secrets.remove(key);
+                self.decoded.remove(key);
+            }
+            if let Some(status) = &update.status {
+                self.status = status.clone();
+            }
+            changed = true;
+        }
+        if changed {
+            self.rebuild(namespaces);
+        }
+    }
+
+    fn decode(&mut self, key: &ObjKey) -> Result<Arc<Release>, String> {
+        if let Some(known) = self.decoded.get(key) {
+            return known.clone();
+        }
+        let decoded = match self.secrets.get(key) {
+            Some(secret) => plancia_helm::decode(secret).map(Arc::new),
+            None => Err("the revision is gone".to_string()),
+        };
+        self.decoded.insert(key.clone(), decoded.clone());
+        decoded
+    }
+
+    /// The Secrets of each release, by namespace and name, newest last.
+    fn revisions(&self) -> Revisions {
+        let mut releases: Revisions = BTreeMap::new();
+        for (key, secret) in &self.secrets {
+            if let Some(revision) = plancia_helm::revision(secret) {
+                let entry = releases.entry((revision.namespace, revision.name)).or_default();
+                entry.push((revision.revision, revision.status, key.clone()));
+            }
+        }
+        for revisions in releases.values_mut() {
+            revisions.sort();
+        }
+        releases
+    }
+
+    /// Make the rows again from the Secrets, and bring the side panel up
+    /// to date with its release.
+    pub fn rebuild(&mut self, namespaces: &std::collections::BTreeSet<String>) {
+        let releases = self.revisions();
+        let mut rows = Vec::with_capacity(releases.len());
+        for ((namespace, name), revisions) in &releases {
+            let Some((revision, status, key)) = revisions.last() else { continue };
+            let newest = self.decode(key).ok();
+            let field = |pick: fn(&Release) -> &String| newest.as_deref().map(pick).cloned().unwrap_or_default();
+            rows.push(Row {
+                namespace: namespace.clone(),
+                name: name.clone(),
+                revision: *revision,
+                status: status.clone(),
+                chart: field(|release| &release.chart),
+                chart_version: field(|release| &release.chart_version),
+                app_version: field(|release| &release.app_version),
+                updated: newest.as_ref().and_then(|release| release.updated),
+                revisions: revisions.len(),
+            });
+        }
+        self.rows = rows;
+        let filter = self.filter.trim().to_lowercase();
+        self.shown = (0..self.rows.len())
+            .filter(|&at| {
+                let row = &self.rows[at];
+                (namespaces.is_empty() || namespaces.contains(&row.namespace))
+                    && (filter.is_empty()
+                        || [&row.name, &row.namespace, &row.chart, &row.status]
+                            .iter()
+                            .any(|text| text.to_lowercase().contains(&filter)))
+            })
+            .collect();
+        self.sync_detail(&releases);
+    }
+
+    /// The side panel follows its release: a new revision becomes the one
+    /// shown when the newest was, and the history is read again.
+    fn sync_detail(&mut self, releases: &Revisions) {
+        let Some(detail) = &self.detail else { return };
+        let (place, shown) = ((detail.namespace.clone(), detail.name.clone()), detail.revision);
+        let Some(revisions) = releases.get(&place) else {
+            // Uninstalled: the panel goes with it.
+            self.detail = None;
+            return;
+        };
+        let newest = revisions.last().map_or(0, |(revision, ..)| *revision);
+        let follow = self.detail.as_ref().is_some_and(|detail| detail.follow);
+        let history: Vec<HistoryEntry> = revisions
+            .iter()
+            .rev()
+            .map(|(revision, status, key)| {
+                let release = self.decode(key).ok();
+                HistoryEntry {
+                    revision: *revision,
+                    status: status.clone(),
+                    chart_version: release.as_ref().map(|r| r.chart_version.clone()).unwrap_or_default(),
+                    app_version: release.as_ref().map(|r| r.app_version.clone()).unwrap_or_default(),
+                    updated: release.as_ref().and_then(|r| r.updated),
+                    description: release.as_ref().map(|r| r.description.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        let target = if follow || !revisions.iter().any(|(revision, ..)| *revision == shown) { newest } else { shown };
+        let key = revisions.iter().find(|(revision, ..)| *revision == target).map(|(.., key)| key.clone());
+        let release = key.map(|key| self.decode(&key));
+        let Some(detail) = &mut self.detail else { return };
+        detail.history = history;
+        detail.follow = target == newest;
+        if detail.revision != target || detail.release.is_none() {
+            detail.revision = target;
+            detail.compared = None;
+            match release {
+                Some(Ok(release)) => {
+                    detail.error = None;
+                    detail.resources = plancia_helm::manifest_objects(&release.manifest);
+                    detail.manifest.set_source(&release.manifest);
+                    detail.release = Some(release);
+                    detail.show_values();
+                }
+                Some(Err(error)) => detail.error = Some(error),
+                None => detail.error = Some("the revision is gone".to_string()),
+            }
+        }
+    }
+
+    /// The releases that show.
+    pub fn len(&self) -> usize {
+        self.shown.len()
+    }
+
+    /// All the releases of the cluster.
+    pub fn total(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn row(&self, position: usize) -> Option<&Row> {
+        self.shown.get(position).map(|&at| &self.rows[at])
+    }
+
+    /// Whether the row at a position is the one in the side panel.
+    pub fn is_selected(&self, position: usize) -> bool {
+        match (&self.detail, self.row(position)) {
+            (Some(detail), Some(row)) => detail.namespace == row.namespace && detail.name == row.name,
+            _ => false,
+        }
+    }
+
+    fn target(&self, kubeconfig: &std::path::Path, context: &str) -> Option<cli::Target> {
+        let detail = self.detail.as_ref()?;
+        Some(cli::Target {
+            name: detail.name.clone(),
+            namespace: detail.namespace.clone(),
+            kubeconfig: kubeconfig.to_path_buf(),
+            context: context.to_string(),
+        })
+    }
+
+    /// The release of the side panel, as the `helm` command addresses it.
+    pub fn cli_target(&self, kubeconfig: &std::path::Path, context: &str) -> Option<cli::Target> {
+        self.target(kubeconfig, context)
+    }
+
+    /// Something the user did. `namespaces` is the cluster's choice,
+    /// `kubeconfig` and `context` say where the cluster is, for commands.
+    pub fn update(
+        &mut self,
+        event: Event,
+        namespaces: &std::collections::BTreeSet<String>,
+        kubeconfig: &std::path::Path,
+        context: &str,
+        now: i64,
+    ) -> Effect {
+        match event {
+            Event::Filter(filter) => {
+                self.filter = filter;
+                self.rebuild(namespaces);
+            }
+            Event::Select(position) => {
+                let Some(row) = self.row(position).cloned() else { return Effect::None };
+                // A press on the open release closes its panel.
+                if self.is_selected(position) {
+                    self.detail = None;
+                    return Effect::None;
+                }
+                let tab = self.detail.as_ref().map_or(Tab::Summary, |detail| detail.tab);
+                self.detail = Some(Detail {
+                    namespace: row.namespace,
+                    name: row.name,
+                    tab,
+                    revision: row.revision,
+                    follow: true,
+                    release: None,
+                    error: None,
+                    computed: false,
+                    values: CodeDoc::default(),
+                    manifest: CodeDoc::default(),
+                    offset: 0.0,
+                    history: Vec::new(),
+                    resources: Vec::new(),
+                    compared: None,
+                });
+                self.rebuild(namespaces);
+            }
+            Event::Close => self.detail = None,
+            Event::Show(tab) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.tab = tab;
+                    detail.offset = 0.0;
+                }
+            }
+            Event::Computed(computed) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.computed = computed;
+                    detail.show_values();
+                }
+            }
+            Event::Revision(revision) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.revision = revision;
+                    detail.release = None;
+                    // A revision that was chosen stays until another is.
+                    detail.follow = false;
+                }
+                self.rebuild(namespaces);
+            }
+            Event::Compare(with) => self.compare(with),
+            Event::Code(action) => {
+                let Some(detail) = &mut self.detail else { return Effect::None };
+                if let Some(pixels) = plancia_ui::code::scroll_delta(&action) {
+                    return Effect::Scroll(pixels);
+                }
+                match detail.tab {
+                    Tab::Manifest => detail.manifest.perform(action),
+                    _ => detail.values.perform(action),
+                }
+            }
+            Event::Fold(line) => {
+                if let Some(detail) = &mut self.detail {
+                    match detail.tab {
+                        Tab::Manifest => detail.manifest.toggle(line),
+                        _ => detail.values.toggle(line),
+                    }
+                }
+            }
+            Event::Scrolled(offset) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.offset = offset;
+                }
+            }
+            Event::Wheel(pixels) => return Effect::Scroll(pixels),
+            Event::Copy(text) => {
+                self.toasts.push(toast::Kind::Success, "Copied", now);
+                return Effect::Copy(text);
+            }
+            Event::Rollback(revision) => {
+                if let Some(target) = self.target(kubeconfig, context) {
+                    let action = CliAction::Rollback(revision);
+                    let ask = Confirm {
+                        title: format!("Roll back {} to revision {revision}?", target.name),
+                        namespace: Some(target.namespace.clone()),
+                        cluster: context.to_string(),
+                        sentence: "Helm deploys that revision again as a new one.".to_string(),
+                        objects: vec![cli::command_line(&action, &target)],
+                        action: format!("Roll back to revision {revision}"),
+                        destructive: false,
+                    };
+                    self.ask = Some(Ask::Confirm { ask, action });
+                }
+            }
+            Event::Uninstall => {
+                if let Some(target) = self.target(kubeconfig, context) {
+                    let action = CliAction::Uninstall;
+                    let ask = Confirm {
+                        title: format!("Uninstall {}?", target.name),
+                        namespace: Some(target.namespace.clone()),
+                        cluster: context.to_string(),
+                        sentence: "Helm deletes everything the release installed. This cannot be undone.".to_string(),
+                        objects: vec![cli::command_line(&action, &target)],
+                        action: format!("Uninstall {}", target.name),
+                        destructive: true,
+                    };
+                    self.ask = Some(Ask::Confirm { ask, action });
+                }
+            }
+            Event::Upgrade => {
+                if let Some(release) = self.detail.as_ref().and_then(|detail| detail.release.clone()) {
+                    self.ask = Some(Ask::Upgrade {
+                        // Helm does not record where a chart came from: the
+                        // name is a start, the repository is for the user.
+                        chart: release.chart.clone(),
+                        version: release.chart_version.clone(),
+                        values: text_editor::Content::with_text(&plancia_helm::to_yaml(&release.values)),
+                    });
+                }
+            }
+            Event::UpgradeChart(text) => {
+                if let Some(Ask::Upgrade { chart, .. }) = &mut self.ask {
+                    *chart = text;
+                }
+            }
+            Event::UpgradeVersion(text) => {
+                if let Some(Ask::Upgrade { version, .. }) = &mut self.ask {
+                    *version = text;
+                }
+            }
+            Event::UpgradeValues(action) => {
+                if let Some(Ask::Upgrade { values, .. }) = &mut self.ask {
+                    values.perform(action);
+                }
+            }
+            Event::Cancel => self.ask = None,
+            Event::Confirm => {
+                if self.running || self.helm.is_none() {
+                    return Effect::None;
+                }
+                match self.ask.take() {
+                    Some(Ask::Confirm { action, .. }) => {
+                        self.running = true;
+                        let label = action.verb().to_string();
+                        return Effect::Run(action, label);
+                    }
+                    Some(Ask::Upgrade { chart, version, values }) => {
+                        if chart.trim().is_empty() {
+                            self.ask = Some(Ask::Upgrade { chart, version, values });
+                            return Effect::None;
+                        }
+                        // The values go to helm in a file only this user can
+                        // read; it is deleted when the command has ended.
+                        match write_values(&values.text()) {
+                            Ok(path) => {
+                                self.running = true;
+                                let action =
+                                    CliAction::Upgrade { chart: chart.trim().to_string(), version, values: path };
+                                return Effect::Run(action, "Upgrade".to_string());
+                            }
+                            Err(error) => {
+                                let said = format!("The values could not be written to a file: {error}");
+                                self.toasts.push(toast::Kind::Failure, said, now);
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Event::Ran(label, result) => {
+                self.running = false;
+                match result {
+                    Ok(said) => {
+                        let line = said.lines().next().unwrap_or_default();
+                        let text = if line.is_empty() { format!("{label}: done") } else { line.to_string() };
+                        self.toasts.push(toast::Kind::Success, text, now);
+                    }
+                    Err(error) => {
+                        let line = error.lines().next().unwrap_or_default().to_string();
+                        self.toasts.push(toast::Kind::Failure, format!("{label} failed: {line}"), now);
+                    }
+                }
+            }
+            Event::DismissToast(id) => self.toasts.dismiss(id),
+            Event::HoverToast(id, hovered) => self.toasts.hover(id, hovered, now),
+        }
+        Effect::None
+    }
+
+    /// Compare the revision shown with another one of the release.
+    fn compare(&mut self, with: Option<i64>) {
+        let Some(detail) = &self.detail else { return };
+        let (Some(with), Some(shown)) = (with, detail.release.clone()) else {
+            if let Some(detail) = &mut self.detail {
+                detail.compared = None;
+            }
+            return;
+        };
+        let place = (detail.namespace.clone(), detail.name.clone());
+        let key = self.revisions().get(&place).and_then(|revisions| {
+            revisions.iter().find(|(revision, ..)| *revision == with).map(|(.., key)| key.clone())
+        });
+        let Some(Ok(other)) = key.map(|key| self.decode(&key)) else { return };
+        // From the older to the newer, whichever is shown.
+        let (old, new) = if other.revision < shown.revision { (&other, &shown) } else { (&shown, &other) };
+        let values =
+            plancia_helm::diff(&plancia_helm::to_yaml(&old.values), &plancia_helm::to_yaml(&new.values), CONTEXT);
+        let manifest = plancia_helm::diff(&old.manifest, &new.manifest, CONTEXT);
+        if let Some(detail) = &mut self.detail {
+            detail.compared = Some((with, values, manifest));
+        }
+    }
+
+    /// Time passed: toasts whose time is up go away.
+    pub fn tick(&mut self, now: i64) {
+        self.toasts.tick(now);
+    }
+}
+
+impl Detail {
+    /// Put the values that are asked for into the code view.
+    fn show_values(&mut self) {
+        let Some(release) = &self.release else { return };
+        let values = if self.computed {
+            plancia_helm::merged(&release.defaults, &release.values)
+        } else {
+            release.values.clone()
+        };
+        self.values.set_source(&plancia_helm::to_yaml(&values));
+    }
+}
+
+/// Write the values of an upgrade to a file of their own.
+fn write_values(text: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("plancia-values-{}-{count}.yaml", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(&path)?.write_all(text.as_bytes())?;
+    Ok(path)
+}

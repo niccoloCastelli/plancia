@@ -187,8 +187,8 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
     shows(&app, &["Asking the cluster which kinds it serves."]);
     hides(&app, &["old-project"]);
-    drive(&mut app, |ui| ui.click("Helm").map(drop));
-    shows(&app, &["This section is not built yet. It arrives with milestone M5, Helm."]);
+    drive(&mut app, |ui| ui.click("Argo CD").map(drop));
+    shows(&app, &["This section is not built yet. It arrives with milestone M6, Argo CD."]);
     drive(&mut app, |ui| ui.click("Overview").map(drop));
     shows(&app, &["Namespaces (3)", "old-project"]);
 
@@ -303,6 +303,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
                 assert!(!section.browses());
             }
             None if section == Section::Cluster => assert!(ui.find("Connection").is_ok()),
+            None if section == Section::Helm => assert!(ui.find("Waiting for the connection...").is_ok()),
             None => {
                 assert!(section.browses());
                 assert!(ui.find("Waiting for the connection...").is_ok(), "{section:?}");
@@ -310,7 +311,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 10, "the cluster page, the eight resource sections of M1 and, since M3, Events");
+    assert_eq!(built.len(), 11, "the cluster page, the eight resource sections of M1, Events since M3, Helm since M5");
 }
 
 #[test]
@@ -376,7 +377,7 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
             ("custom-resources", vec![Message::SelectSection(id, Section::CustomResources)]),
             ("cluster", vec![Message::SelectSection(id, Section::Cluster)]),
             ("failed", vec![Message::SelectTab(failed)]),
-            ("placeholder", vec![Message::SelectSection(failed, Section::Helm)]),
+            ("placeholder", vec![Message::SelectSection(failed, Section::ArgoCd)]),
             ("catalog", vec![Message::ShowCatalog, Message::ToggleFavourite("alpha".into())]),
             ("menu", vec![Message::Menu(Some(0))]),
             ("rail-menu", vec![Message::RailMenu(Some("alpha".into()))]),
@@ -1172,7 +1173,7 @@ fn watches_follow_what_is_on_screen() {
     assert_eq!((users("pods"), users("nodes")), (1, 1));
 
     // A section that is not built yet uses none.
-    let _ = app.update(Message::SelectSection(id, Section::Helm));
+    let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
     assert!(store.watches().iter().all(|w| w.subscribers == 0));
 
     // Reconnecting starts over; closing the tab stops everything.
@@ -3292,4 +3293,170 @@ fn the_cluster_page_degrades_without_metrics_and_names_failing_checks() {
     // The OOM kill is still found, without what the container uses now.
     shows(&app, &["main: limit 2 Gi, 7 restarts"]);
     assert!(overview(&app).history.is_empty());
+}
+
+// ---------------------------------------------------------------------
+// M5: Helm.
+// ---------------------------------------------------------------------
+
+/// The Secret Helm keeps a revision of a release in.
+fn release_secret(namespace: &str, name: &str, revision: i64, status: &str, replicas: i64) -> serde_json::Value {
+    let manifest = format!(
+        "---\n# Source: nginx/templates/service.yaml\napiVersion: v1\nkind: Service\nmetadata:\n  name: {name}\n---\n\
+         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {name}\nspec:\n  replicas: {replicas}\n"
+    );
+    let release = json!({
+        "name": name, "namespace": namespace, "version": revision,
+        "info": {"status": status, "description": if revision == 1 { "Install complete" } else { "Upgrade complete" },
+            "notes": "Visit the shop.", "last_deployed": format!("2026-12-{:02}T10:00:00Z", revision)},
+        "chart": {"metadata": {"name": "nginx", "version": format!("15.{revision}.0"), "appVersion": "1.27.0"},
+            "values": {"replicaCount": 1, "image": {"pullPolicy": "IfNotPresent"}}},
+        "config": {"replicaCount": replicas},
+        "manifest": manifest,
+    });
+    json!({
+        "metadata": {"name": format!("sh.helm.release.v1.{name}.v{revision}"), "namespace": namespace,
+            "labels": {"owner": "helm", "name": name, "status": status, "version": revision.to_string()}},
+        "type": "helm.sh/release.v1",
+        "data": {"release": plancia_helm::encode(&release)},
+    })
+}
+
+/// The M5 exit test, the part that needs no helm: releases are read from
+/// their Secrets, with history, values, manifest, resources and the
+/// difference between two revisions.
+#[test]
+fn helm_releases_are_read_inspected_and_compared_without_helm() {
+    use crate::helm::{Ask, Effect as HelmEffect, Event, Tab};
+    use plancia_helm::DiffLine;
+    let runtime = Runtime::new().unwrap();
+    let behaviour = shop_cluster()
+        .with_object("secrets", release_secret("shop", "web", 1, "superseded", 2))
+        .with_object("secrets", release_secret("shop", "web", 2, "deployed", 3))
+        .with_object("secrets", release_secret("other", "db", 1, "failed", 1))
+        .with_object(
+            "secrets",
+            json!({"metadata": {"name": "plain", "namespace": "shop"}, "type": "Opaque", "data": {}}),
+        );
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    fn helm(app: &App) -> &crate::helm::Helm {
+        app.tabs[0].helm.as_ref().expect("the Helm section watches")
+    }
+    let send = |app: &mut App, event| {
+        let _ = app.update(Message::Helm(id, event));
+    };
+
+    let _ = app.update(Message::SelectSection(id, Section::Helm));
+    pump(&runtime, &mut app, id, "the releases", |app| helm(app).status == WatchStatus::Live);
+    // One row per release: its newest revision. Only Helm's Secrets are asked for.
+    let rows: Vec<(String, i64, String, String)> = (0..helm(&app).len())
+        .map(|at| helm(&app).row(at).unwrap())
+        .map(|row| (row.name.clone(), row.revision, row.status.clone(), row.chart_version.clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        [("db".into(), 1, "failed".into(), "15.1.0".into()), ("web".into(), 2, "deployed".into(), "15.2.0".into())]
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.contains("/secrets?") && request.contains("labelSelector=owner%3Dhelm"))
+    );
+    shows(&app, &["Releases", "db", "web", "nginx", "deployed", "failed"]);
+    picture(&app, "helm");
+
+    // The side panel: what the release is, and Helm's notes.
+    send(&mut app, Event::Select(1));
+    shows(&app, &["web", "Release", "nginx 15.2.0", "2 of 2 kept", "Upgrade complete", "Visit the shop."]);
+    // The values the user supplied, or the ones the chart computes with.
+    send(&mut app, Event::Show(Tab::Values));
+    let values = |app: &App| helm(app).detail.as_ref().unwrap().values.source();
+    assert_eq!(values(&app).trim(), "replicaCount: 3");
+    send(&mut app, Event::Computed(true));
+    assert!(values(&app).contains("pullPolicy: IfNotPresent") && values(&app).contains("replicaCount: 3"));
+    send(&mut app, Event::Show(Tab::Manifest));
+    assert!(helm(&app).detail.as_ref().unwrap().manifest.source().contains("kind: Deployment"));
+
+    // History, and the difference between two revisions.
+    send(&mut app, Event::Show(Tab::History));
+    shows(&app, &["Revision 2", "Revision 1", "superseded", "Install complete", "Compare with the one shown"]);
+    send(&mut app, Event::Compare(Some(1)));
+    let (_, values_diff, manifest_diff) = helm(&app).detail.as_ref().unwrap().compared.clone().unwrap();
+    assert_eq!(values_diff, [DiffLine::Removed("replicaCount: 2".into()), DiffLine::Added("replicaCount: 3".into())]);
+    assert!(manifest_diff.contains(&DiffLine::Removed("  replicas: 2".into())));
+    assert!(manifest_diff.contains(&DiffLine::Added("  replicas: 3".into())));
+    shows(&app, &["Revision 1 to revision 2", "Supplied values", "replicaCount: 2", "replicaCount: 3"]);
+    picture(&app, "helm-compare");
+    // An older revision can be shown; the panel says it is not the current one.
+    send(&mut app, Event::Revision(1));
+    assert_eq!(helm(&app).detail.as_ref().unwrap().revision, 1);
+    shows(&app, &["This is revision 1, not the current one."]);
+    send(&mut app, Event::Show(Tab::Values));
+    send(&mut app, Event::Computed(false));
+    assert_eq!(values(&app).trim(), "replicaCount: 2");
+
+    // Without the helm command nothing can be changed, and the page says so.
+    app.tabs[0].helm.as_mut().unwrap().helm = None;
+    shows(
+        &app,
+        &["The helm command is not installed: releases can be read, not rolled back, upgraded or uninstalled."],
+    );
+    send(&mut app, Event::Rollback(1));
+    send(&mut app, Event::Confirm);
+    assert!(!helm(&app).running, "nothing runs without helm");
+    send(&mut app, Event::Cancel);
+
+    // With it, a rollback asks first and shows the command it will run.
+    app.tabs[0].helm.as_mut().unwrap().helm = Some("/usr/bin/helm".into());
+    send(&mut app, Event::Rollback(1));
+    let Some(Ask::Confirm { ask, .. }) = &helm(&app).ask else { panic!("a question") };
+    assert_eq!(ask.title, "Roll back web to revision 1?");
+    let kubeconfig = server.kubeconfig();
+    let command =
+        format!("helm rollback web 1 --namespace shop --kube-context fake --kubeconfig {}", kubeconfig.display());
+    assert_eq!(ask.objects, [command]);
+    shows(&app, &["Roll back web to revision 1?", "Helm deploys that revision again as a new one."]);
+    let now = app.now;
+    let namespaces = app.tabs[0].browser.namespaces.clone();
+    let effect = app.tabs[0].helm.as_mut().unwrap().update(Event::Confirm, &namespaces, &kubeconfig, "fake", now);
+    assert_eq!(effect, HelmEffect::Run(plancia_helm::cli::Action::Rollback(1), "Roll back".into()));
+    assert!(helm(&app).running);
+    send(&mut app, Event::Ran("Roll back".into(), Ok("Rollback was a success! Happy Helming!".into())));
+    assert!(!helm(&app).running);
+    shows(&app, &["Rollback was a success! Happy Helming!"]);
+    send(&mut app, Event::Ran("Uninstall".into(), Err("Error: release: not found\nmore".into())));
+    shows(&app, &["Uninstall failed: Error: release: not found"]);
+
+    // Helm wrote a new revision: the row and the history follow.
+    send(&mut app, Event::Revision(2));
+    server.apply("secrets", release_secret("shop", "web", 2, "superseded", 3));
+    server.apply("secrets", release_secret("shop", "web", 3, "deployed", 2));
+    pump(&runtime, &mut app, id, "the new revision", |app| helm(app).row(1).is_some_and(|row| row.revision == 3));
+    let detail = helm(&app).detail.as_ref().unwrap();
+    assert_eq!((detail.revision, detail.history.len()), (3, 3), "the panel was on the newest and stays on it");
+
+    // What the release installed: each object opens the list of its kind.
+    send(&mut app, Event::Show(Tab::Resources));
+    let resources: Vec<String> = helm(&app)
+        .detail
+        .as_ref()
+        .unwrap()
+        .resources
+        .iter()
+        .map(|object| format!("{} {}", object.kind, object.name))
+        .collect();
+    assert_eq!(resources, ["Service web", "Deployment web"]);
+    // The namespaces chosen for the cluster limit the releases too.
+    choose(&mut app, id, &["other"]);
+    send(&mut app, Event::Filter(String::new()));
+    assert_eq!((helm(&app).len(), helm(&app).total()), (1, 2));
+    choose(&mut app, id, &[]);
+    send(&mut app, Event::Filter("WEB".into()));
+    assert_eq!(helm(&app).row(0).unwrap().name, "web");
+    let _ = app.update(Message::Reveal(id, "apps".into(), "Deployment".into(), ObjKey::new(Some("shop"), "web")));
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(names(&app, id, 5), ["web"]);
+    assert!(app.tab(id).unwrap().helm.is_none(), "leaving the section lets its watch go");
 }

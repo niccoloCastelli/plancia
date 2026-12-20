@@ -689,8 +689,18 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
                 .filter_map(|pair| pair.split_once('='))
                 .map(|(path, value)| (format!("/{}", path.replace('.', "/")), value.to_string()))
                 .collect();
+            // And a label selector of equalities: `owner=helm,name=web`.
+            let labels: Vec<(String, String)> = param("labelSelector")
+                .unwrap_or_default()
+                .replace("%3D", "=")
+                .replace("%2C", ",")
+                .split(',')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
             let selected = |o: &Value| {
                 fields.iter().all(|(path, value)| o.pointer(path).and_then(Value::as_str) == Some(value.as_str()))
+                    && labels.iter().all(|(key, value)| o["metadata"]["labels"][key.as_str()] == value.as_str())
             };
             let in_scope = |o: &&Value| (target.namespace.is_none() || key(o).0 == target.namespace) && selected(o);
             match target.name {

@@ -12,7 +12,7 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 ## Status
 
 Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
-**M3, Operations**, and **M4, Cluster status**, are done.
+**M3, Operations**, **M4, Cluster status**, and **M5, Helm**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -83,8 +83,15 @@ Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
   node; a list of problems with OOM kills first; and the pods, workloads
   and namespaces that use the most.
 
+- Helm lists the releases of the cluster, read from Helm's own Secrets, so
+  it needs no `helm` command: chart and versions, history, the values you
+  supplied and the ones the chart computes with, the manifest, the notes,
+  what the release installed, and the difference between two revisions.
+  Roll back, upgrade and uninstall run the `helm` command when it is
+  installed.
+
 Plancia changes a cluster only when you ask it to, through one of the
-actions above; browsing only gets, lists and watches. Helm, Argo CD and
+actions above; browsing only gets, lists and watches. Argo CD and
 Automations are placeholders that name the milestone that brings them. Measurements taken at M1 are in
 [docs/spec.md](docs/spec.md#measurements).
 
@@ -182,7 +189,8 @@ cargo run --release -- --attach my-pod --container main --context my-context --n
 |---|---|---|
 | `plancia-core` | kube, k8s-openapi | Kubeconfig loading, cluster catalog, sessions, API discovery, the resource store, list views and the relation graph as data. No GUI code |
 | `plancia-ui` | iced | Theme and reusable widgets, among them the virtualised resource table and the detail panel. No Kubernetes types |
-| `plancia-helm`, `plancia-argocd`, `plancia-automation` | plancia-core | Stubs for milestones M5, M6 and M7 |
+| `plancia-helm` | plancia-core | Helm releases decoded from their Secrets, revision diffs, calls to the `helm` CLI |
+| `plancia-argocd`, `plancia-automation` | plancia-core | Stubs for milestones M6 and M7 |
 | `plancia` | all of the above | The application; the only place core and UI meet |
 
 ## Development

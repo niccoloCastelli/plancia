@@ -243,7 +243,11 @@ impl App {
             || self.dialog.is_some()
             || self.shell.shortcuts
             || self.shell.cluster_dialog.is_some()
-            || self.active_tab().is_some_and(|tab| tab.browser.popup_open() || tab.browser.ask.is_some())
+            || self.active_tab().is_some_and(|tab| {
+                tab.browser.popup_open()
+                    || tab.browser.ask.is_some()
+                    || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
+            })
     }
 
     /// The rows of the pop-up menu of a cluster tile.
@@ -367,6 +371,9 @@ impl App {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.ask_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.helm_dialog(tab)) {
             layers.push(dialog);
         }
         if self.custom_title_bar && !self.maximized {
@@ -643,6 +650,8 @@ impl App {
             Some("shortcuts")
         } else if self.active_tab().is_some_and(|tab| tab.browser.ask.is_some()) {
             Some("ask")
+        } else if self.active_tab().is_some_and(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
+            Some("helm-ask")
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
@@ -962,6 +971,11 @@ impl App {
             let answer = |event| Message::Browse(tab.id, Action::Ask(event));
             return Some((vec![answer(AskEvent::Cancel), answer(AskEvent::Confirm)], 0));
         }
+        // A question of the Helm section: Cancel, then the action.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
+            let answer = |event| Message::Helm(tab.id, event);
+            return Some((vec![answer(crate::helm::Event::Cancel), answer(crate::helm::Event::Confirm)], 0));
+        }
         if let Some(dialog) = &self.shell.cluster_dialog {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
@@ -1018,6 +1032,9 @@ impl App {
                     && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
                 {
                     tab.browser.ask = None;
+                    if let Some(helm) = &mut tab.helm {
+                        helm.ask = None;
+                    }
                 }
                 Task::none()
             }

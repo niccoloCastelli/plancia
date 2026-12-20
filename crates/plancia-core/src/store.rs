@@ -52,12 +52,20 @@ pub struct Query {
     /// Ask the server for metadata only. The objects then have no `spec`
     /// or `status`; fetch one in full with [`crate::ClusterSession::fetch`].
     pub metadata_only: bool,
+    /// Only the objects a label selector matches (`owner=helm`): the
+    /// server does the choosing, so the rest is never sent.
+    pub selector: Option<String>,
 }
 
 impl Query {
     pub fn new(kind: ResourceKind, namespace: Option<String>, metadata_only: bool) -> Self {
         let namespace = namespace.filter(|_| kind.namespaced);
-        Self { kind, namespace, metadata_only }
+        Self { kind, namespace, metadata_only, selector: None }
+    }
+
+    /// The objects of `kind`, whole, that a label selector matches.
+    pub fn labelled(kind: ResourceKind, namespace: Option<String>, selector: &str) -> Self {
+        Self { selector: Some(selector.to_string()), ..Self::new(kind, namespace, false) }
     }
 }
 
@@ -401,7 +409,7 @@ fn release(inner: &Arc<Inner>, query: &Query) {
 /// watcher re-lists when the server says its position is too old, and the
 /// backoff spaces out retries after errors.
 async fn run_watch(inner: Weak<Inner>, client: kube::Client, query: Query) {
-    if !query.metadata_only && crate::slim::applies(&query.kind) {
+    if !query.metadata_only && query.selector.is_none() && crate::slim::applies(&query.kind) {
         return run_slim_watch(inner, client, query).await;
     }
     let resource = query.kind.api_resource();
@@ -410,6 +418,10 @@ async fn run_watch(inner: Weak<Inner>, client: kube::Client, query: Query) {
     // in one response, which is what makes a list of thousands quick; the
     // watch that follows brings it up to date.
     let config = watcher::Config::default().any_semantic();
+    let config = match &query.selector {
+        Some(selector) => config.labels(selector),
+        None => config,
+    };
     let events: BoxStream<'static, watcher::Result<Event<DynamicObject>>> = if query.metadata_only {
         // An `Api` of `PartialObjectMeta` asks the server for metadata only.
         let api: Api<PartialObjectMeta<DynamicObject>> = match namespace {

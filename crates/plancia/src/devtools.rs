@@ -315,6 +315,34 @@ mod enabled {
                 let open = choose.chain(Task::done(Message::SelectSection(tab, section)));
                 match kind {
                     Some(kind) => open.chain(Task::done(Message::OpenKind(tab, section, kind))),
+                    // A section without a list of a kind (Helm) has no
+                    // moment at which a list is live: give it a while.
+                    // `PLANCIA_HELM=<row>[:<tab>]` then opens a release.
+                    None if !section.browses() => {
+                        let open_section = |tab, section| Task::done(Message::SelectSection(tab, section));
+                        let mut steps = open.chain(later(Duration::from_millis(1500), Msg::Ready(tab)));
+                        if let Some(choice) = env("PLANCIA_HELM") {
+                            let (row, shown) = choice.split_once(':').unwrap_or((&choice, ""));
+                            let select = crate::helm::Event::Select(row.parse().unwrap_or(0));
+                            let show = match shown {
+                                "values" => Some(crate::helm::Tab::Values),
+                                "manifest" => Some(crate::helm::Tab::Manifest),
+                                "history" => Some(crate::helm::Tab::History),
+                                "resources" => Some(crate::helm::Tab::Resources),
+                                _ => None,
+                            };
+                            let pause = Task::perform(tokio::time::sleep(Duration::from_millis(1200)), move |()| {
+                                Message::Helm(tab, select.clone())
+                            });
+                            let (opened, ready) =
+                                (open_section(tab, section), later(Duration::from_millis(1500), Msg::Ready(tab)));
+                            steps = opened.chain(pause).chain(ready);
+                            if let Some(show) = show {
+                                steps = steps.chain(Task::done(Message::Helm(tab, crate::helm::Event::Show(show))));
+                            }
+                        }
+                        steps
+                    }
                     None => open,
                 }
             }

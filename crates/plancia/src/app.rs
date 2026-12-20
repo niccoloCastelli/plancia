@@ -102,6 +102,8 @@ pub struct ClusterTab {
     pub browser: Browser,
     /// What the cluster page watches and shows, while it is on screen.
     pub overview: Option<crate::overview::Overview>,
+    /// The releases of the Helm section, while it is on screen.
+    pub helm: Option<crate::helm::Helm>,
     /// Counts connection attempts and namespace requests; a result carrying
     /// an older number is stale and ignored.
     request: u64,
@@ -156,6 +158,11 @@ pub enum Message {
     Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
     /// Lines from the log streams of the side panel, of this generation.
     LogItems(TabId, u64, u64, Vec<crate::browser::logs::Item>),
+    /// Something the user did in the Helm section, or a `helm` command
+    /// that ended.
+    Helm(TabId, crate::helm::Event),
+    /// The list of releases scrolled to this offset.
+    HelmScrolled(TabId, f32),
     /// Time to read metrics-server and the readiness checks again.
     Poll(TabId),
     /// What they said.
@@ -446,7 +453,7 @@ impl App {
         {
             subs.push(terminal.term.subscription().with(tab.id).map(|(id, event)| Message::Term(id, event)));
         }
-        if self.active_tab().is_some_and(|tab| tab.browser.list.is_some()) {
+        if self.active_tab().is_some_and(|tab| tab.browser.list.is_some() || tab.helm.is_some()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
         // The modifiers held, for Ctrl and Shift presses on rows. The keys
@@ -492,6 +499,7 @@ impl App {
             | Message::Fetched(..)
             | Message::Operated(..)
             | Message::LogItems(..)
+            | Message::HelmScrolled(..)
             | Message::Poll(_)
             | Message::Polled(..)
             | Message::Term(..)
@@ -597,6 +605,9 @@ impl App {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
                     return Task::none();
                 };
+                if let Some(helm) = &mut tab.helm {
+                    helm.apply(&updates, &tab.browser.namespaces);
+                }
                 if let Some(overview) = &mut tab.overview {
                     let was_live = overview.is_live("Node") && overview.is_live("Pod");
                     overview.apply(&updates);
@@ -674,6 +685,45 @@ impl App {
                 };
                 let effect = tab.browser.log_items(generation, items);
                 self.run(id, effect)
+            }
+            Message::HelmScrolled(id, offset) => {
+                if let Some(helm) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.helm.as_mut()) {
+                    helm.table_offset = offset;
+                }
+                Task::none()
+            }
+            Message::Helm(id, event) => {
+                let now = self.now;
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let Some(helm) = &mut tab.helm else { return Task::none() };
+                // Where the cluster is, for the helm command.
+                let kubeconfig = self.catalog.get(&tab.context).map(|entry| entry.source.clone()).unwrap_or_default();
+                let effect = helm.update(event, &tab.browser.namespaces, &kubeconfig, &tab.context, now);
+                match effect {
+                    crate::helm::Effect::None => Task::none(),
+                    crate::helm::Effect::Copy(text) => iced::clipboard::write(text),
+                    crate::helm::Effect::Scroll(y) => {
+                        operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y })
+                    }
+                    crate::helm::Effect::Run(action, label) => {
+                        let (Some(binary), Some(target)) =
+                            (helm.helm.clone(), helm.cli_target(&kubeconfig, &tab.context))
+                        else {
+                            return Task::none();
+                        };
+                        Task::perform(
+                            async move {
+                                let result = plancia_helm::cli::run(&binary, &action, &target).await;
+                                // The values of an upgrade were in a file of their own.
+                                if let plancia_helm::cli::Action::Upgrade { values, .. } = &action {
+                                    let _ = std::fs::remove_file(values);
+                                }
+                                (label, result)
+                            },
+                            move |(label, result)| Message::Helm(id, crate::helm::Event::Ran(label, result)),
+                        )
+                    }
+                }
             }
             Message::Poll(id) => self.poll(id),
             Message::Polled(id, connection, reading) => {
@@ -754,6 +804,9 @@ impl App {
                 self.now = object::now();
                 for tab in &mut self.tabs {
                     tab.browser.tick(self.now);
+                    if let Some(helm) = &mut tab.helm {
+                        helm.tick(self.now);
+                    }
                 }
                 Task::none()
             }
@@ -943,6 +996,7 @@ impl App {
             namespaces: Namespaces::NotLoaded,
             browser,
             overview: None,
+            helm: None,
             request: 0,
             in_flight: None,
             connection: 0,
@@ -1078,6 +1132,7 @@ impl App {
         tab.discovery = None;
         tab.browser.disconnect();
         tab.overview = None;
+        tab.helm = None;
         self.catalog.set_state(&tab.context, ConnectionState::Connecting);
 
         let (catalog, context, options, request) =
@@ -1126,6 +1181,16 @@ impl App {
     /// when it opens.
     fn sync_overview(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        // The Helm section watches Helm's Secrets while it shows.
+        match (tab.section, &tab.browser.store, &tab.browser.api) {
+            (Section::Helm, Some(store), Api::Loaded(catalog)) if tab.helm.is_none() => {
+                let mut helm = crate::helm::Helm::open(store, catalog);
+                helm.rebuild(&tab.browser.namespaces);
+                tab.helm = Some(helm);
+            }
+            (Section::Helm, ..) => {}
+            _ => tab.helm = None,
+        }
         match (tab.section, &tab.browser.store, &tab.browser.api) {
             (Section::Cluster, Some(store), Api::Loaded(catalog)) if tab.overview.is_none() => {
                 tab.overview = Some(crate::overview::Overview::open(store, catalog));

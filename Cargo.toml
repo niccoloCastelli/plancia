@@ -50,7 +50,7 @@ iced_term = "0.8"
 # Raw mode and the size of the terminal, for `--attach`.
 libc = "0.2"
 
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", "net", "io-util", "io-std", "sync", "signal"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", "net", "io-util", "io-std", "sync", "signal", "process"] }
 thiserror = "2"
 # Requests kube has no call for: the API server's readiness checks.
 http = "1"
@@ -64,6 +64,11 @@ serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1"
 # Native open dialog (XDG portal on Linux, no GTK dev headers needed).
 rfd = "0.17"
+# Helm keeps a release as gzipped JSON in base64; revisions are compared
+# line by line.
+flate2 = "1"
+base64 = "0.22"
+similar = "2"
 # YAML output; the same crate kube reads kubeconfigs with.
 serde-saphyr = "2"
 # Rasterises the application icon for the window; the version iced uses.

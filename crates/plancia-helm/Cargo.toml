@@ -1,6 +1,6 @@
 [package]
 name = "plancia-helm"
-description = "Helm release inspection for Plancia (stub until M5)"
+description = "Helm for Plancia: releases decoded from their Secrets, revision diffs, and calls to the helm CLI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,9 @@ license.workspace = true
 
 [dependencies]
 plancia-core.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+flate2.workspace = true
+base64.workspace = true
+similar.workspace = true
+tokio.workspace = true

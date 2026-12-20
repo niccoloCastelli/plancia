@@ -10,6 +10,8 @@ mod browser_view;
 mod cli;
 mod clusters;
 mod devtools;
+mod helm;
+mod helm_view;
 mod icons;
 mod keys;
 mod overview;
