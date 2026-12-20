@@ -9,7 +9,9 @@
 //! below) are built, between two spacers that stand in for the rest, so a
 //! list of thousands costs the same to draw as a list of fifty. The table
 //! keeps no state: the application holds the scroll offset it reports and
-//! hands it back on the next `view`.
+//! hands it back on the next `view`. (One exception: a header remembers
+//! where it was pressed, to tell a press that sorts from a drag that moves
+//! its column.)
 //!
 //! Text in a cell never wraps. iced cannot cut text with an ellipsis, so
 //! the table works out the width of each column, cuts what will not fit
@@ -37,6 +39,8 @@ use crate::{focus, font, scroll, style, tip, widget};
 const OVERSCAN: usize = 6;
 /// The narrowest a column that shares the free width is drawn.
 const MIN_FILL: f32 = 48.0;
+/// The width of the line that marks where a dragged column would go.
+const DROP_LINE: f32 = 2.0;
 /// How far one line of the wheel moves the table sideways, as iced's
 /// scrollable moves for it.
 const WHEEL_LINE: f32 = 60.0;
@@ -222,6 +226,61 @@ pub const MAX_COLUMN: f32 = 900.0;
 /// pointer was at `anchor`, and the pointer is at `x` now.
 pub fn dragged_width(start: f32, anchor: f32, x: f32) -> f32 {
     (start + x - anchor).clamp(MIN_COLUMN, MAX_COLUMN)
+}
+
+/// What happens to a header that is dragged sideways to move its column.
+/// The first column, the name, stays where it is: it is never dragged and
+/// nothing is dropped before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reorder {
+    /// The header of `column` is being dragged and the pointer is nearest
+    /// the gap before column `gap` (the number of columns for the gap
+    /// after the last). Sent with every move of the pointer.
+    Over { column: usize, gap: usize },
+    /// The button was released: the column goes to the gap last reported.
+    Drop,
+    /// Escape was pressed during the drag: nothing moves.
+    Cancel,
+}
+
+/// How far the pointer travels sideways from where a header was pressed
+/// before the press is a drag. A press that stays within it sorts.
+pub const DRAG_THRESHOLD: f32 = 4.0;
+
+/// The gap a dragged header is dropped in when the pointer is `x` pixels
+/// from the left edge of a table with columns `widths` wide (not scrolled
+/// sideways): the gap before the first column whose middle is right of
+/// the pointer, never the one before the name.
+pub fn drop_gap(widths: &[f32], x: f32) -> usize {
+    let mut left = SPACE_3;
+    let mut gap = 1;
+    for (index, width) in widths.iter().enumerate() {
+        if index > 0 && left + width / 2.0 < x {
+            gap = index + 1;
+        }
+        left += width + SPACE_3;
+    }
+    gap.min(widths.len().max(1))
+}
+
+/// Where `column` stands once it is dropped in `gap`, among the same
+/// columns; `None` when that is where it stands already, or when the
+/// name's place is asked for.
+pub fn moved(column: usize, gap: usize) -> Option<usize> {
+    if column == 0 || gap == 0 {
+        return None;
+    }
+    let to = if gap > column { gap - 1 } else { gap };
+    (to != column).then_some(to)
+}
+
+/// `items` with the one at `from` moved to stand at `to`.
+pub fn reordered<T>(mut items: Vec<T>, from: usize, to: usize) -> Vec<T> {
+    if from < items.len() {
+        let item = items.remove(from);
+        items.insert(to.min(items.len()), item);
+    }
+    items
 }
 
 /// The width that shows `chars` characters of UI text in a cell of a
@@ -464,6 +523,9 @@ pub struct Table<'a, M> {
     on_pointer: Option<Rc<dyn Fn(Point) -> M + 'a>>,
     on_resize: Option<Rc<dyn Fn(usize, Resize) -> M + 'a>>,
     on_toggle: Option<Rc<dyn Fn(usize) -> M + 'a>>,
+    /// The column whose header is being dragged and the gap it is over.
+    reordering: Option<(usize, usize)>,
+    on_reorder: Option<Rc<dyn Fn(Reorder) -> M + 'a>>,
 }
 
 impl<'a, M: Clone + 'a> Table<'a, M> {
@@ -503,7 +565,26 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             on_pointer: None,
             on_resize: None,
             on_toggle: None,
+            reordering: None,
+            on_reorder: None,
         }
+    }
+
+    /// Let the columns be put in another order: a header that is pressed
+    /// and dragged sideways reports where its column would go, and a
+    /// plain press still sorts. The application keeps the order, hands
+    /// the columns back in it, and says with [`Table::reordering`] what
+    /// is being dragged, for the line that marks the gap.
+    pub fn on_reorder(mut self, f: impl Fn(Reorder) -> M + 'a) -> Self {
+        self.on_reorder = Some(Rc::new(f));
+        self
+    }
+
+    /// The column being dragged and the gap it is over, as
+    /// [`Reorder::Over`] last said; `None` when no header is dragged.
+    pub fn reordering(mut self, reordering: Option<(usize, usize)>) -> Self {
+        self.reordering = reordering;
+        self
     }
 
     /// Called with the row whose chevron was pressed, in a table whose
@@ -699,6 +780,8 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             on_pointer,
             on_resize,
             on_toggle,
+            reordering,
+            on_reorder,
         } = self;
         let padding = Padding::from([0.0, SPACE_3]);
 
@@ -720,10 +803,12 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     .padding(Padding { left: SPACE_3, ..Padding::ZERO })
             };
 
+            let column_edges: Rc<[f32]> = widths.as_slice().into();
             // The header stays in place above the scrolling rows.
             let mut header: Vec<Element<'a, M>> = Vec::with_capacity(columns.len());
             for (index, (column, width)) in columns.iter().zip(&widths).enumerate() {
                 let sorted = sort.filter(|s| s.column == index);
+                let dragged = reordering.is_some_and(|(column, _)| column == index);
                 let title = text(column.title.to_uppercase())
                     .size(TABLE_HEADER)
                     .font(font::UI_SEMIBOLD)
@@ -748,7 +833,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     .padding(0)
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .style(style::table_header(theme, sorted.is_some()))
+                    .style(style::table_header(theme, sorted.is_some() || dragged))
                     .on_press_maybe(on_press)
                     .into();
                 // An unsorted column that can be sorted says so on hover.
@@ -766,6 +851,22 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                     hover(title, hint)
                 } else {
                     title
+                };
+                // Dragged sideways, the header moves its column. The name
+                // stays first.
+                let title = match on_reorder.clone().filter(|_| index > 0) {
+                    Some(on_reorder) => {
+                        let left = separator_x(&widths, index) - *width;
+                        let all = column_edges.clone();
+                        let over = on_reorder.clone();
+                        grip(
+                            title,
+                            Box::new(move |x| over(Reorder::Over { column: index, gap: drop_gap(&all, left + x) })),
+                            on_reorder(Reorder::Drop),
+                            on_reorder(Reorder::Cancel),
+                        )
+                    }
+                    None => title,
                 };
                 // The right edge of the cell resizes the column.
                 let cell: Element<'a, M> = match &on_resize {
@@ -988,6 +1089,25 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 Some(on_hover) => mouse_area(table).on_enter(on_hover(true)).on_exit(on_hover(false)).into(),
                 None => table,
             };
+            // An accent line marks the gap a dragged header would be
+            // dropped in, down the whole table. The layer is always there,
+            // empty when nothing is dragged, so that the header keeps its
+            // memory of the press while the line comes and goes.
+            let mark: Element<'a, M> = match reordering.filter(|(column, gap)| moved(*column, *gap).is_some()) {
+                Some((_, gap)) => {
+                    let at = separator_x(&widths, gap.clamp(1, widths.len()) - 1) - shift;
+                    // Under the name's edge the gap is out of view: the
+                    // line stands at that edge.
+                    let at = at.max(separator_x(&widths, 0)).min(size.width - DROP_LINE);
+                    let line = container(Space::new())
+                        .width(DROP_LINE)
+                        .height(Length::Fill)
+                        .style(style::resize_line(theme, true, true));
+                    container(line).padding(Padding { left: (at - DROP_LINE / 2.0).max(0.0), ..Padding::ZERO }).into()
+                }
+                None => Space::new().into(),
+            };
+            let table: Element<'a, M> = iced::widget::stack![table, mark].into();
             // While the sideways scrollbar is dragged the whole table
             // follows the pointer too.
             let table: Element<'a, M> = match on_sideways.clone().filter(|_| sideways_dragging && span.scrolls()) {
@@ -1234,6 +1354,198 @@ impl<M> iced::advanced::Widget<M, iced::Theme, iced::Renderer> for Overhear<'_, 
     }
 }
 
+/// `content`, a header, that can be dragged sideways. A press that goes
+/// further than [`DRAG_THRESHOLD`] before the button is let go is a drag:
+/// `on_over` is called with the pointer's distance from the left edge of
+/// the header at every move, `on_drop` when the button is released, and
+/// the content never hears of that release, so it does not sort. Escape
+/// ends the drag with `on_cancel`. Any other press is the content's own.
+fn grip<'a, M: Clone + 'a>(
+    content: Element<'a, M>,
+    on_over: Box<dyn Fn(f32) -> M + 'a>,
+    on_drop: M,
+    on_cancel: M,
+) -> Element<'a, M> {
+    Element::new(Grip { content, on_over, on_drop, on_cancel })
+}
+
+struct Grip<'a, M> {
+    content: Element<'a, M>,
+    on_over: Box<dyn Fn(f32) -> M + 'a>,
+    on_drop: M,
+    on_cancel: M,
+}
+
+/// What a header remembers of the pointer between two events.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum Grabbed {
+    #[default]
+    No,
+    /// Pressed with the pointer at this x of the window.
+    Pressed(f32),
+    Dragging,
+    /// Escape ended the drag and the button is still down.
+    Cancelled,
+}
+
+impl<M: Clone> iced::advanced::Widget<M, iced::Theme, iced::Renderer> for Grip<'_, M> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<Grabbed>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(Grabbed::default())
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, M>,
+        viewport: &iced::Rectangle,
+    ) {
+        use iced::mouse::{Button, Event as Mouse};
+        let bounds = layout.bounds();
+        let grabbed = *tree.state.downcast_ref::<Grabbed>();
+        // The content does not see the pointer once the press is a drag,
+        // so letting go over the header does not sort.
+        let mut seen = cursor;
+        let next = match (event, grabbed) {
+            (iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)), was) => {
+                // A release that never came here (it fell on something
+                // above the table) leaves a drag behind: it ends now.
+                if was == Grabbed::Dragging {
+                    shell.publish(self.on_cancel.clone());
+                }
+                cursor.position_over(bounds).map_or(Grabbed::No, |at| Grabbed::Pressed(at.x))
+            }
+            // The event says where the pointer is even when the table,
+            // scrolled sideways, hides it from this header.
+            (iced::Event::Mouse(Mouse::CursorMoved { position }), Grabbed::Pressed(start))
+                if (position.x - start).abs() > DRAG_THRESHOLD =>
+            {
+                shell.publish((self.on_over)(position.x - bounds.x));
+                Grabbed::Dragging
+            }
+            (iced::Event::Mouse(Mouse::CursorMoved { position }), Grabbed::Dragging) => {
+                shell.publish((self.on_over)(position.x - bounds.x));
+                Grabbed::Dragging
+            }
+            (iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)), Grabbed::Dragging) => {
+                shell.publish(self.on_drop.clone());
+                seen = iced::mouse::Cursor::Unavailable;
+                Grabbed::No
+            }
+            (iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)), Grabbed::Cancelled) => {
+                seen = iced::mouse::Cursor::Unavailable;
+                Grabbed::No
+            }
+            (iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)), _) => Grabbed::No,
+            (
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }),
+                Grabbed::Dragging,
+            ) => {
+                // The key is used up: it does not also close what is open.
+                shell.publish(self.on_cancel.clone());
+                shell.capture_event();
+                Grabbed::Cancelled
+            }
+            (_, grabbed) => grabbed,
+        };
+        *tree.state.downcast_mut::<Grabbed>() = next;
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            seen,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        if *tree.state.downcast_ref::<Grabbed>() == Grabbed::Dragging {
+            return iced::mouse::Interaction::Grabbing;
+        }
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
 /// `content` laid out as wide as it wants and moved `offset` pixels to
 /// the left, seen through a window `width` pixels wide: what scrolls a
 /// row of cells sideways. Nothing outside the window is drawn or hears
@@ -1442,6 +1754,39 @@ mod tests {
         assert_eq!(width_for(1, Align::Left), MIN_COLUMN);
         // A fitted column of numbers includes the gap to the line.
         assert_eq!(width_for(40, Align::Right), width_for(40, Align::Left) + SPACE_3);
+    }
+
+    #[test]
+    fn a_dragged_header_is_dropped_in_the_nearest_gap() {
+        // Columns at 12..112, 124..184, 196..276 and 288..328.
+        let widths = [100.0, 60.0, 80.0, 40.0];
+        // Left of the middle of the second column, and anywhere over the
+        // name: the gap after the name, never the one before it.
+        assert_eq!(drop_gap(&widths, 0.0), 1);
+        assert_eq!(drop_gap(&widths, 60.0), 1);
+        assert_eq!(drop_gap(&widths, 153.0), 1);
+        // Past a column's middle: the gap after it.
+        assert_eq!(drop_gap(&widths, 155.0), 2);
+        assert_eq!(drop_gap(&widths, 235.0), 2);
+        assert_eq!(drop_gap(&widths, 237.0), 3);
+        assert_eq!(drop_gap(&widths, 309.0), 4);
+        assert_eq!(drop_gap(&widths, 5000.0), 4);
+        assert_eq!(drop_gap(&[100.0], 500.0), 1);
+
+        // The gaps on either side of a column leave it where it is.
+        assert_eq!(moved(2, 2), None);
+        assert_eq!(moved(2, 3), None);
+        assert_eq!(moved(2, 1), Some(1));
+        assert_eq!(moved(2, 4), Some(3));
+        assert_eq!(moved(1, 4), Some(3));
+        assert_eq!(moved(3, 1), Some(1));
+        // The name does not move and nothing goes before it.
+        assert_eq!(moved(0, 3), None);
+        assert_eq!(moved(2, 0), None);
+
+        assert_eq!(reordered(vec!['a', 'b', 'c', 'd'], 1, 3), ['a', 'c', 'd', 'b']);
+        assert_eq!(reordered(vec!['a', 'b', 'c', 'd'], 3, 1), ['a', 'd', 'b', 'c']);
+        assert_eq!(reordered(vec!['a', 'b'], 5, 0), ['a', 'b']);
     }
 
     #[test]

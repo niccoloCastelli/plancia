@@ -30,6 +30,7 @@ use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
+mod columns;
 mod ecosystem;
 mod fleet;
 mod forwards;
@@ -1798,8 +1799,9 @@ fn columns_can_be_resized_hidden_and_are_remembered_per_kind() {
     // cannot be pressed.
     act(&mut app, Action::Chooser(true));
     let items = app.tab(id).unwrap().browser.chooser_items();
-    assert_eq!(items.len(), 8);
-    assert!(!items[0].is_enabled() && items[1..].iter().all(|item| item.is_enabled()));
+    // A row for each column, a line, and the row that resets them.
+    assert_eq!(items.len(), 10);
+    assert!(!items[0].is_enabled() && items[1..8].iter().all(|item| item.is_enabled()));
     shows(&app, &["Name", "Restarts", "Node"]);
     act(&mut app, Action::ToggleColumn(5));
     act(&mut app, Action::ToggleColumn(0));
@@ -2985,9 +2987,14 @@ fn the_namespace_choice_and_the_columns_survive_a_restart() {
     act(&mut app, Action::Resize(node, Resize::Drag(500.0)));
     act(&mut app, Action::Resize(node, Resize::Drag(540.0)));
     act(&mut app, Action::Resize(node, Resize::Drop));
+    // And drag the header of the age to stand right after the name.
+    let age = list(&app, id).columns.iter().position(|c| c.title == "Age").unwrap();
+    act(&mut app, Action::Reorder(plancia_ui::table::Reorder::Over { column: age, gap: 1 }));
+    act(&mut app, Action::Reorder(plancia_ui::table::Reorder::Drop));
     assert_eq!(app.settings.namespaces_of(&server.kubeconfig(), fake_apiserver::CONTEXT), ["shop"]);
     let kept = &app.settings.columns["pods"];
     assert_eq!((kept.hidden.as_slice(), kept.widths["Node"]), (["IP".to_string()].as_slice(), 140));
+    assert_eq!(kept.order.first().map(String::as_str), Some("Age"));
     // The tasks of these tests are dropped, so the file is written by hand.
     app.settings.save(&settings_path).unwrap();
     let text = std::fs::read_to_string(&settings_path).unwrap();
@@ -3001,6 +3008,7 @@ fn the_namespace_choice_and_the_columns_survive_a_restart() {
     assert_eq!(scopes(&restarted, id), [Some("shop")]);
     let titles: Vec<&str> = list(&restarted, id).columns.iter().map(|c| c.title.as_str()).collect();
     assert!(!titles.contains(&"IP") && titles.contains(&"Node"), "{titles:?}");
+    assert_eq!(titles[..2], ["Name", "Age"], "the order came back too");
     let node = list(&restarted, id).columns.iter().find(|c| c.title == "Node").unwrap();
     assert_eq!(node.width, plancia_ui::table::ColumnWidth::Fixed(140.0));
 

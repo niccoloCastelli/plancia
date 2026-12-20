@@ -21,7 +21,9 @@ use plancia_ui::widget;
 use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, empty, font, input, picker, toast};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id, yaml_id};
-use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, EditEvent, EditState, FocusWant, List};
+use crate::browser::{
+    Action, Api, CREATED, ChooserChoice, Detail, DetailState, DetailTab, EditEvent, EditState, FocusWant, List,
+};
 use crate::keys;
 use crate::section::Section;
 
@@ -511,6 +513,8 @@ impl App {
                 .sideways(list.sideways, list.is_dragged_sideways())
                 .on_sideways(move |event| Message::Browse(id, Action::Sideways(event)))
                 .on_resize(move |column, event| Message::Browse(id, Action::Resize(column, event)))
+                .reordering(list.reordering)
+                .on_reorder(move |event| Message::Browse(id, Action::Reorder(event)))
                 .focused(focused)
                 .ring(list.current_position().filter(|_| ring))
                 .refreshing(list.is_refreshing())
@@ -602,7 +606,15 @@ impl App {
                             shortcut: action.shortcut,
                             checked: action.checked,
                             destructive: action.destructive,
-                            on_press: action.on_press.map(|column| Message::Browse(id, Action::ToggleColumn(column))),
+                            on_press: action.on_press.map(|choice| {
+                                Message::Browse(
+                                    id,
+                                    match choice {
+                                        ChooserChoice::Toggle(column) => Action::ToggleColumn(column),
+                                        ChooserChoice::Reset => Action::ResetColumns,
+                                    },
+                                )
+                            }),
                         }),
                         MenuItem::Separator => MenuItem::Separator,
                     })

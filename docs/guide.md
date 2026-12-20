@@ -176,8 +176,11 @@ Every kind has a list that follows the cluster live.
 
 - **Filter** with `/` or Ctrl+F. **Sort** by pressing a column header.
 - **Columns** can be resized by their edge, fitted with a double click,
-  and shown or hidden with the button at the right of the header. The
-  layout is kept for each kind.
+  and shown or hidden with the button at the right of the header. Drag a
+  header sideways to move its column: a line shows where it will go, and
+  Escape gives up. The name stays first. The layout is kept for each
+  kind; Reset columns, the last row of that button's list, brings back
+  the columns as they come.
 - **Select** with a press, Ctrl and Shift for several, Ctrl+A for all, or
   the arrow keys.
 - **Expand** a row with its chevron, or Right: a Deployment shows its

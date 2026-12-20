@@ -219,8 +219,9 @@ impl Logins {
     }
 }
 
-/// What the user made of the columns of a kind's list: the ones hidden
-/// and the widths set by dragging, by column title.
+/// What the user made of the columns of a kind's list: the ones hidden,
+/// the widths set by dragging and the order they were dragged into, by
+/// column title.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ColumnSettings {
@@ -229,12 +230,45 @@ pub struct ColumnSettings {
     /// Widths in pixels.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub widths: BTreeMap<String, u16>,
+    /// The columns after the name, in the order they show; empty for the
+    /// order the kind comes with. A file written before columns could be
+    /// moved has no such line and reads as that.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
 }
 
 impl ColumnSettings {
     pub fn is_empty(&self) -> bool {
-        self.hidden.is_empty() && self.widths.is_empty()
+        self.hidden.is_empty() && self.widths.is_empty() && self.order.is_empty()
     }
+}
+
+/// The places of `titles`, the columns of a list as their kind gives
+/// them, once the user's `order` is applied. The first, the name, stays
+/// first. A column `order` does not name (the kind gained it since, or
+/// the order was written for another version of a custom resource) stands
+/// right after the column that precedes it in `titles`; names in `order`
+/// that are no column are passed over.
+pub fn arranged_columns(titles: &[&str], order: &[String]) -> Vec<usize> {
+    let mut placed: Vec<usize> = Vec::with_capacity(titles.len());
+    if titles.is_empty() {
+        return placed;
+    }
+    placed.push(0);
+    for name in order {
+        if let Some(index) = titles.iter().position(|title| title == name)
+            && !placed.contains(&index)
+        {
+            placed.push(index);
+        }
+    }
+    for index in 1..titles.len() {
+        if !placed.contains(&index) {
+            let after = placed.iter().position(|&at| at == index - 1).unwrap_or(0);
+            placed.insert(after + 1, index);
+        }
+    }
+    placed
 }
 
 /// The most letters a short name has.

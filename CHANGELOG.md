@@ -55,6 +55,11 @@
   and finds another, on the same local port.
 - A forward can have a fixed local port and a name, and opens in the
   browser as http or https.
+- The columns of a list can be put in another order by dragging their
+  headers; a line marks where the column will go and Escape gives the
+  drag up. The order is kept for each kind with the widths and the
+  hidden columns, and Reset columns in the column chooser brings back
+  the columns as they come.
 
 ## 1.0.2
 

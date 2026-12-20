@@ -611,3 +611,51 @@ fn log_highlights_and_saved_searches_are_remembered() {
     assert_eq!(read.log_highlights, [Highlight { pattern: "oom".into(), colour: Colour::Yellow, line: false }]);
     assert!(read.log_searches.is_empty());
 }
+
+#[test]
+fn the_order_of_the_columns_is_remembered_and_old_files_still_load() {
+    use plancia_core::ColumnSettings;
+    use plancia_core::settings::arranged_columns;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plancia/settings.toml");
+
+    // A file written before columns could be moved: widths and hidden
+    // columns, no order. It loads as it always did.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[columns.pods]\nhidden = [\"IP\"]\n\n[columns.pods.widths]\nNode = 140\n").unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    let mut settings = loaded.settings;
+    let pods = settings.columns["pods"].clone();
+    assert_eq!((pods.hidden.as_slice(), pods.widths["Node"]), (["IP".to_string()].as_slice(), 140));
+    assert!(pods.order.is_empty(), "the order the kind comes with");
+
+    // An order is written beside them and read back.
+    let order: Vec<String> = ["Status", "Namespace", "Ready"].map(String::from).to_vec();
+    assert!(settings.set_columns("pods", ColumnSettings { order: order.clone(), ..pods.clone() }));
+    assert!(!settings.set_columns("pods", ColumnSettings { order: order.clone(), ..pods.clone() }), "nothing changed");
+    // An order alone is a layout worth keeping.
+    assert!(settings.set_columns("nodes", ColumnSettings { order: vec!["Age".into()], ..ColumnSettings::default() }));
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[columns.pods]") && text.contains("order = [") && text.contains("\"Status\","), "{text}");
+    let again = Settings::load(&path);
+    assert_eq!(again.warning, None);
+    assert_eq!(again.settings, settings);
+    assert_eq!(again.settings.columns["pods"].order, order);
+    assert_eq!(again.settings.columns["pods"].widths["Node"], 140);
+
+    // Back to nothing set: the kind is forgotten, and so is its section.
+    assert!(settings.set_columns("nodes", ColumnSettings::default()));
+    assert!(!settings.columns.contains_key("nodes"));
+
+    // Applying an order: the name stays first whatever the order says, a
+    // column it does not name follows the one before it in the kind's
+    // own order, and a name that is no column is passed over.
+    let titles = ["Name", "Namespace", "Ready", "Status", "Restarts", "Age"];
+    assert_eq!(arranged_columns(&titles, &[]), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(arranged_columns(&titles, &order), [0, 3, 4, 5, 1, 2]);
+    let odd: Vec<String> = ["Age", "Name", "Gone", "Ready", "Age"].map(String::from).to_vec();
+    assert_eq!(arranged_columns(&titles, &odd), [0, 1, 5, 2, 3, 4]);
+    assert_eq!(arranged_columns(&[], &order), Vec::<usize>::new());
+}

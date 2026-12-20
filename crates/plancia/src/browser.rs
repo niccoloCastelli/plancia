@@ -362,6 +362,10 @@ pub struct List {
     /// started (known from its first move) and the width it had.
     pub resizing: Option<usize>,
     drag: Option<(Option<f32>, f32)>,
+    /// The shown column whose header is being dragged to another place,
+    /// and the gap it would be dropped in: before the shown column of
+    /// that number, or after the last.
+    pub reordering: Option<(usize, usize)>,
     /// The watches that feed the list, and what to keep of them.
     pub scope: Scope,
     /// The worst of the watches: failed, else loading, else live.
@@ -427,12 +431,29 @@ fn combined(statuses: &[WatchStatus]) -> WatchStatus {
     if statuses.contains(&WatchStatus::Loading) { WatchStatus::Loading } else { WatchStatus::Live }
 }
 
-/// What the user made of the columns of a kind: widths set by dragging
-/// and columns hidden in the chooser, by column title.
+/// The last row of the column chooser.
+pub const RESET_COLUMNS: &str = "Reset columns";
+
+/// What a row of the column chooser does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChooserChoice {
+    /// Show or hide the column at this index of the view.
+    Toggle(usize),
+    /// Back to the columns as the kind comes with them.
+    Reset,
+}
+
+/// What the user made of the columns of a kind: widths set by dragging,
+/// columns hidden in the chooser and the order the headers were dragged
+/// into, by column title.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ColumnLayout {
     pub widths: HashMap<String, f32>,
     pub hidden: BTreeSet<String>,
+    /// The columns after the name in the order they show, hidden ones
+    /// among them, so that one shown again is where it was. Empty for
+    /// the order the kind comes with.
+    pub order: Vec<String>,
 }
 
 impl ColumnLayout {
@@ -441,6 +462,7 @@ impl ColumnLayout {
         plancia_core::ColumnSettings {
             hidden: self.hidden.iter().cloned().collect(),
             widths: self.widths.iter().map(|(title, width)| (title.clone(), width.round() as u16)).collect(),
+            order: self.order.clone(),
         }
     }
 
@@ -448,7 +470,34 @@ impl ColumnLayout {
         Self {
             hidden: kept.hidden.iter().cloned().collect(),
             widths: kept.widths.iter().map(|(title, width)| (title.clone(), f32::from(*width))).collect(),
+            order: kept.order.clone(),
         }
+    }
+
+    /// The columns of `view` in the order they show, by their index in
+    /// the view, hidden ones among them. The name is always first.
+    fn arranged(&self, view: &ListView) -> Vec<usize> {
+        let titles: Vec<&str> = view.columns.iter().map(|column| column.title.as_str()).collect();
+        plancia_core::settings::arranged_columns(&titles, &self.order)
+    }
+
+    /// Move the column of `view` at index `column` to stand right before
+    /// the column at index `before`, or last when there is none. The
+    /// name does not move, and nothing goes before it.
+    fn move_column(&mut self, view: &ListView, column: usize, before: Option<usize>) {
+        if column == 0 || before == Some(0) || before == Some(column) {
+            return;
+        }
+        let mut arranged = self.arranged(view);
+        arranged.retain(|&index| index != column);
+        let at = before.and_then(|before| arranged.iter().position(|&index| index == before)).unwrap_or(arranged.len());
+        arranged.insert(at.max(1), column);
+        // The order the kind comes with is not an order to keep.
+        self.order = if arranged.iter().copied().eq(0..arranged.len()) {
+            Vec::new()
+        } else {
+            arranged[1..].iter().map(|&index| view.columns[index].title.clone()).collect()
+        };
     }
 }
 
@@ -493,9 +542,10 @@ const TREE_CHEVRON: f32 = plancia_ui::space::FOLD_MARKER + plancia_ui::space::NA
 fn table_columns(view: &ListView, layout: &ColumnLayout, tree: bool) -> Vec<(usize, Column)> {
     // In a tree the chevron, and under a row the icon, stand before the name.
     let chrome = if tree { TREE_CHROME } else { 0.0 };
-    view.columns
-        .iter()
-        .enumerate()
+    layout
+        .arranged(view)
+        .into_iter()
+        .map(|index| (index, &view.columns[index]))
         .filter(|(index, column)| *index == 0 || !layout.hidden.contains(&column.title))
         .map(|(index, column)| {
             let width = match (layout.widths.get(&column.title), column.size) {
@@ -559,6 +609,7 @@ impl List {
             shown,
             resizing: None,
             drag: None,
+            reordering: None,
             kind,
             sort: view.default_sort.map(|column| Sort { column, descending: false }),
             view,
@@ -1136,6 +1187,11 @@ pub enum Action {
     ClearSelection,
     /// The edge of a shown column of the table.
     Resize(usize, plancia_ui::table::Resize),
+    /// The header of a shown column is dragged to another place.
+    Reorder(plancia_ui::table::Reorder),
+    /// Columns as the kind comes with them: all shown, in their own
+    /// order and widths.
+    ResetColumns,
     /// Open or close the column chooser.
     Chooser(bool),
     /// The pointer came over the table or left it.
@@ -1440,6 +1496,8 @@ impl Browser {
                 | Action::Ask(_)
                 | Action::ClearSelection
                 | Action::Resize(..)
+                | Action::Reorder(_)
+                | Action::ResetColumns
                 | Action::TableHover(_)
                 | Action::Sideways(_)
                 | Action::ShowNew
@@ -1526,6 +1584,14 @@ impl Browser {
             Action::Ask(event) => self.answer(event),
             Action::Resize(column, event) => {
                 self.resize(column, event, now);
+                Effect::None
+            }
+            Action::Reorder(event) => {
+                self.reorder_columns(event);
+                Effect::None
+            }
+            Action::ResetColumns => {
+                self.reset_columns();
                 Effect::None
             }
             Action::Sideways(event) => {
@@ -1709,20 +1775,66 @@ impl Browser {
         }
     }
 
-    /// The rows of the column chooser: every column of the list in order,
-    /// checked when shown. The name cannot be hidden.
-    pub fn chooser_items(&self) -> Vec<plancia_ui::menu::MenuItem<usize>> {
+    /// The rows of the column chooser: every column of the list in the
+    /// order they show, checked when shown, then the way back to the
+    /// columns as the kind comes with them. The name cannot be hidden.
+    pub fn chooser_items(&self) -> Vec<plancia_ui::menu::MenuItem<ChooserChoice>> {
         use plancia_ui::menu::MenuItem;
         let Some(list) = &self.list else { return Vec::new() };
-        list.view
-            .columns
-            .iter()
-            .enumerate()
+        let layout = self.layouts.get(&list.kind.id());
+        let arranged =
+            layout.map_or_else(|| (0..list.view.columns.len()).collect(), |layout| layout.arranged(&list.view));
+        let mut items: Vec<MenuItem<ChooserChoice>> = arranged
+            .into_iter()
+            .map(|index| (index, &list.view.columns[index]))
             .map(|(index, column)| match index {
                 0 => MenuItem::disabled(column.title.clone()).check(true),
-                _ => MenuItem::checked(column.title.clone(), list.shown.contains(&index), index),
+                _ => MenuItem::checked(column.title.clone(), list.shown.contains(&index), ChooserChoice::Toggle(index)),
             })
-            .collect()
+            .collect();
+        items.push(MenuItem::Separator);
+        // Nothing to reset: the row is there and does nothing.
+        items.push(if layout.is_some_and(|layout| *layout != ColumnLayout::default()) {
+            MenuItem::action(RESET_COLUMNS, ChooserChoice::Reset)
+        } else {
+            MenuItem::disabled(RESET_COLUMNS)
+        });
+        items
+    }
+
+    /// The header of a shown column is dragged over a gap between
+    /// columns, dropped there, or the drag is given up.
+    fn reorder_columns(&mut self, event: plancia_ui::table::Reorder) {
+        use plancia_ui::table::{Reorder, moved};
+        let Some(list) = &mut self.list else { return };
+        match event {
+            Reorder::Over { column, gap } => {
+                list.reordering = (column > 0 && column < list.shown.len()).then_some((column, gap));
+            }
+            Reorder::Cancel => list.reordering = None,
+            Reorder::Drop => {
+                let Some((column, gap)) = list.reordering.take() else { return };
+                if moved(column, gap).is_none() {
+                    return;
+                }
+                let layout = self.layouts.entry(list.kind.id()).or_default();
+                layout.move_column(&list.view, list.shown[column], list.shown.get(gap).copied());
+                list.lay_out(layout);
+                self.unsaved = true;
+            }
+        }
+    }
+
+    /// Put the columns of the list back as its kind comes with them:
+    /// every column shown, at its own width and in its own place.
+    fn reset_columns(&mut self) {
+        let Some(list) = &mut self.list else { return };
+        // Kept, empty, so that the settings file forgets the kind too.
+        let layout = self.layouts.entry(list.kind.id()).or_default();
+        *layout = ColumnLayout::default();
+        list.reordering = None;
+        list.lay_out(layout);
+        self.unsaved = true;
     }
 
     /// Show or hide a column of the list, by its index in the view.
@@ -2498,8 +2610,12 @@ impl Browser {
             match handle_key(&mut highlighted, &self.chooser_items(), menu_key) {
                 MenuOutcome::Moved => self.chooser = Some(highlighted),
                 // A checkbox menu stays open: several columns can be set.
-                MenuOutcome::Run(column) => {
+                MenuOutcome::Run(ChooserChoice::Toggle(column)) => {
                     self.toggle_column(column);
+                    self.chooser = Some(highlighted);
+                }
+                MenuOutcome::Run(ChooserChoice::Reset) => {
+                    self.reset_columns();
                     self.chooser = Some(highlighted);
                 }
                 MenuOutcome::Close => self.chooser = None,
