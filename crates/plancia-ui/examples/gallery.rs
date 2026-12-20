@@ -169,7 +169,7 @@ const fn tree_line(parent: Option<usize>, label: &'static str, kind: &'static st
 }
 
 /// What the note under a node says while namespaces are chosen.
-pub const TREE_NODE_NOTE: &str = "All namespaces. The namespace filter does not apply here.";
+pub const TREE_NODE_NOTE: &str = "Shown from all namespaces.";
 const BACK_TO_START: (&str, &str) =
     ("back to start", "Back to start: this is the resource this tree started from, so it does not open again.");
 const SHOWN_ABOVE: (&str, &str) = (

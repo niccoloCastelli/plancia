@@ -68,10 +68,22 @@ impl Operation {
         }
     }
 
-    /// Whether the user is asked before it runs: it removes something,
-    /// moves workloads or replaces a certificate.
+    /// Whether the user is asked before it runs, whatever it runs on: it
+    /// removes something, moves workloads, replaces a certificate or
+    /// stops an autoscaler.
     pub fn needs_confirmation(&self) -> bool {
-        matches!(self, Operation::Delete | Operation::Drain | Operation::Restart | Operation::Renew)
+        matches!(
+            self,
+            Operation::Delete | Operation::Drain | Operation::Restart | Operation::Renew | Operation::HoldScaling(true)
+        )
+    }
+
+    /// Whether the user is asked before it runs on an object of `kind`.
+    /// Suspending asks on what Flux reconciles, where it stops changes
+    /// from being deployed; a CronJob or a Job is suspended at once, as
+    /// before. Resuming never asks.
+    pub fn asks_on(&self, kind: &ResourceKind) -> bool {
+        self.needs_confirmation() || (*self == Operation::Suspend(true) && crate::flux::suspends(kind))
     }
 
     /// The verb, for a menu row or a button: "Delete", "Restart".
@@ -125,6 +137,12 @@ impl Operation {
             Operation::Drain => "The node is cordoned and its pods are evicted; pods of DaemonSets stay.",
             Operation::Renew => {
                 "cert-manager asks the issuer for a new certificate and replaces the one in the Secret when it arrives."
+            }
+            Operation::Suspend(true) => {
+                "Flux stops reconciling it: changes to its source are not applied until it is resumed. What is in the cluster stays as it is."
+            }
+            Operation::HoldScaling(true) => {
+                "KEDA stops scaling it and leaves it at the replicas it has now, until autoscaling is resumed."
             }
             _ => "",
         }
@@ -487,10 +505,20 @@ mod tests {
             Operation::HoldScaling(true).applies_to(&scaled)
                 && !Operation::HoldScaling(true).applies_to(&kustomization)
         );
-        // A renewal replaces a certificate, so it asks; the others turn
-        // something around or only ask a controller to look again.
+        // A renewal replaces a certificate, so it asks. So does what stops
+        // something: suspending what Flux reconciles, pausing a scaler.
+        // Resuming and asking Flux to look again run at once.
         assert!(Operation::Renew.needs_confirmation() && !Operation::Renew.sentence().is_empty());
-        assert!(!Operation::Reconcile(true).needs_confirmation() && !Operation::HoldScaling(true).needs_confirmation());
+        assert!(Operation::HoldScaling(true).asks_on(&scaled) && !Operation::HoldScaling(false).asks_on(&scaled));
+        assert!(!Operation::HoldScaling(true).sentence().is_empty());
+        assert!(Operation::Suspend(true).asks_on(&kustomization) && Operation::Suspend(true).asks_on(&repository));
+        assert!(!Operation::Suspend(false).asks_on(&kustomization) && !Operation::Suspend(true).sentence().is_empty());
+        assert!(
+            !Operation::Reconcile(true).asks_on(&kustomization) && !Operation::Reconcile(false).asks_on(&repository)
+        );
+        // A CronJob is suspended without a question, as it always was.
+        assert!(!Operation::Suspend(true).asks_on(&kind("batch", "CronJob")));
+        assert!(Operation::Delete.asks_on(&certificate));
         let paused: DynamicObject = serde_json::from_value(
             json!({"metadata": {"name": "w", "annotations": {"autoscaling.keda.sh/paused": "true"}}}),
         )

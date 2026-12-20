@@ -21,8 +21,8 @@
   whether its renewal is overdue; a Gateway's and a route's Accepted and
   Programmed; an autoscaler's metrics as reading against target.
 - New commands in the row menu: Reconcile, Reconcile with source, Suspend
-  and Resume for Flux; Renew for a Certificate, after a question; Pause
-  and Resume autoscaling for KEDA.
+  and Resume for Flux; Renew for a Certificate; Pause and Resume
+  autoscaling for KEDA. Suspend, Renew and Pause ask first.
 - The autoscalers moved from Config to Autoscaling.
 - The log viewer reads a log for a range of time: the last lines, the
   last minutes or hours, everything, or between two moments.

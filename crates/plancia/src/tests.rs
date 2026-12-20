@@ -2659,16 +2659,10 @@ fn cron_jobs_services_and_nodes_expand_in_place() {
     pump(&runtime, &mut app, id, "the node's pods of every namespace", |app| tree(app, id).len() == 5);
     assert_eq!(
         tree(&app, id),
-        [
-            "node-00",
-            "  (All namespaces. The namespace filter does not apply here.)",
-            "  backup-1-x",
-            "  web-new-a",
-            "  web-new-b"
-        ]
+        ["node-00", "  (Shown from all namespaces.)", "  backup-1-x", "  web-new-a", "  web-new-b"]
     );
     assert!(server.requests().iter().any(|request| request.contains("fieldSelector=spec.nodeName%3Dnode-00")));
-    shows(&app, &["All namespaces. The namespace filter does not apply here.", "web-new-b"]);
+    shows(&app, &["Shown from all namespaces.", "web-new-b"]);
     picture(&app, "tree-node-every-namespace");
     // The roll-up of the row stays with the namespaces chosen, like every
     // other row of the list.

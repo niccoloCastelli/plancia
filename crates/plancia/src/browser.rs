@@ -2385,7 +2385,7 @@ impl Browser {
                 }
                 // A protected cluster also asks before a node is cordoned.
                 let cordon = operation == Operation::Cordon(true) && self.protect.is_protected();
-                if operation.needs_confirmation() || cordon {
+                if targets.iter().any(|target| operation.asks_on(&target.kind)) || cordon {
                     let ask = self.confirmation(operation, &targets);
                     self.ask = Some(Ask::Confirm { ask, operation, targets });
                     Effect::None

@@ -286,7 +286,7 @@ access alone.
   it applied (its inventory), a Helm release into what it installed, each
   with its own status and tree. The side panel of a Kustomization lists
   its whole inventory. The row menu has Reconcile, Reconcile with source,
-  Suspend and Resume.
+  Suspend and Resume; Suspend asks first.
 - **cert-manager.** Certificates with their state, when they expire, their
   DNS names, issuer and Secret. One that has expired is red; one that is
   past its renewal time and was not renewed is amber. A Certificate opens
@@ -305,8 +305,8 @@ access alone.
   and wants, and whether it is at its maximum or cannot scale. A KEDA
   ScaledObject shows its triggers and whether it is Active, Idle, on its
   Fallback or Paused; it opens into the autoscaler KEDA made for it and on
-  to the workload. Pause autoscaling and Resume autoscaling set and remove
-  KEDA's `autoscaling.keda.sh/paused` annotation.
+  to the workload. Pause autoscaling, after a question, and Resume autoscaling set
+  and remove KEDA's `autoscaling.keda.sh/paused` annotation.
 
 ## Automations
 

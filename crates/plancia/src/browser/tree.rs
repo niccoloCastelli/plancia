@@ -42,7 +42,7 @@ const MAX_DEPTH: usize = 8;
 const EVERYWHERE: &str = "everywhere";
 
 /// What the note under a node says while the namespaces are narrowed.
-pub const EVERYWHERE_NOTE: &str = "All namespaces. The namespace filter does not apply here.";
+pub const EVERYWHERE_NOTE: &str = "Shown from all namespaces.";
 
 /// A line that is the same object as one it is under: relations led back
 /// to it. It shows, and can be selected, but does not open again.

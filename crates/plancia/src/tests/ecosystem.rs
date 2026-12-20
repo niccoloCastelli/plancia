@@ -441,11 +441,20 @@ fn a_flux_source_opens_into_what_reads_it_and_what_that_applied() {
     assert_ne!(asked("kustomizations", "apps"), Some(first), "a new time each time");
     shows_notice(&app, "Asked Flux to reconcile apps and its source");
     assert!(app.tab(id).unwrap().browser.ask.is_none(), "neither asks first");
+    // Suspending stops deployments, so it asks; Cancel leaves it be.
+    let suspended = || server.object("kustomizations", Some("flux-system"), "apps").unwrap()["spec"]["suspend"].clone();
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Suspend(true))));
-    assert_eq!(server.object("kustomizations", Some("flux-system"), "apps").unwrap()["spec"]["suspend"], true);
+    assert!(matches!(&app.tab(id).unwrap().browser.ask, Some(Ask::Confirm { .. })));
+    shows(&app, &["Suspend Kustomization apps?", "flux-system", "Cancel"]);
+    act_on(&runtime, &mut app, id, Action::Ask(AskEvent::Cancel));
+    assert!(suspended().is_null() && app.tab(id).unwrap().browser.ask.is_none(), "nothing was suspended");
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Suspend(true))));
+    act_on(&runtime, &mut app, id, Action::Ask(AskEvent::Confirm));
+    assert_eq!(suspended(), true);
     pump(&runtime, &mut app, id, "the suspended Kustomization", |app| cell(app, id, 0, "Status") == "Suspended");
     assert!(menu_labels(&app, id).contains(&"Resume".to_string()));
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Suspend(false))));
+    assert!(app.tab(id).unwrap().browser.ask.is_none(), "resuming does not ask");
     pump(&runtime, &mut app, id, "the resumed Kustomization", |app| cell(app, id, 0, "Status") == "Ready");
 
     // A HelmRelease that is stuck says so, and opens into what it
@@ -532,12 +541,18 @@ fn a_scaled_object_opens_into_its_autoscaler_and_workload_and_is_paused() {
         let held = server.object("scaledobjects", Some("shop"), "web").unwrap();
         held["metadata"]["annotations"]["autoscaling.keda.sh/paused"].as_str().map(str::to_string)
     };
+    // Pausing stops the scaling, so it asks first.
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::HoldScaling(true))));
+    assert!(matches!(&app.tab(id).unwrap().browser.ask, Some(Ask::Confirm { .. })));
+    shows(&app, &["Pause autoscaling ScaledObject web?"]);
+    assert_eq!(paused(), None, "nothing before the answer");
+    act_on(&runtime, &mut app, id, Action::Ask(AskEvent::Confirm));
     assert_eq!(paused().as_deref(), Some("true"));
     shows_notice(&app, "Paused the autoscaling of web");
     pump(&runtime, &mut app, id, "the paused scaler", |app| cell(app, id, 0, "Status") == "Paused");
     assert!(menu_labels(&app, id).contains(&"Resume autoscaling".to_string()));
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::HoldScaling(false))));
+    assert!(app.tab(id).unwrap().browser.ask.is_none(), "resuming does not ask");
     assert_eq!(paused(), None);
     pump(&runtime, &mut app, id, "the resumed scaler", |app| cell(app, id, 0, "Status") == "Active");
     // The autoscaler under it has no such command: KEDA owns it.
