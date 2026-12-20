@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+- The pointer no longer stays busy for a while after Plancia is started
+  from the applications menu: the menu entry asked the desktop to wait
+  for a start-up notification that Plancia never sent.
+- A build that is not installed gives the system tray its icon as a
+  picture, so the tray does not look for an icon by a name it cannot find.
+
 ## 1.0.0
 
 The first release. Plancia is a native Kubernetes desktop UI for Linux,

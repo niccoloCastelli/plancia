@@ -88,10 +88,12 @@ mod linux {
             "Plancia".to_string()
         }
 
-        /// The installed icon, where the package put one in the theme;
-        /// the pixmaps below serve a build that was not installed.
+        /// The installed icon, where a package put one in the icon theme.
+        /// A build that was not installed names none, so that the panel
+        /// takes the pixmaps below instead of looking for a name it
+        /// cannot find.
         fn icon_name(&self) -> String {
-            "plancia".to_string()
+            if icon_installed() { "plancia".to_string() } else { String::new() }
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -127,6 +129,18 @@ mod linux {
             self.say(Event::Unavailable("The system tray of this desktop went away.".to_string()));
             true
         }
+    }
+
+    /// Whether the desktop's icon theme has Plancia's icon: in the data
+    /// folders of the XDG base directory specification.
+    fn icon_installed() -> bool {
+        let home = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
+        let shared = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+        home.into_iter()
+            .chain(shared.split(':').filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from))
+            .any(|dir| dir.join("icons/hicolor/scalable/apps/plancia.svg").is_file())
     }
 
     /// The application icon as the tray wants it: ARGB, most significant

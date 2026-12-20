@@ -8,5 +8,8 @@ Icon=plancia
 Terminal=false
 Categories=Development;
 Keywords=kubernetes;k8s;cluster;pods;helm;argo;
-StartupNotify=true
+# Plancia does not answer the desktop's start-up notification (iced does
+# not pass the activation token on), so it must not ask for one: the
+# pointer would stay busy until the desktop gives up.
+StartupNotify=false
 StartupWMClass=plancia
