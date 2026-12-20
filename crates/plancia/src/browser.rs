@@ -449,13 +449,18 @@ const MEDIUM_COLUMN: (f32, f32) = (64.0, 130.0);
 const SMALL_COLUMN: f32 = 76.0;
 const SMALL_TEXT_COLUMN: f32 = 64.0;
 
-/// The room the chevron and the icon take before a name in a tree, and
-/// how much of it the least width of a name makes up for.
+/// The room the name column of a tree adds for what stands before a
+/// name, and how much of it the least width of a name makes up for. A row
+/// of the list has only its chevron there ([`TREE_CHEVRON`]), so its name
+/// has the rest; the lines under it also have their indent and an icon.
 const TREE_CHROME: f32 = 44.0;
 const TREE_NAME_SPARE: f32 = 30.0;
 
+/// The room the chevron takes before the name of a row of the list.
+const TREE_CHEVRON: f32 = plancia_ui::space::FOLD_MARKER + plancia_ui::space::NAV_GAP;
+
 fn table_columns(view: &ListView, layout: &ColumnLayout, tree: bool) -> Vec<(usize, Column)> {
-    // In a tree the chevron and the icon take room before the name.
+    // In a tree the chevron, and under a row the icon, stand before the name.
     let chrome = if tree { TREE_CHROME } else { 0.0 };
     view.columns
         .iter()
@@ -672,8 +677,8 @@ impl List {
             .max()
             .unwrap_or(0);
         let align = if self.view.columns[column].numeric { Align::Right } else { Align::Left };
-        // The name of a tree has a chevron and an icon before it.
-        let tree = if column == 0 && self.is_tree() { TREE_CHROME } else { 0.0 };
+        // The name of a row of a tree has a chevron before it.
+        let tree = if column == 0 && self.is_tree() { TREE_CHEVRON } else { 0.0 };
         plancia_ui::table::width_for(title.max(longest) + 1, align) + tree
     }
 

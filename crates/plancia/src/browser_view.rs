@@ -95,7 +95,9 @@ fn cells(list: &List, position: usize, now: i64) -> Vec<Cell<'_>> {
 }
 
 /// The name of a line in a list whose rows expand: how deep it is, its
-/// chevron, the icon of its kind, and what must show beside the name.
+/// chevron, the icon of its kind for a line under a row (the rows of the
+/// list are all of its kind, and take none), and what must show beside
+/// the name.
 fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'a> {
     let label = match name {
         CellValue::Text(name) => Cow::Borrowed(name.as_str()),
@@ -111,12 +113,16 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
         });
     }
     let (icon, kind) = match (look.container, look.kind) {
+        _ if look.depth == 0 => (None, ""),
         (Some(init), _) => (Icon::by_name("container"), if init { "Init container" } else { "Container" }),
         (None, Some(kind)) => (crate::icons::icon_of(&kind.kind, kind.custom), kind.kind.as_str()),
         (None, None) => (None, ""),
     };
+    // A line that is shown further up says so; how it stands is said there.
+    let trailing = look.trailing.filter(|_| look.again.is_none());
     let badge = match look.oom {
         0 => None,
+        _ if look.again.is_some() => None,
         _ if look.single => Some(Cow::Borrowed("OOM")),
         count => Some(Cow::Owned(format!("{count} OOM"))),
     };
@@ -127,8 +133,9 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
         kind: Cow::Borrowed(kind),
         label,
         badge,
-        status: look.trailing.map(|(level, word)| (status_of(*level), Cow::Borrowed(word.as_str()))),
+        status: trailing.map(|(level, word)| (status_of(*level), Cow::Borrowed(word.as_str()))),
         note: false,
+        aside: look.again.map(|again| (Cow::Borrowed(again.words()), Cow::Borrowed(again.explanation()))),
     })
 }
 

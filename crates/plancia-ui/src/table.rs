@@ -132,6 +132,9 @@ pub struct TreeCell<'a> {
     /// keeps the chevron's room so names stay aligned.
     pub toggle: Option<bool>,
     /// The icon of the row's kind, and the kind in words for its tooltip.
+    /// For the rows under a row, where kinds are mixed; the rows of the
+    /// list itself are all of the list's kind and take none, which leaves
+    /// no empty room: the name follows the chevron.
     pub icon: Option<Icon>,
     pub kind: Cow<'a, str>,
     pub label: Cow<'a, str>,
@@ -144,6 +147,9 @@ pub struct TreeCell<'a> {
     /// The row says something ("Nothing related") rather than naming an
     /// object: muted text, no icon.
     pub note: bool,
+    /// A remark after the name, muted, and the sentence its tooltip
+    /// explains it with: why the row does not open ("back to start").
+    pub aside: Option<(Cow<'a, str>, Cow<'a, str>)>,
 }
 
 /// How far each level of a tree is indented.
@@ -158,7 +164,9 @@ fn tree_chrome(tree: &TreeCell<'_>) -> f32 {
         .status
         .as_ref()
         .map_or(0.0, |(_, word)| SPACE_3 + STATUS_DOT + 6.0 + word.chars().count() as f32 * UI * UI_ADVANCE);
-    tree.depth as f32 * TREE_INDENT + FOLD_MARKER + NAV_GAP + icon + badge + status
+    let aside =
+        tree.aside.as_ref().map_or(0.0, |(words, _)| SPACE_2 + words.chars().count() as f32 * UI_SMALL * UI_ADVANCE);
+    tree.depth as f32 * TREE_INDENT + FOLD_MARKER + NAV_GAP + icon + badge + status + aside
 }
 
 /// The width of a badge with this text.
@@ -822,7 +830,16 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 let state = RowState { selected: selected(index), focused };
                 let mut line: Vec<Element<'a, M>> = Vec::with_capacity(columns.len());
                 let alpha = if dimmed(index) { DISABLED_ALPHA } else { 1.0 };
-                for ((column, width), cell) in columns.iter().zip(&widths).zip(cells(index)) {
+                let mut row_cells = cells(index);
+                // A row that only says something is not held to the name
+                // column: it has the width of the table for its sentence.
+                let says = matches!(row_cells.first(), Some(Cell::Tree(tree)) if tree.note);
+                if says {
+                    row_cells.truncate(1);
+                }
+                for ((column, width), cell) in columns.iter().zip(&widths).zip(row_cells) {
+                    let whole = (size.width - 2.0 * SPACE_3).max(*width);
+                    let width = if says { &whole } else { width };
                     let gap = end_gap(column.align);
                     let end = Padding { right: gap, ..Padding::ZERO };
                     let toggle = on_toggle.as_ref().map(|f| f(index));
@@ -838,7 +855,9 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                         Align::Right => cell.align_right(*width).into(),
                     });
                 }
-                let line = line_of(line).align_y(Alignment::Center);
+                let line =
+                    if says { row(line).padding(Padding { left: SPACE_3, ..Padding::ZERO }) } else { line_of(line) };
+                let line = line.align_y(Alignment::Center);
                 // The fill and the hairline under it make up ROW_HEIGHT.
                 let fill = button(container(line).center_y(Length::Fill))
                     .width(Length::Fill)
@@ -1044,7 +1063,7 @@ fn cell_view<'a, M: Clone + 'a>(
         }
         Cell::Tree(tree) => {
             let room = (width - tree_chrome(&tree)).max(0.0);
-            let TreeCell { depth, toggle: open, icon, kind, label, badge, status: trailing, note } = tree;
+            let TreeCell { depth, toggle: open, icon, kind, label, badge, status: trailing, note, aside } = tree;
             let chevron: Element<'a, M> = match open {
                 Some(open) => {
                     let glyph = if open { Icon::ChevronDown } else { Icon::ChevronRight };
@@ -1068,6 +1087,10 @@ fn cell_view<'a, M: Clone + 'a>(
             let (label, cut) = fit(label, room, UI * UI_ADVANCE);
             let label: Element<'a, M> = plain(label, if note { T::TextMuted } else { T::Text }).into();
             line = line.push(if cut { tip::tip(theme, label, whole) } else { label });
+            if let Some((words, why)) = aside {
+                let words = text(words).size(UI_SMALL).color(theme.color(T::TextMuted)).wrapping(Wrapping::None);
+                line = line.push(Space::new().width(SPACE_2)).push(tip::tip(theme, words, why.into_owned()));
+            }
             if let Some((state, word)) = trailing {
                 line = line.push(Space::new().width(SPACE_3)).push(status::status(theme, state, word));
             }

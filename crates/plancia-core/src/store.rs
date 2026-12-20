@@ -58,17 +58,26 @@ pub struct Query {
     /// Only the object of this name (one in each namespace watched): the
     /// way to follow a single object of a kind without its whole list.
     pub name: Option<String>,
+    /// Only the objects a field selector matches (`spec.nodeName=node-1`),
+    /// chosen by the server like the label selector.
+    pub fields: Option<String>,
 }
 
 impl Query {
     pub fn new(kind: ResourceKind, namespace: Option<String>, metadata_only: bool) -> Self {
         let namespace = namespace.filter(|_| kind.namespaced);
-        Self { kind, namespace, metadata_only, selector: None, name: None }
+        Self { kind, namespace, metadata_only, selector: None, name: None, fields: None }
     }
 
     /// The one object of `kind` called `name`, whole.
     pub fn named(kind: ResourceKind, namespace: Option<String>, name: &str) -> Self {
         Self { name: Some(name.to_string()), ..Self::new(kind, namespace, false) }
+    }
+
+    /// The objects of `kind`, whole, in every namespace, that a field
+    /// selector matches: the pods of one node, wherever they live.
+    pub fn with_field(kind: ResourceKind, fields: &str) -> Self {
+        Self { fields: Some(fields.to_string()), ..Self::new(kind, None, false) }
     }
 
     /// The objects of `kind`, whole, that a label selector matches.
@@ -417,7 +426,8 @@ fn release(inner: &Arc<Inner>, query: &Query) {
 /// watcher re-lists when the server says its position is too old, and the
 /// backoff spaces out retries after errors.
 async fn run_watch(inner: Weak<Inner>, client: kube::Client, query: Query) {
-    if !query.metadata_only && query.selector.is_none() && query.name.is_none() && crate::slim::applies(&query.kind) {
+    let selects = query.selector.is_some() || query.name.is_some() || query.fields.is_some();
+    if !query.metadata_only && !selects && crate::slim::applies(&query.kind) {
         return run_slim_watch(inner, client, query).await;
     }
     let resource = query.kind.api_resource();
@@ -430,9 +440,12 @@ async fn run_watch(inner: Weak<Inner>, client: kube::Client, query: Query) {
         Some(selector) => config.labels(selector),
         None => config,
     };
-    let config = match &query.name {
-        Some(name) => config.fields(&format!("metadata.name={name}")),
-        None => config,
+    // The name is a field selector too; with another they are joined.
+    let by_name = query.name.as_ref().map(|name| format!("metadata.name={name}"));
+    let fields: Vec<&str> = by_name.iter().chain(&query.fields).map(String::as_str).collect();
+    let config = match fields.is_empty() {
+        false => config.fields(&fields.join(",")),
+        true => config,
     };
     let events: BoxStream<'static, watcher::Result<Event<DynamicObject>>> = if query.metadata_only {
         // An `Api` of `PartialObjectMeta` asks the server for metadata only.

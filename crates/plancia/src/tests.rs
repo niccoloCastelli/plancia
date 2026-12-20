@@ -2600,11 +2600,56 @@ fn cron_jobs_services_and_nodes_expand_in_place() {
     shows(&app, &["node-00", "web-new-b", "1 OOM"]);
     picture(&app, "tree-node");
 
-    // The namespaces chosen for the cluster limit what is under a row too.
+    // The namespaces chosen for the cluster limit what a node rolls up,
+    // not what is under it: closed, it watches the chosen ones only.
     choose(&mut app, id, &["other"]);
     open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
     assert_eq!(list(&app, id).related_watches(), [("Pod", Some("other"))]);
-    assert_eq!(list(&app, id).toggle_at(0), None, "no pods of the node in that namespace");
+    assert_eq!(cell(&app, id, 0, "Pods"), "", "no pods of the node in that namespace");
+    assert_eq!(list(&app, id).toggle_at(0), Some(false), "but it opens: it may hold pods of the others");
+    // Opened, it asks the server for its own pods in every namespace, and
+    // says that the choice does not apply to them.
+    toggle(&mut app, id, 0);
+    assert_eq!(list(&app, id).related_watches(), [("Pod", Some("other")), ("Pod", Some("spec.nodeName=node-00"))]);
+    assert_eq!(tree(&app, id), ["node-00", "  (Reading every namespace\u{2026})"]);
+    pump(&runtime, &mut app, id, "the node's pods of every namespace", |app| tree(app, id).len() == 5);
+    assert_eq!(
+        tree(&app, id),
+        [
+            "node-00",
+            "  (All namespaces. The namespace filter does not apply here.)",
+            "  backup-1-x",
+            "  web-new-a",
+            "  web-new-b"
+        ]
+    );
+    assert!(server.requests().iter().any(|request| request.contains("fieldSelector=spec.nodeName%3Dnode-00")));
+    shows(&app, &["All namespaces. The namespace filter does not apply here.", "web-new-b"]);
+    picture(&app, "tree-node-every-namespace");
+    // The roll-up of the row stays with the namespaces chosen, like every
+    // other row of the list.
+    assert_eq!(cell(&app, id, 0, "Pods"), "");
+    // The note is not a row: it cannot be selected.
+    select_row(&runtime, &mut app, id, 1);
+    assert!(list(&app, id).selection.is_empty());
+    // Closed again, the node lets that watch go.
+    toggle(&mut app, id, 0);
+    assert_eq!(list(&app, id).related_watches(), [("Pod", Some("other"))]);
+    // A node with pods in a chosen namespace rolls those up and shows all.
+    let mut elsewhere = server_pod("web-new-a");
+    elsewhere["metadata"]["name"] = json!("stray");
+    elsewhere["metadata"]["namespace"] = json!("kube-system");
+    elsewhere["metadata"]["uid"] = json!("pod-stray");
+    server.apply("pods", elsewhere);
+    choose(&mut app, id, &["other", "kube-system"]);
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    pump(&runtime, &mut app, id, "the stray pod", |app| !cell(app, id, 0, "Pods").is_empty());
+    assert_eq!(cell(&app, id, 0, "Pods"), "1/1");
+    toggle(&mut app, id, 0);
+    pump(&runtime, &mut app, id, "the pods of the shop", |app| tree(app, id).len() == 6);
+    assert_eq!(tree(&app, id)[2..], ["  stray", "  backup-1-x", "  web-new-a", "  web-new-b"]);
+    assert_eq!(cell(&app, id, 0, "Pods"), "1/1", "the pods of the shop show, and are not rolled up");
+    server.delete("pods", Some("kube-system"), "stray");
 
     // The other way round: a ConfigMap opens into the pods that read it.
     choose(&mut app, id, &[]);
@@ -2617,6 +2662,82 @@ fn cron_jobs_services_and_nodes_expand_in_place() {
     // No column of a ConfigMap shows a status: it follows the pod's name.
     shows(&app, &["web-new-b", "CrashLoopBackOff"]);
     picture(&app, "tree-configmap");
+}
+
+/// Relations lead in circles: a ConfigMap, the pods that read it, the
+/// ConfigMap again. A line that is an object it is under says so and does
+/// not open, so no tree goes on for ever.
+#[test]
+fn a_tree_does_not_lead_back_to_where_it_started() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let at = |app: &App, line: &str| {
+        tree(app, id).iter().position(|shown| shown == line).unwrap_or_else(|| panic!("no line {line:?}"))
+    };
+    let again = |app: &App, position: usize| {
+        list(app, id).line_look(position).and_then(|look| look.again).map(|again| again.words())
+    };
+
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    toggle(&mut app, id, 0);
+    pump(&runtime, &mut app, id, "the pods", |app| tree(app, id).len() == 4);
+    let line = at(&app, "  web-new-b");
+    toggle(&mut app, id, line);
+    pump(&runtime, &mut app, id, "what the pod reads", |app| tree(app, id).len() == 7);
+    assert_eq!(tree(&app, id)[3..], ["  web-new-b", "    main", "    settings", "    node-00"]);
+
+    // The ConfigMap under its own pod is the row the tree started from.
+    let start = at(&app, "    settings");
+    assert_eq!(again(&app, start), Some("back to start"));
+    assert_eq!(list(&app, id).toggle_at(start), None, "no chevron");
+    // The other lines of the pod are not, and the node still opens.
+    assert_eq!((again(&app, start - 1), again(&app, start + 1)), (None, None));
+    assert_eq!(list(&app, id).toggle_at(start + 1), Some(false));
+    shows(&app, &["back to start"]);
+    // Nothing opens it: not the chevron's message, not the Right key.
+    let before = tree(&app, id);
+    toggle(&mut app, id, start);
+    assert_eq!(tree(&app, id), before);
+    let _ = app.update(Message::SelectRow(id, start));
+    let _ = app.update(Message::CloseDetail(id));
+    let right = iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight);
+    let _ = app.update(Message::Browse(id, Action::TableKey(right, iced::keyboard::Modifiers::default())));
+    assert_eq!(tree(&app, id), before);
+    // It is still a line like any other: pressing it opens its side panel.
+    select_row(&runtime, &mut app, id, start);
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().expect("the side panel");
+    assert_eq!((detail.kind.kind.as_str(), detail.key.name.as_str()), ("ConfigMap", "settings"));
+    let _ = app.update(Message::CloseDetail(id));
+
+    // Further down, an object that is on the way but is not the start:
+    // the node of the pod holds that pod.
+    let line = at(&app, "    node-00");
+    toggle(&mut app, id, line);
+    pump(&runtime, &mut app, id, "the node's pods", |app| tree(app, id).contains(&"      web-new-b".to_string()));
+    let above = at(&app, "      web-new-b");
+    assert_eq!(again(&app, above), Some("already shown above"));
+    assert_eq!(list(&app, id).toggle_at(above), None);
+    // Its neighbour on the node is another pod, and opens; the ConfigMap
+    // it reads is the start again, however deep.
+    let neighbour = at(&app, "      web-new-a");
+    assert_eq!((again(&app, neighbour), list(&app, id).toggle_at(neighbour)), (None, Some(false)));
+    toggle(&mut app, id, neighbour);
+    assert_eq!(again(&app, at(&app, "        settings")), Some("back to start"));
+    shows(&app, &["back to start", "already shown above"]);
+    picture(&app, "tree-cycle");
+
+    // In a list of pods the same holds for the pod a tree started from.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let line = at(&app, "web-new-a");
+    toggle(&mut app, id, line);
+    pump(&runtime, &mut app, id, "the pod's node", |app| tree(app, id).contains(&"  node-00".to_string()));
+    let line = at(&app, "  node-00");
+    toggle(&mut app, id, line);
+    pump(&runtime, &mut app, id, "the node's pods", |app| tree(app, id).contains(&"    web-new-a".to_string()));
+    let start = at(&app, "    web-new-a");
+    assert_eq!((again(&app, start), list(&app, id).toggle_at(start)), (Some("back to start"), None));
+    assert_eq!(again(&app, at(&app, "    web-new-b")), None);
 }
 
 /// The keyboard in a tree, and lines that keep their place under the pointer.
