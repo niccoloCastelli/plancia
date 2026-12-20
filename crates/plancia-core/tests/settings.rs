@@ -216,6 +216,22 @@ fn open_sidebar_groups_are_remembered() {
 }
 
 #[test]
+fn the_dock_height_is_remembered() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.dock_height, 280);
+    settings.dock_height = 412;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("dock-height = 412"), "{text}");
+    assert_eq!(Settings::load(&path).settings.dock_height, 412);
+    // A file from before the dock existed gets the default.
+    std::fs::write(&path, "theme = \"light\"\n").unwrap();
+    assert_eq!(Settings::load(&path).settings.dock_height, 280);
+}
+
+#[test]
 fn sidebar_width_and_collapse_are_remembered() {
     let mut settings = Settings::default();
     assert_eq!((settings.sidebar_width, settings.sidebar_collapsed), (208, false));

@@ -127,6 +127,10 @@ pub struct Settings {
     /// Whether the sidebar is collapsed to icons.
     #[serde(rename = "sidebar-collapsed")]
     pub sidebar_collapsed: bool,
+    /// The height of the dock of shells and logs in pixels, as it was
+    /// last dragged. The same for every cluster.
+    #[serde(rename = "dock-height")]
+    pub dock_height: u16,
     /// Kubeconfig files added in the app, read after the default ones.
     pub kubeconfigs: Vec<PathBuf>,
     pub favourites: Vec<Favourite>,
@@ -162,6 +166,7 @@ impl Default for Settings {
             sidebar_open: vec!["workloads".to_string()],
             sidebar_width: 208,
             sidebar_collapsed: false,
+            dock_height: 280,
             kubeconfigs: Vec::new(),
             favourites: Vec::new(),
             clusters: Vec::new(),

@@ -63,6 +63,7 @@ icons! {
     Copy => "lucide" / "copy",
     BookOpen => "lucide" / "book-open",
     ChevronDown => "lucide" / "chevron-down",
+    ChevronUp => "lucide" / "chevron-up",
     Download => "lucide" / "download",
     Ellipsis => "lucide" / "ellipsis",
     ExternalLink => "lucide" / "external-link",

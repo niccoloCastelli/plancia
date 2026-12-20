@@ -132,7 +132,8 @@ Every name in the mapping below is bundled.
 | Sorted descending | arrow-down |
 | Choose columns | columns-3 |
 | Expand row, submenu | chevron-right |
-| Drop-down, open row of a tree | chevron-down |
+| Drop-down, open row of a tree, collapse the dock | chevron-down |
+| Expand the dock | chevron-up |
 | Back | arrow-left |
 | Forward | arrow-right |
 | Close | x |

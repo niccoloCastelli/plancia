@@ -73,6 +73,12 @@ pub fn max_height(room: f32) -> f32 {
 }
 
 impl State {
+    /// A dock of this height, as it was kept from an earlier run; never
+    /// lower than the minimum. An area caps it when it is drawn.
+    pub fn with_height(height: f32) -> Self {
+        Self { height: height.max(DOCK_MIN_HEIGHT), ..Self::default() }
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -136,7 +142,7 @@ pub fn controls<'a, M: Clone + 'a>(theme: &'a Theme, mode: Mode, on_mode: impl F
         crate::tip::tip(theme, b, tip)
     };
     let collapse = match mode {
-        Mode::Collapsed => control(Icon::ArrowUp, "Expand the dock", COLLAPSE_ID, Mode::Open),
+        Mode::Collapsed => control(Icon::ChevronUp, "Expand the dock", COLLAPSE_ID, Mode::Open),
         _ => control(Icon::ChevronDown, "Collapse the dock to its tabs", COLLAPSE_ID, Mode::Collapsed),
     };
     let maximise = match mode {
@@ -344,5 +350,11 @@ mod tests {
         assert_eq!(state.height(), DOCK_HEIGHT);
         state.update(Event::Hover(true), 760.0);
         assert!(state.is_hovered());
+
+        // A height kept from an earlier run: never under the minimum, and
+        // fitted to the area it is drawn in.
+        assert_eq!(State::with_height(40.0).height(), DOCK_MIN_HEIGHT);
+        let tall = State::with_height(2000.0);
+        assert_eq!((tall.height(), tall.height_in(760.0)), (2000.0, 600.0));
     }
 }

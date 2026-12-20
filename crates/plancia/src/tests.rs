@@ -3373,6 +3373,59 @@ fn the_dock_is_resized_by_its_top_edge_within_its_limits() {
     assert_eq!(top(&app), 800.0 - DOCK_HEIGHT);
 }
 
+/// The height the dock was dragged to is written to the settings when the
+/// drag ends, and the next start opens the dock at it.
+#[test]
+fn the_dock_height_survives_a_restart() {
+    use crate::dock::Event;
+    use plancia_ui::dock::{self, HANDLE_ID};
+    use plancia_ui::space::{DOCK_HEIGHT, DOCK_MIN_HEIGHT, DOCK_PAGE_MIN};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let source = || crate::browser::logs::Source { pod: ObjKey::new(Some("shop"), "web-a"), container: "main".into() };
+    let start = |settings: Settings| {
+        let (mut app, _task) = App::with_settings(None, settings, Some(path.clone()), None);
+        let paths = [fixture("first.yaml")];
+        let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&paths)));
+        let id = open(&mut app, "alpha");
+        app.tabs[0].dock.open_logs("web-a".into(), vec![source()]);
+        (app, id)
+    };
+    let top = |app: &App| simulator(app).find(selector::id(HANDLE_ID)).expect("the edge").bounds().y;
+    // What the app's runtime does with the task of a change: write the file.
+    let save = |app: &App| app.settings.save(&path).unwrap();
+
+    let (mut app, id) = start(Settings::default());
+    assert_eq!((app.dock.height(), app.settings.dock_height), (DOCK_HEIGHT, 280));
+    // While the edge is dragged nothing is kept; the drop keeps the height.
+    for event in [dock::Event::Grab, dock::Event::Drag(500.0), dock::Event::Drag(380.0)] {
+        let _ = app.update(Message::Dock(id, Event::Edge(event)));
+    }
+    assert_eq!((app.dock.height(), app.settings.dock_height), (400.0, 280));
+    let _ = app.update(Message::Dock(id, Event::Edge(dock::Event::Drop)));
+    assert_eq!(app.settings.dock_height, 400);
+    save(&app);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("dock-height = 400"));
+
+    // The next start opens the dock at that height.
+    let (mut app, id) = start(Settings::load(&path).settings);
+    assert_eq!(app.dock.height(), 400.0);
+    assert_eq!(top(&app), 800.0 - 400.0);
+    // The keys and a double click on the edge are kept too.
+    let _ = app.update(Message::Dock(id, Event::Edge(dock::Event::Step(16.0))));
+    assert_eq!(app.settings.dock_height, 416);
+    let _ = app.update(Message::Dock(id, Event::Edge(dock::Event::Reset)));
+    assert_eq!(app.settings.dock_height, 280);
+
+    // A height from a file that no window fits, or that is too low, is
+    // brought within the bounds: the page keeps its minimum, the dock its own.
+    let (app, _) = start(Settings { dock_height: 5000, ..Settings::default() });
+    assert_eq!(top(&app), 800.0 - (app.dock_room() - DOCK_PAGE_MIN));
+    let (app, _) = start(Settings { dock_height: 10, ..Settings::default() });
+    assert_eq!(app.dock.height(), DOCK_MIN_HEIGHT);
+    assert_eq!(top(&app), 800.0 - DOCK_MIN_HEIGHT);
+}
+
 /// A pod's declared ports can be forwarded; the forwards that are open
 /// show on the pod and above every list of the cluster, and can be stopped.
 #[test]

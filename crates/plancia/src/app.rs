@@ -406,6 +406,7 @@ impl App {
         settings_path: Option<PathBuf>,
         notice: Option<String>,
     ) -> (Self, Task<Message>) {
+        let dock = plancia_ui::dock::State::with_height(f32::from(settings.dock_height));
         let mut app = Self {
             catalog: Catalog::default(),
             catalog_loaded: false,
@@ -430,7 +431,7 @@ impl App {
             first_frame_seen: false,
             now: object::now(),
             drawer: drawer::State::default(),
-            dock: plancia_ui::dock::State::default(),
+            dock,
         };
         app.iced_theme = app.theme().iced_theme();
         devtools::boot(&mut app);
@@ -1573,9 +1574,22 @@ impl App {
         let room = self.dock_room();
         match &event {
             // The height is the app's: every cluster's dock has it.
+            // It is written to the settings when a drag ends, on a reset
+            // and on a step of the keys.
             Event::Edge(edge) => {
+                use plancia_ui::dock::Event as Edge;
+                let ended = match edge {
+                    Edge::Drop => self.dock.is_dragging(),
+                    Edge::Reset | Edge::Step(_) => true,
+                    Edge::Hover(_) | Edge::Grab | Edge::Drag(_) => false,
+                };
                 self.dock.update(*edge, room);
-                return Task::none();
+                let height = self.dock.height().round() as u16;
+                if !ended || height == self.settings.dock_height {
+                    return Task::none();
+                }
+                self.settings.dock_height = height;
+                return self.save_shell_settings();
             }
             // Scrolling a log does not move the keyboard.
             Event::Logs(_, crate::browser::logs::Event::Scrolled(_)) => {}
