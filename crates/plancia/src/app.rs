@@ -718,6 +718,7 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let _timer = devtools::update_timer();
         // The one check of a typed confirmation: on a protected cluster a
         // question about something destructive is not confirmed, by a
         // button, a key or anything else, until the name is typed.

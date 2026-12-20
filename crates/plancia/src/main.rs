@@ -130,7 +130,7 @@ fn gui(open_context: Option<String>) -> iced::Result {
 
 /// The one window of the app.
 fn view(app: &App, _window: iced::window::Id) -> iced::Element<'_, app::Message> {
-    app.view()
+    devtools::probe(app.view())
 }
 
 /// An icon as straight RGBA at `side` pixels, rasterised from its SVG.

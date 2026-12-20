@@ -23,9 +23,16 @@
 //!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
 //!   to that width; `PLANCIA_FOLD=<line,line>` folds the YAML blocks that
 //!   start at those lines (from 0); `PLANCIA_SIDEWAYS=<pixels>` scrolls
-//!   the table sideways by that much, with its scrollbar showing.
+//!   the table sideways by that much, with its scrollbar showing;
+//!   `PLANCIA_REORDER=<column>:<gap>[:drop]` drags the header of that
+//!   shown column over that gap between columns, where the line marks
+//!   it, and with `drop` leaves it there.
 //! - `PLANCIA_BENCH_SCROLL=<frames>[:<pixels per frame>]` scrolls the list
-//!   by that much on every frame and prints how long the frames took.
+//!   by that much on every frame and prints how long the frames took,
+//!   and for each slow frame what the app did in it (its update, building
+//!   the view, layout, drawing, the widgets' events): what is left of the
+//!   frame is the renderer and the display. A frame is slow past 25 ms,
+//!   or past `PLANCIA_BENCH_SLOW=<ms>`.
 //! - `PLANCIA_MEMORY=<seconds>` waits that long once the list is up, then
 //!   prints how much memory the process holds.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
@@ -205,6 +212,23 @@ pub fn view_timer() -> impl Drop {
     NoTimer
 }
 
+/// Times one call of `update` while a scroll benchmark runs.
+pub fn update_timer() -> impl Drop {
+    #[cfg(feature = "screenshot")]
+    return enabled::PhaseTimer::new(enabled::Phase::Update);
+    #[cfg(not(feature = "screenshot"))]
+    NoTimer
+}
+
+/// `window`, with the time its layout, its drawing and its handling of
+/// events take measured while a scroll benchmark runs.
+pub fn probe<'a>(window: iced::Element<'a, Message>) -> iced::Element<'a, Message> {
+    #[cfg(feature = "screenshot")]
+    return enabled::probe(window);
+    #[cfg(not(feature = "screenshot"))]
+    window
+}
+
 #[cfg(not(feature = "screenshot"))]
 struct NoTimer;
 
@@ -244,6 +268,8 @@ mod enabled {
 
     struct Bench {
         frames: Vec<Instant>,
+        /// What the app did between each frame and the one before.
+        phases: Vec<[u64; PHASES]>,
         wanted: usize,
         step: f32,
         last_offset: f32,
@@ -255,12 +281,146 @@ mod enabled {
     static VIEW_NANOS: AtomicU64 = AtomicU64::new(0);
     static VIEW_MAX_NANOS: AtomicU64 = AtomicU64::new(0);
 
+    /// The parts of a frame that are the app's own work. What is left of
+    /// a frame's interval is the renderer presenting it and the wait for
+    /// the display.
+    #[derive(Clone, Copy)]
+    pub enum Phase {
+        Update,
+        View,
+        Layout,
+        Draw,
+        Events,
+    }
+
+    const PHASES: usize = 5;
+    const PHASE_NAMES: [&str; PHASES] = ["update", "view", "layout", "draw", "events"];
+    static PHASE_NANOS: [AtomicU64; PHASES] = [const { AtomicU64::new(0) }; PHASES];
+
+    pub struct PhaseTimer(Phase, Instant);
+
+    impl PhaseTimer {
+        pub fn new(phase: Phase) -> Self {
+            Self(phase, Instant::now())
+        }
+    }
+
+    impl Drop for PhaseTimer {
+        fn drop(&mut self) {
+            if BENCHING.load(Ordering::Relaxed) {
+                PHASE_NANOS[self.0 as usize].fetch_add(self.1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn probe<'a>(window: iced::Element<'a, Message>) -> iced::Element<'a, Message> {
+        iced::Element::new(Probe(window))
+    }
+
+    struct Probe<'a>(iced::Element<'a, Message>);
+
+    impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Probe<'_> {
+        fn tag(&self) -> iced::advanced::widget::tree::Tag {
+            self.0.as_widget().tag()
+        }
+
+        fn state(&self) -> iced::advanced::widget::tree::State {
+            self.0.as_widget().state()
+        }
+
+        fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+            self.0.as_widget().children()
+        }
+
+        fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+            let _timer = PhaseTimer::new(Phase::Layout);
+            self.0.as_widget().diff(tree);
+        }
+
+        fn size(&self) -> iced::Size<iced::Length> {
+            self.0.as_widget().size()
+        }
+
+        fn layout(
+            &mut self,
+            tree: &mut iced::advanced::widget::Tree,
+            renderer: &iced::Renderer,
+            limits: &iced::advanced::layout::Limits,
+        ) -> iced::advanced::layout::Node {
+            let _timer = PhaseTimer::new(Phase::Layout);
+            self.0.as_widget_mut().layout(tree, renderer, limits)
+        }
+
+        fn draw(
+            &self,
+            tree: &iced::advanced::widget::Tree,
+            renderer: &mut iced::Renderer,
+            theme: &iced::Theme,
+            style: &iced::advanced::renderer::Style,
+            layout: iced::advanced::Layout<'_>,
+            cursor: iced::mouse::Cursor,
+            viewport: &iced::Rectangle,
+        ) {
+            let _timer = PhaseTimer::new(Phase::Draw);
+            self.0.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+
+        fn operate(
+            &mut self,
+            tree: &mut iced::advanced::widget::Tree,
+            layout: iced::advanced::Layout<'_>,
+            renderer: &iced::Renderer,
+            operation: &mut dyn iced::advanced::widget::Operation,
+        ) {
+            let _timer = PhaseTimer::new(Phase::Events);
+            self.0.as_widget_mut().operate(tree, layout, renderer, operation);
+        }
+
+        fn update(
+            &mut self,
+            tree: &mut iced::advanced::widget::Tree,
+            event: &iced::Event,
+            layout: iced::advanced::Layout<'_>,
+            cursor: iced::mouse::Cursor,
+            renderer: &iced::Renderer,
+            clipboard: &mut dyn iced::advanced::Clipboard,
+            shell: &mut iced::advanced::Shell<'_, Message>,
+            viewport: &iced::Rectangle,
+        ) {
+            let _timer = PhaseTimer::new(Phase::Events);
+            self.0.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+        }
+
+        fn mouse_interaction(
+            &self,
+            tree: &iced::advanced::widget::Tree,
+            layout: iced::advanced::Layout<'_>,
+            cursor: iced::mouse::Cursor,
+            viewport: &iced::Rectangle,
+            renderer: &iced::Renderer,
+        ) -> iced::mouse::Interaction {
+            self.0.as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
+        }
+
+        fn overlay<'b>(
+            &'b mut self,
+            tree: &'b mut iced::advanced::widget::Tree,
+            layout: iced::advanced::Layout<'b>,
+            renderer: &iced::Renderer,
+            viewport: &iced::Rectangle,
+            translation: iced::Vector,
+        ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+            self.0.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
+        }
+    }
+
     pub struct ViewTimer(pub Instant);
 
     impl Drop for ViewTimer {
         fn drop(&mut self) {
             if BENCHING.load(Ordering::Relaxed) {
                 let nanos = self.0.elapsed().as_nanos() as u64;
+                PHASE_NANOS[Phase::View as usize].fetch_add(nanos, Ordering::Relaxed);
                 VIEWS.fetch_add(1, Ordering::Relaxed);
                 VIEW_NANOS.fetch_add(nanos, Ordering::Relaxed);
                 VIEW_MAX_NANOS.fetch_max(nanos, Ordering::Relaxed);
@@ -437,6 +597,19 @@ mod enabled {
             let wheel = plancia_ui::table::Sideways::Wheel { x: -by, y: 0.0, max: by };
             steps.push(Message::Browse(tab, Action::Sideways(wheel)));
             steps.push(Message::Browse(tab, Action::TableHover(true)));
+        }
+        // `PLANCIA_REORDER=<column>:<gap>[:drop]`: the header of that
+        // shown column dragged over that gap, and dropped there if asked.
+        if let Some(drag) = env("PLANCIA_REORDER") {
+            use plancia_ui::table::Reorder;
+            let mut parts = drag.split(':');
+            let mut number = || parts.next().and_then(|part| part.parse::<usize>().ok());
+            if let (Some(column), Some(gap)) = (number(), number()) {
+                steps.push(Message::Browse(tab, Action::Reorder(Reorder::Over { column, gap })));
+                if parts.next() == Some("drop") {
+                    steps.push(Message::Browse(tab, Action::Reorder(Reorder::Drop)));
+                }
+            }
         }
         if let Some(search) = env("PLANCIA_PICKER") {
             let pick = |event| Message::Browse(tab, Action::Namespaces(event));
@@ -680,6 +853,7 @@ mod enabled {
                 let (frames, step) = bench.split_once(':').unwrap_or((&bench, "96"));
                 *BENCH.lock().unwrap() = Some(Bench {
                     frames: Vec::new(),
+                    phases: Vec::new(),
                     wanted: frames.parse().unwrap_or(300),
                     step: step.parse().unwrap_or(96.0),
                     last_offset: -1.0,
@@ -692,6 +866,7 @@ mod enabled {
                 let mut guard = BENCH.lock().unwrap();
                 let Some(bench) = guard.as_mut() else { return Task::none() };
                 bench.frames.push(at);
+                bench.phases.push(std::array::from_fn(|phase| PHASE_NANOS[phase].swap(0, Ordering::Relaxed)));
                 if bench.frames.len() <= bench.wanted {
                     // Turn around at either end of the list.
                     let offset = app.tab(tab).and_then(|t| t.browser.list.as_ref()).map_or(0.0, |l| l.offset);
@@ -703,7 +878,8 @@ mod enabled {
                 }
                 BENCHING.store(false, Ordering::Relaxed);
                 let rows = app.tab(tab).and_then(|t| t.browser.list.as_ref()).map_or(0, |l| l.len());
-                report(&guard.take().expect("bench").frames, rows);
+                let bench = guard.take().expect("bench");
+                report(&bench.frames, &bench.phases, rows);
                 Task::done(Message::Dev(Msg::Capture))
             }
             Msg::Capture => {
@@ -755,25 +931,62 @@ mod enabled {
         }
     }
 
-    fn report(frames: &[Instant], rows: usize) {
+    fn report(frames: &[Instant], phases: &[[u64; PHASES]], rows: usize) {
         let mut intervals: Vec<f64> = frames.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1000.0).collect();
         if intervals.is_empty() {
             return;
         }
         let total: f64 = intervals.iter().sum();
         // Where the slow frames fall tells a slow start from a hitch mid-run.
+        // A frame is slow past 25 ms, one and a half intervals of a 60 Hz
+        // display; `PLANCIA_BENCH_SLOW=<ms>` sets another limit, for a
+        // display that does not pace the frames.
+        let limit: f64 = env("PLANCIA_BENCH_SLOW").and_then(|v| v.parse().ok()).unwrap_or(25.0);
         let late: Vec<String> = intervals
             .iter()
             .enumerate()
-            .filter(|(_, ms)| **ms > 25.0)
+            .filter(|(_, ms)| **ms > limit)
             .map(|(frame, ms)| format!("#{frame} {ms:.1} ms"))
             .collect();
         if !late.is_empty() {
             eprintln!("bench: slow frames: {}", late.join(", "));
         }
+        // What the app itself did in each slow interval, and in the one
+        // before and after it: the rest is the renderer and the display.
+        let spent = |frame: usize| {
+            let parts: Vec<String> = PHASE_NAMES
+                .iter()
+                .zip(phases.get(frame + 1).copied().unwrap_or_default())
+                .map(|(name, nanos)| format!("{name} {:.2}", nanos as f64 / 1e6))
+                .collect();
+            parts.join(", ")
+        };
+        let near: std::collections::BTreeSet<usize> = intervals
+            .iter()
+            .enumerate()
+            .filter(|(_, ms)| **ms > limit)
+            .flat_map(|(frame, _)| frame.saturating_sub(1)..=(frame + 1).min(intervals.len() - 1))
+            .collect();
+        for (frame, ms) in intervals.iter().enumerate().filter(|(frame, _)| near.contains(frame)) {
+            eprintln!("bench: frame #{frame} took {ms:.1} ms; app ms: {}", spent(frame));
+        }
+        let frames_seen = phases.len().max(1) as f64;
+        let means: Vec<String> = (0..PHASES)
+            .map(|phase| {
+                let total: u64 = phases.iter().map(|frame| frame[phase]).sum();
+                let worst = phases.iter().map(|frame| frame[phase]).max().unwrap_or(0);
+                format!(
+                    "{} {:.2} (max {:.2})",
+                    PHASE_NAMES[phase],
+                    total as f64 / frames_seen / 1e6,
+                    worst as f64 / 1e6
+                )
+            })
+            .collect();
+        eprintln!("bench: app ms per frame: {}", means.join(", "));
         intervals.sort_by(f64::total_cmp);
         let at = |q: f64| intervals[((intervals.len() - 1) as f64 * q).round() as usize];
-        let slow = intervals.iter().filter(|ms| **ms > 25.0).count();
+        let slow = intervals.iter().filter(|ms| **ms > limit).count();
         eprintln!(
             "bench: scrolled a list of {rows} rows for {} frames in {:.2} s ({:.1} fps)",
             intervals.len(),
@@ -781,7 +994,7 @@ mod enabled {
             intervals.len() as f64 * 1000.0 / total
         );
         eprintln!(
-            "bench: frame interval ms: mean {:.2}, p50 {:.2}, p95 {:.2}, p99 {:.2}, max {:.2}; {slow} over 25 ms",
+            "bench: frame interval ms: mean {:.2}, p50 {:.2}, p95 {:.2}, p99 {:.2}, max {:.2}; {slow} over {limit} ms",
             total / intervals.len() as f64,
             at(0.5),
             at(0.95),
