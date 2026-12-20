@@ -8,8 +8,9 @@ use std::borrow::Cow;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, responsive, row, scrollable, stack, text};
 use iced::{Alignment, Element, Length, Padding};
+use plancia_automation::batch::{self, State};
 use plancia_automation::library::{Entry, Scope};
-use plancia_automation::{Input, ParamType};
+use plancia_automation::{Input, ParamType, Target};
 use plancia_core::object::age;
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
@@ -18,7 +19,7 @@ use plancia_ui::typography::*;
 use plancia_ui::{ColorToken as T, Icon, Status, code, detail, drawer, empty, font, input, toast, widget};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id};
-use crate::automations::{Ask, Automations, Editor, Event, RunLine, View};
+use crate::automations::{Ask, Automations, Editor, Event, LineKind, RunLine, Shown, View};
 use crate::browser::Action;
 use crate::browser_view::panel_layout;
 
@@ -40,6 +41,36 @@ const RUNS_WIDTH: f32 = 300.0;
 fn glyph() -> Icon {
     Icon::by_name("workflow").unwrap_or(Icon::Info)
 }
+
+/// How a run stands, in the vocabulary of every screen.
+fn run_status(state: State) -> Status {
+    match state {
+        State::Waiting | State::Stopped => Status::Inactive,
+        State::Running => Status::Progress,
+        State::Succeeded => Status::Ok,
+        State::Failed => Status::Error,
+    }
+}
+
+/// "3 Pods", "2 Pods and 1 Deployment": what a selection is made of.
+fn kinds_of(targets: &[Target]) -> String {
+    let mut kinds: Vec<(&str, usize)> = Vec::new();
+    for target in targets {
+        match kinds.iter_mut().find(|(kind, _)| *kind == target.kind) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((&target.kind, 1)),
+        }
+    }
+    let said: Vec<String> =
+        kinds.iter().map(|(kind, count)| format!("{count} {kind}{}", if *count == 1 { "" } else { "s" })).collect();
+    match said.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => said.join(""),
+    }
+}
+
+/// How many resources of a selection a question names before it counts.
+const NAMED: usize = 8;
 
 fn mono<'a>(t: &'a plancia_ui::Theme, value: impl Into<String>, token: T) -> iced::widget::Text<'a> {
     text(value.into()).size(MONO).font(font::MONO).color(t.color(token))
@@ -292,32 +323,49 @@ impl App {
         }
         let now = self.now;
         let list = column(lines.into_iter().map(|line| {
-            let RunLine { shown, automation, target, started, outcome, succeeded } = line;
+            let RunLine { shown, kind, automation, target, started, outcome, state } = line;
             let active = model.shown.as_ref() == Some(&shown);
-            let status = match succeeded {
-                None if outcome == "Running" => Status::Progress,
-                None => Status::Inactive,
-                Some(true) => Status::Ok,
-                Some(false) => Status::Error,
+            let target = target.unwrap_or_else(|| "No resource".to_string());
+            let small =
+                |value: String| text(value).size(UI_SMALL).color(t.color(T::TextSecondary)).wrapping(Wrapping::None);
+            // A resource of a batch is one line under the batch's head:
+            // the automation is said there.
+            let (body, indent): (Element<'a, Message>, f32) = match kind {
+                // The outcome keeps its place when the name is long.
+                LineKind::Member => (
+                    row![
+                        widget::status_dot(t, run_status(state)),
+                        container(small(target)).clip(true).width(Length::Fill),
+                        // A long reason is read in the run itself.
+                        small(if outcome.chars().count() > 16 { state.label().to_string() } else { outcome }),
+                    ]
+                    .spacing(SPACE_2)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    SPACE_4,
+                ),
+                LineKind::Run | LineKind::Batch(_) => {
+                    let top = row![
+                        widget::status_dot(t, run_status(state)),
+                        text(automation)
+                            .size(UI)
+                            .font(font::UI_MEDIUM)
+                            .color(t.color(T::Text))
+                            .wrapping(Wrapping::None),
+                        Space::new().width(Length::Fill),
+                        text(age(now - started)).size(UI_SMALL).color(t.color(T::TextMuted)),
+                    ]
+                    .spacing(SPACE_2)
+                    .align_y(Alignment::Center);
+                    (column![top, small(format!("{target}  \u{b7}  {outcome}"))].spacing(2).into(), 0.0)
+                }
             };
-            let top = row![
-                widget::status_dot(t, status),
-                text(automation).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).wrapping(Wrapping::None),
-                Space::new().width(Length::Fill),
-                text(age(now - started)).size(UI_SMALL).color(t.color(T::TextMuted)),
-            ]
-            .spacing(SPACE_2)
-            .align_y(Alignment::Center);
-            let under = text(format!("{}  \u{b7}  {outcome}", target.unwrap_or_else(|| "No resource".to_string())))
-                .size(UI_SMALL)
-                .color(t.color(T::TextSecondary))
-                .wrapping(Wrapping::None);
-            button(container(column![top, under].spacing(2)).clip(true).width(Length::Fill))
+            let line = button(container(body).clip(true).width(Length::Fill))
                 .width(Length::Fill)
-                .padding(Padding::from([SPACE_2, SPACE_3]))
+                .padding(Padding::from([if indent > 0.0 { SPACE_1 } else { SPACE_2 }, SPACE_3]))
                 .style(style::segment(t, active))
-                .on_press(send(Event::Open(shown)))
-                .into()
+                .on_press(send(Event::Open(shown)));
+            container(line).padding(Padding { left: indent, ..Padding::ZERO }).into()
         }))
         .spacing(2);
         let list = scrollable(container(list).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
@@ -389,6 +437,33 @@ impl App {
             .spacing(SPACE_3)
             .into();
         }
+        if let Some((head, members)) = model.shown_batch() {
+            return self.automation_batch(id, model, head, members);
+        }
+        if let Some((batch, item, state)) = model.unstarted() {
+            let said: Element<'a, Message> = match (&item.outcome, state) {
+                (Some(outcome), State::Failed) => {
+                    widget::banner(t, Banner::Error, crate::automations::said(outcome), None)
+                }
+                (_, State::Waiting) => widget::muted(
+                    t,
+                    format!("It waits for its turn: {} run at a time. It starts when one ends.", batch::CONCURRENCY),
+                ),
+                _ => widget::muted(t, "It was given up before it started."),
+            };
+            return column![
+                row![
+                    widget::heading(t, batch.automation.clone()),
+                    plancia_ui::status::status(t, run_status(state), state.label())
+                ]
+                .spacing(SPACE_3)
+                .align_y(Alignment::Center),
+                text(format!("On {}", item.target)).size(UI).color(t.color(T::TextSecondary)),
+                said,
+            ]
+            .spacing(SPACE_2)
+            .into();
+        }
         let Some(record) = model.past() else {
             return widget::muted(t, "Choose a run on the left.");
         };
@@ -421,6 +496,75 @@ impl App {
         ]
         .spacing(SPACE_3)
         .into()
+    }
+
+    /// An automation started on several resources: how the whole stands,
+    /// and each resource with its state, which opens its run.
+    fn automation_batch<'a>(
+        &'a self,
+        id: TabId,
+        model: &'a Automations,
+        head: RunLine,
+        members: Vec<RunLine>,
+    ) -> Element<'a, Message> {
+        let t = self.theme();
+        let send = move |event| Message::Automations(id, event);
+        let Shown::Batch(batch) = &head.shown else { return widget::muted(t, "Choose a run on the left.") };
+        let running = model.batch(batch).is_some_and(|batch| !batch.state.is_done());
+        let word = match head.state {
+            State::Running => "Running",
+            State::Succeeded => "All succeeded",
+            State::Failed => "Some failed",
+            State::Stopped | State::Waiting => "Stopped",
+        };
+        let stop = widget::labelled_button(
+            t,
+            Icon::by_name("square"),
+            "Stop all",
+            Btn::Secondary,
+            running.then(|| send(Event::StopBatch(batch.clone()))),
+        );
+        let top = row![
+            widget::heading(t, head.automation.clone()),
+            plancia_ui::status::status(t, run_status(head.state), word),
+            Space::new().width(Length::Fill),
+            stop,
+        ]
+        .spacing(SPACE_3)
+        .align_y(Alignment::Center);
+        let mut said = format!("On {} resources: {}.", members.len(), head.outcome);
+        if running {
+            said.push_str(&format!(
+                " Up to {} run at a time; one that fails does not stop the others.",
+                batch::CONCURRENCY
+            ));
+        }
+        let lines = column(members.into_iter().map(|line| {
+            let target =
+                text(line.target.unwrap_or_default()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None);
+            let outcome = text(line.outcome).size(UI).color(t.color(T::TextSecondary)).wrapping(Wrapping::None);
+            let line_row = row![
+                widget::status_dot(t, run_status(line.state)),
+                container(target).clip(true).width(Length::FillPortion(3)),
+                container(outcome).clip(true).width(Length::FillPortion(2)),
+            ]
+            .spacing(SPACE_3)
+            .align_y(Alignment::Center);
+            button(container(line_row).clip(true).width(Length::Fill))
+                .width(Length::Fill)
+                .padding(Padding::from([SPACE_2, SPACE_3]))
+                .style(style::segment(t, false))
+                .on_press(send(Event::Open(line.shown)))
+                .into()
+        }))
+        .spacing(2);
+        let list = scrollable(container(lines).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
+            .direction(plancia_ui::scroll::vertical())
+            .height(Length::Fill)
+            .style(style::scroll(t));
+        column![top, text(said).size(UI).color(t.color(T::TextSecondary)), widget::divider_h(t), list]
+            .spacing(SPACE_3)
+            .into()
     }
 
     /// The question the Automations section asks, as a layer over the
@@ -485,25 +629,47 @@ impl App {
                     send(Event::Cancel),
                 )
             }
-            Ask::Run { automation, target, inputs, preview } => {
-                let on = match target {
-                    Some(target) => format!("On {}", target.title()),
-                    None => format!("In cluster {}", tab.context),
+            Ask::Run { automation, targets, inputs, offered, preview } => {
+                let several = targets.len() > 1;
+                let on = match targets.as_slice() {
+                    [] => format!("In cluster {}", tab.context),
+                    [target] => format!("On {}", target.title()),
+                    targets => format!("On {}, each with a run of its own", kinds_of(targets)),
                 };
                 let mut body = column![text(on).size(UI).color(t.color(T::TextSecondary))].spacing(SPACE_3);
+                if several {
+                    // The resources by name, as the confirmation of an
+                    // operation lists them: eight, then a count.
+                    let mut names: Vec<String> = targets.iter().take(NAMED).map(Target::title).collect();
+                    if targets.len() > NAMED {
+                        names.push(format!("and {} more", targets.len() - NAMED));
+                    }
+                    body = body.push(mono(t, names.join("\n"), T::Text));
+                }
                 if !automation.description.is_empty() {
                     body = body.push(text(automation.description.clone()).size(UI).color(t.color(T::Text)));
                 }
                 for (index, input) in inputs.iter().enumerate() {
                     body = body.push(self.automation_input(id, index, input));
                 }
+                if several && !offered.is_empty() {
+                    let said = "A value left as it is offered is worked out for each resource; one you change is the \
+                                same for all.";
+                    body = body.push(widget::muted(t, said));
+                }
                 let shown: Element<'a, Message> = match preview {
-                    Ok((place, command)) => column![
-                        text(place.clone()).size(UI_SMALL).color(t.color(T::TextSecondary)),
-                        mono(t, format!("$ {command}"), T::Text),
-                    ]
-                    .spacing(SPACE_1)
-                    .into(),
+                    Ok((place, command)) => {
+                        let place = match targets.first() {
+                            Some(first) if several => format!("{place} (the first, {})", first.title()),
+                            _ => place.clone(),
+                        };
+                        column![
+                            text(place).size(UI_SMALL).color(t.color(T::TextSecondary)),
+                            mono(t, format!("$ {command}"), T::Text),
+                        ]
+                        .spacing(SPACE_1)
+                        .into()
+                    }
                     Err(error) => widget::banner(t, Banner::Error, crate::automations::said(error), None),
                 };
                 body = body.push(container(shown).padding(SPACE_3).width(Length::Fill).style(style::code_frame(t)));
@@ -511,7 +677,13 @@ impl App {
                     let said = "This automation is marked destructive: read the command before you run it.";
                     body = body.push(widget::banner(t, Banner::Warning, said, None));
                 }
+                if several {
+                    let said =
+                        format!("Up to {} run at a time. One that fails does not stop the others.", batch::CONCURRENCY);
+                    body = body.push(widget::muted(t, said));
+                }
                 let run = preview.is_ok().then(|| send(Event::Confirm));
+                let label = if several { format!("Run on {}", targets.len()) } else { "Run".to_string() };
                 body = body.push(
                     row![
                         Space::new().width(Length::Fill),
@@ -522,7 +694,7 @@ impl App {
                             self.dialog_ring(0),
                             Some(send(Event::Cancel))
                         ),
-                        plancia_ui::chrome::dialog_button(t, "Run", Btn::Primary, self.dialog_ring(1), run),
+                        plancia_ui::chrome::dialog_button(t, label, Btn::Primary, self.dialog_ring(1), run),
                     ]
                     .spacing(SPACE_2),
                 );

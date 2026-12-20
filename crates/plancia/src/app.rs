@@ -986,7 +986,7 @@ impl App {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     let iced_term::Event::BackendCall(terminal, _) = &event;
                     if tab.automations.owns_terminal(*terminal) {
-                        tab.automations.terminal_event(event);
+                        tab.automations.terminal_event(event, self.now);
                     } else {
                         tab.dock.terminal_event(event);
                     }
@@ -1673,8 +1673,8 @@ impl App {
             | Effect::OpenLogs(..)
             | Effect::OpenShell(..)
             | Effect::FocusFilter => Task::none(),
-            Effect::Automate(name, target) => {
-                self.update(Message::Automations(id, crate::automations::Event::RunOn(name, target)))
+            Effect::Automate(name, targets) => {
+                self.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)))
             }
             Effect::Forward(pod, port) => {
                 Task::perform(async move { session.forward(&pod, port, 0).await }, move |forward| {

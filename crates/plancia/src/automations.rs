@@ -7,11 +7,15 @@
 //! `--run-plan`; when it ends its record is read from the history.
 //! Unlike the other sections this one lives as long as its tab, so that a
 //! run goes on while the user looks elsewhere.
+//!
+//! An automation started on several resources is a [`Batch`]: one run for
+//! each, a few at a time, each with its terminal and its record.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use iced::widget::text_editor;
+use plancia_automation::batch::{self, State, Summary};
 use plancia_automation::history::{self, Record};
 use plancia_automation::library::{self, Entry, Scope};
 use plancia_automation::{Automation, Input, Plan, Target};
@@ -75,24 +79,83 @@ pub struct Run {
     pub started: i64,
 }
 
-/// The run on screen in the Runs view.
+/// One resource of a batch.
+#[derive(Debug)]
+pub struct Item {
+    /// The resource, in words.
+    pub target: String,
+    /// What will run on it, while it waits for its turn.
+    plan: Option<Plan>,
+    /// Its run in this tab, once it has started.
+    pub run: Option<u64>,
+    /// Where its run records itself.
+    pub record: Option<PathBuf>,
+    /// How it ended or why it could not start, in words.
+    pub outcome: Option<String>,
+}
+
+/// An automation started on several resources at once: a run for each.
+#[derive(Debug)]
+pub struct Batch {
+    /// What the records of its runs carry.
+    pub id: String,
+    /// Its place among the runs of the tab: a number of the same series
+    /// as theirs.
+    order: u64,
+    pub automation: String,
+    pub started: i64,
+    pub items: Vec<Item>,
+    /// Which run, which wait and how each ended.
+    pub state: batch::Batch,
+    /// Whether its end was said.
+    told: bool,
+}
+
+/// What is on screen in the Runs view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shown {
     Live(u64),
     Past(PathBuf),
+    /// The runs of one automation on several resources, together.
+    Batch(String),
+    /// A resource of a batch that has no run: it waits, or it could not
+    /// be started.
+    Unstarted(String, usize),
+}
+
+/// What a line of the list of runs is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    /// A run by itself.
+    Run,
+    /// The head of a batch, with how many resources it has.
+    Batch(usize),
+    /// The run on one resource of the batch above it.
+    Member,
 }
 
 /// A line of the list of runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunLine {
     pub shown: Shown,
+    pub kind: LineKind,
     pub automation: String,
     pub target: Option<String>,
     pub started: i64,
-    /// "Running", "Exited with 0"...
+    /// "Running", "Exited with 0", "3 succeeded, 1 failed"...
     pub outcome: String,
-    /// `None` while it runs.
-    pub succeeded: Option<bool>,
+    pub state: State,
+}
+
+/// How a recorded run stands.
+fn record_state(record: &Record) -> State {
+    match (&record.error, record.ended) {
+        (Some(error), _) if error == history::STOPPED => State::Stopped,
+        // A record that never got its end: the run was cut off.
+        (None, None) => State::Failed,
+        _ if record.succeeded() => State::Succeeded,
+        _ => State::Failed,
+    }
 }
 
 /// A question before something is done.
@@ -101,8 +164,14 @@ pub enum Ask {
     /// The values an automation asks for, and the command they give.
     Run {
         automation: Box<Automation>,
-        target: Option<Target>,
+        /// The resources it runs on: none for one that needs none, one,
+        /// or several, which each get a run.
+        targets: Vec<Target>,
+        /// The values asked for, with those of the first resource.
         inputs: Vec<Input>,
+        /// The inputs left as offered. With several resources each gets
+        /// its own default for these.
+        offered: BTreeSet<String>,
         /// The command as it will run, or why it cannot.
         preview: Result<(String, String), String>,
     },
@@ -135,8 +204,9 @@ pub enum Event {
     Reload,
     /// Run the selected automation, which needs no resource.
     Run,
-    /// Run the automation of this name on a resource.
-    RunOn(String, Target),
+    /// Run the automation of this name on these resources: on one, or on
+    /// several, each with a run of its own.
+    RunOn(String, Vec<Target>),
     /// A value typed or chosen in the question before a run.
     Input(usize, String),
     Cancel,
@@ -149,6 +219,8 @@ pub enum Event {
     /// Show this run.
     Open(Shown),
     Stop(u64),
+    /// Stop the runs of a batch, and give up those that wait.
+    StopBatch(String),
     /// Run again what the shown run ran, on the same resource.
     Again,
     DismissToast(u64),
@@ -180,6 +252,8 @@ pub struct Automations {
     pub editor: Option<Editor>,
     pub ask: Option<Ask>,
     pub runs: Vec<Run>,
+    /// The automations started on several resources in this tab.
+    pub batches: Vec<Batch>,
     history: Vec<(PathBuf, Record)>,
     pub shown: Option<Shown>,
     /// What the shown run of the history wrote: its last lines.
@@ -189,6 +263,8 @@ pub struct Automations {
     /// stopped writes its record a moment later.
     reread: u8,
     next_run: u64,
+    /// The time the last record was named after: no two share a file.
+    last_stamp: u128,
 }
 
 /// How many lines of a recorded run are put on screen.
@@ -234,12 +310,14 @@ impl Automations {
             editor: None,
             ask: None,
             runs: Vec::new(),
+            batches: Vec::new(),
             history: Vec::new(),
             shown: None,
             output: String::new(),
             toasts: Toasts::default(),
             reread: 0,
             next_run: 1,
+            last_stamp: 0,
         };
         automations.reload();
         automations
@@ -330,32 +408,150 @@ impl Automations {
             .collect()
     }
 
-    /// The runs, the newest first: those of this tab, then the history.
-    pub fn run_lines(&self) -> Vec<RunLine> {
-        let live = self.runs.iter().map(|run| {
-            let record = self.record_of(run);
-            RunLine {
-                shown: Shown::Live(run.id),
-                automation: run.plan.automation.clone(),
-                target: run.plan.target.clone(),
-                started: run.started,
-                outcome: match record {
-                    Some(record) => record.outcome(),
-                    None => if run.ended { "Ended" } else { "Running" }.to_string(),
-                },
-                succeeded: record.map(Record::succeeded),
-            }
-        });
-        let own: Vec<&PathBuf> = self.runs.iter().filter_map(|run| run.record.as_ref()).collect();
-        let past = self.history.iter().filter(|(path, _)| !own.contains(&path)).map(|(path, record)| RunLine {
-            shown: Shown::Past(path.clone()),
+    /// The line of a run of this tab.
+    fn live_line(&self, run: &Run, kind: LineKind) -> RunLine {
+        let record = self.record_of(run);
+        RunLine {
+            shown: Shown::Live(run.id),
+            kind,
+            automation: run.plan.automation.clone(),
+            target: run.plan.target.clone(),
+            started: run.started,
+            outcome: match record {
+                Some(record) => record.outcome(),
+                None => if run.ended { "Ended" } else { "Running" }.to_string(),
+            },
+            state: match record {
+                Some(record) => record_state(record),
+                None => {
+                    if run.ended {
+                        State::Stopped
+                    } else {
+                        State::Running
+                    }
+                }
+            },
+        }
+    }
+
+    fn past_line(path: &std::path::Path, record: &Record, kind: LineKind) -> RunLine {
+        RunLine {
+            shown: Shown::Past(path.to_path_buf()),
+            kind,
             automation: record.automation.clone(),
             target: record.target.clone(),
             started: record.started,
             outcome: record.outcome(),
-            succeeded: Some(record.succeeded()),
-        });
-        live.chain(past).collect()
+            state: record_state(record),
+        }
+    }
+
+    /// The head of a batch.
+    fn batch_line(id: &str, automation: &str, started: i64, summary: Summary) -> RunLine {
+        RunLine {
+            shown: Shown::Batch(id.to_string()),
+            kind: LineKind::Batch(summary.total()),
+            automation: automation.to_string(),
+            target: Some(format!("{} resources", summary.total())),
+            started,
+            outcome: summary.to_string(),
+            state: summary.state(),
+        }
+    }
+
+    /// The lines of a batch of this tab: its head, then its resources in
+    /// the order they were selected in.
+    fn live_batch_lines(&self, batch: &Batch) -> Vec<RunLine> {
+        let mut lines = vec![Self::batch_line(&batch.id, &batch.automation, batch.started, batch.state.summary())];
+        for (index, item) in batch.items.iter().enumerate() {
+            let state = batch.state.state(index).unwrap_or(State::Waiting);
+            let run = item.run.and_then(|id| self.runs.iter().find(|run| run.id == id));
+            let recorded = item.record.as_ref().and_then(|path| self.history.iter().find(|(held, _)| held == path));
+            let mut line = match (run, recorded) {
+                (Some(run), _) => self.live_line(run, LineKind::Member),
+                (None, Some((path, record))) => Self::past_line(path, record, LineKind::Member),
+                (None, None) => RunLine {
+                    shown: Shown::Unstarted(batch.id.clone(), index),
+                    kind: LineKind::Member,
+                    automation: batch.automation.clone(),
+                    target: Some(item.target.clone()),
+                    started: batch.started,
+                    outcome: state.label().to_string(),
+                    state,
+                },
+            };
+            // The batch knows how each ended as soon as it does.
+            line.state = state;
+            if let Some(outcome) = &item.outcome {
+                line.outcome = outcome.clone();
+            }
+            lines.push(line);
+        }
+        lines
+    }
+
+    /// The runs, the newest first: those of this tab, then the history.
+    /// The runs of a batch follow its head.
+    pub fn run_lines(&self) -> Vec<RunLine> {
+        let in_batch = |id: u64| self.batches.iter().any(|batch| batch.items.iter().any(|item| item.run == Some(id)));
+        let alone = self.runs.iter().filter(|run| !in_batch(run.id));
+        let mut live: Vec<(u64, Vec<RunLine>)> =
+            alone.map(|run| (run.id, vec![self.live_line(run, LineKind::Run)])).collect();
+        live.extend(self.batches.iter().map(|batch| (batch.order, self.live_batch_lines(batch))));
+        live.sort_by_key(|(order, _)| std::cmp::Reverse(*order));
+        let mut lines: Vec<RunLine> = live.into_iter().flat_map(|(_, lines)| lines).collect();
+
+        let own: Vec<&PathBuf> = self.runs.iter().filter_map(|run| run.record.as_ref()).collect();
+        let here =
+            |batch: &Option<String>| batch.as_ref().is_some_and(|id| self.batches.iter().any(|batch| &batch.id == id));
+        let past: Vec<&(PathBuf, Record)> =
+            self.history.iter().filter(|(path, record)| !own.contains(&path) && !here(&record.batch)).collect();
+        let mut told: BTreeSet<&str> = BTreeSet::new();
+        for (path, record) in &past {
+            let Some(id) = record.batch.as_deref() else {
+                lines.push(Self::past_line(path, record, LineKind::Run));
+                continue;
+            };
+            if !told.insert(id) {
+                continue;
+            }
+            // The runs of a batch of the history, in the order they
+            // started in: the history is the newest first.
+            let members: Vec<_> = past.iter().rev().filter(|(_, held)| held.batch.as_deref() == Some(id)).collect();
+            let summary = Summary::of(members.iter().map(|(_, record)| record_state(record)));
+            let started = members.first().map_or(record.started, |(_, first)| first.started);
+            lines.push(Self::batch_line(id, &record.automation, started, summary));
+            lines.extend(members.iter().map(|(path, record)| Self::past_line(path, record, LineKind::Member)));
+        }
+        lines
+    }
+
+    /// The batch on screen: its head and the lines of its resources.
+    pub fn shown_batch(&self) -> Option<(RunLine, Vec<RunLine>)> {
+        let Some(Shown::Batch(id)) = &self.shown else { return None };
+        let lines = match self.batches.iter().find(|batch| &batch.id == id) {
+            Some(batch) => self.live_batch_lines(batch),
+            None => {
+                let lines = self.run_lines();
+                let head = lines.iter().position(|line| &line.shown == self.shown.as_ref().unwrap())?;
+                let members = lines[head + 1..].iter().take_while(|line| line.kind == LineKind::Member).count();
+                lines[head..=head + members].to_vec()
+            }
+        };
+        let mut lines = lines.into_iter();
+        Some((lines.next()?, lines.collect()))
+    }
+
+    /// The batch of this tab with this id.
+    pub fn batch(&self, id: &str) -> Option<&Batch> {
+        self.batches.iter().find(|batch| batch.id == id)
+    }
+
+    /// The resource on screen that has no run, with how it stands.
+    pub fn unstarted(&self) -> Option<(&Batch, &Item, State)> {
+        let Some(Shown::Unstarted(id, index)) = &self.shown else { return None };
+        let batch = self.batch(id)?;
+        Some((batch, batch.items.get(*index)?, batch.state.state(*index)?))
     }
 
     /// The run of this tab that is on screen.
@@ -400,7 +596,7 @@ impl Automations {
 
     /// Something happened in the terminal of a run: a key, output, a
     /// resize, the end of the run.
-    pub fn terminal_event(&mut self, event: iced_term::Event) {
+    pub fn terminal_event(&mut self, event: iced_term::Event, now: i64) {
         let iced_term::Event::BackendCall(id, command) = event;
         let Some(run) = self.runs.iter_mut().find(|run| run.terminal.as_ref().is_some_and(|t| t.term.id == id)) else {
             return;
@@ -408,8 +604,84 @@ impl Automations {
         let Some(terminal) = &mut run.terminal else { return };
         if terminal.term.handle(iced_term::Command::ProxyToBackend(command)) == iced_term::actions::Action::Shutdown {
             terminal.ended = true;
+            let run = run.id;
+            self.run_ended(run, now);
+        }
+    }
+
+    /// The process of a run ended by itself. Its record is written by
+    /// then; a batch it is part of starts the next that waits.
+    pub fn run_ended(&mut self, id: u64, now: i64) {
+        if let Some(run) = self.runs.iter_mut().find(|run| run.id == id) {
             run.ended = true;
             self.reread = 2;
+            self.settle(now);
+        }
+    }
+
+    /// Bring the batches up to date: note how the runs that ended did,
+    /// start those whose turn it is, and say so when a batch is over.
+    fn settle(&mut self, now: i64) {
+        for at in 0..self.batches.len() {
+            // The runs that ended since the last look.
+            for index in 0..self.batches[at].items.len() {
+                let batch = &self.batches[at];
+                let item = &batch.items[index];
+                let (Some(State::Running), Some(run)) = (batch.state.state(index), item.run) else { continue };
+                if self.runs.iter().any(|held| held.id == run && !held.ended) {
+                    continue;
+                }
+                let record = item.record.as_deref().and_then(history::read);
+                let batch = &mut self.batches[at];
+                match record {
+                    Some(record) if record_state(&record) == State::Stopped => batch.state.stop(index),
+                    Some(record) => {
+                        batch.state.finish(index, record.succeeded());
+                        batch.items[index].outcome = Some(record.outcome());
+                    }
+                    // Nothing says how it ended: it is not counted as a success.
+                    None => {
+                        batch.state.finish(index, false);
+                        batch.items[index].outcome = Some("Ended without a record".to_string());
+                    }
+                }
+            }
+            // Those whose turn it is.
+            while let Some(index) = self.batches[at].state.start_next() {
+                let Some(plan) = self.batches[at].items[index].plan.take() else { continue };
+                let started = self.launch(plan, now);
+                let batch = &mut self.batches[at];
+                match started {
+                    Ok(run) => {
+                        batch.items[index].run = Some(run);
+                        batch.items[index].record =
+                            self.runs.iter().find(|held| held.id == run).and_then(|run| run.record.clone());
+                    }
+                    Err(error) => {
+                        batch.state.finish(index, false);
+                        batch.items[index].outcome = Some(format!("Failed: {error}"));
+                    }
+                }
+            }
+            let batch = &mut self.batches[at];
+            if batch.state.is_done() && !batch.told {
+                batch.told = true;
+                let summary = batch.state.summary();
+                let kind = if summary.succeeded() { toast::Kind::Success } else { toast::Kind::Failure };
+                let said = format!("{} on {} resources: {summary}.", batch.automation, summary.total());
+                self.toasts.push(kind, said, now);
+            }
+        }
+    }
+
+    /// A run was stopped: the batch it is part of knows it at once, and
+    /// does not wait for its record.
+    fn stopped_in_batch(&mut self, run: u64) {
+        for batch in &mut self.batches {
+            if let Some(index) = batch.items.iter().position(|item| item.run == Some(run)) {
+                batch.state.stop(index);
+                batch.items[index].outcome = Some(State::Stopped.label().to_string());
+            }
         }
     }
 
@@ -418,43 +690,103 @@ impl Automations {
         Effect::None
     }
 
-    /// Start a run of a plan.
-    fn start(&mut self, mut plan: Plan, now: i64) -> Effect {
+    /// Start a run of a plan: its number among the runs of this tab.
+    fn launch(&mut self, mut plan: Plan, now: i64) -> Result<u64, String> {
         let id = self.next_run;
         self.next_run += 1;
-        let millis = now_millis();
+        // Runs started in the same instant must not share a record.
+        let millis = now_millis().max(self.last_stamp + 1);
+        self.last_stamp = millis;
         let dir = self.runs_dir.clone().unwrap_or_else(std::env::temp_dir);
         plan.record = self.runs_dir.as_deref().map(|dir| history::path_for(dir, &plan.automation, millis));
         // The plan goes to the run in a file that the run removes.
         let file = dir.join(format!("{millis}-{}-{id}.plan", std::process::id()));
-        let written = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(&file, serde_json::to_string(&plan).unwrap_or_default()));
-        if let Err(error) = written {
-            return self.fail(format!("cannot write {}: {error}", file.display()), now);
-        }
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&file, serde_json::to_string(&plan).unwrap_or_default()))
+            .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
         let terminal = Terminal::start(vec!["--run-plan".to_string(), file.to_string_lossy().into_owned()]);
-        let focus = terminal.as_ref().map(|terminal| terminal.term.widget_id().clone());
         let record = plan.record.clone();
         self.runs.insert(0, Run { id, plan, record, terminal, ended: false, started: now });
+        Ok(id)
+    }
+
+    /// Start a run of a plan and show it.
+    fn start(&mut self, plan: Plan, now: i64) -> Effect {
+        let id = match self.launch(plan, now) {
+            Ok(id) => id,
+            Err(error) => return self.fail(error, now),
+        };
+        let run = self.runs.iter().find(|run| run.id == id);
+        let focus = run.and_then(|run| run.terminal.as_ref()).map(|terminal| terminal.term.widget_id().clone());
         self.view = View::Runs;
         self.shown = Some(Shown::Live(id));
         self.output.clear();
         Effect::Started(focus)
     }
 
-    /// Run an automation on a resource, or on none: at once when it asks
-    /// nothing, else after the question.
-    fn begin(&mut self, automation: Automation, target: Option<Target>, now: i64) -> Effect {
-        let inputs = match automation.inputs(target.as_ref(), &self.context) {
+    /// Start an automation on several resources: a run for each, a few
+    /// at a time. One that cannot be planned fails by itself.
+    fn start_batch(
+        &mut self,
+        automation: &Automation,
+        targets: &[Target],
+        values: &BTreeMap<String, String>,
+        offered: &BTreeSet<String>,
+        now: i64,
+    ) -> Effect {
+        let order = self.next_run;
+        self.next_run += 1;
+        let id = format!("{}-{}-{order}", now_millis(), std::process::id());
+        let mut state = batch::Batch::new(targets.len(), batch::CONCURRENCY);
+        let mut items = Vec::new();
+        let plans = automation.plan_each(targets, &self.context, values, offered);
+        for (index, (target, plan)) in targets.iter().zip(plans).enumerate() {
+            let mut item = Item { target: target.title(), plan: None, run: None, record: None, outcome: None };
+            match plan {
+                Ok(mut plan) => {
+                    plan.batch = Some(id.clone());
+                    item.plan = Some(plan);
+                }
+                Err(error) => {
+                    state.finish(index, false);
+                    item.outcome = Some(format!("Failed: {error}"));
+                }
+            }
+            items.push(item);
+        }
+        let batch = Batch {
+            id: id.clone(),
+            order,
+            automation: automation.name.clone(),
+            started: now,
+            items,
+            state,
+            told: false,
+        };
+        self.batches.push(batch);
+        self.settle(now);
+        self.view = View::Runs;
+        self.shown = Some(Shown::Batch(id));
+        self.output.clear();
+        Effect::Started(None)
+    }
+
+    /// Run an automation on a resource, on several, or on none: at once
+    /// when it asks nothing, else after the question. On several it
+    /// always asks: that is many runs for one press.
+    fn begin(&mut self, automation: Automation, targets: Vec<Target>, now: i64) -> Effect {
+        let target = targets.first();
+        let inputs = match automation.inputs(target, &self.context) {
             Ok(inputs) => inputs,
             Err(error) => return self.fail(error, now),
         };
-        if automation.asks(&inputs) {
-            let preview = preview(&automation, target.as_ref(), &self.context, &inputs);
-            self.ask = Some(Ask::Run { automation: Box::new(automation), target, inputs, preview });
+        if automation.asks(&inputs) || targets.len() > 1 {
+            let preview = preview(&automation, target, &self.context, &inputs);
+            let offered = inputs.iter().map(|input| input.param.name.clone()).collect();
+            self.ask = Some(Ask::Run { automation: Box::new(automation), targets, inputs, offered, preview });
             return Effect::None;
         }
-        match automation.plan(target.as_ref(), &self.context, &BTreeMap::new()) {
+        match automation.plan(target, &self.context, &BTreeMap::new()) {
             Ok(plan) => self.start(plan, now),
             Err(error) => self.fail(error, now),
         }
@@ -543,31 +875,39 @@ impl Automations {
                 let Some(automation) = self.selected().and_then(|entry| entry.automation.clone().ok()) else {
                     return Effect::None;
                 };
-                return self.begin(automation, None, now);
+                return self.begin(automation, Vec::new(), now);
             }
-            Event::RunOn(name, target) => {
+            Event::RunOn(name, targets) => {
                 let found = self.entries.iter().find(|entry| entry.is_usable() && entry.name() == name);
                 let Some(automation) = found.and_then(|entry| entry.automation.clone().ok()) else {
                     return self.fail(format!("there is no automation named {name}"), now);
                 };
-                return self.begin(automation, Some(target), now);
+                if !automation.applies_to_all(&targets) {
+                    return self.fail(format!("{name} does not run on everything selected"), now);
+                }
+                return self.begin(automation, targets, now);
             }
             Event::Input(index, value) => {
-                if let Some(Ask::Run { automation, target, inputs, preview: shown }) = &mut self.ask
+                if let Some(Ask::Run { automation, targets, inputs, offered, preview: shown }) = &mut self.ask
                     && let Some(input) = inputs.get_mut(index)
                 {
                     input.value = value;
-                    *shown = preview(automation, target.as_ref(), &self.context, inputs);
+                    // A value the user gave is the same for every resource.
+                    offered.remove(&input.param.name);
+                    *shown = preview(automation, targets.first(), &self.context, inputs);
                 }
             }
             Event::Cancel => self.ask = None,
             Event::Confirm => match self.ask.take() {
-                Some(Ask::Run { automation, target, inputs, preview }) => {
+                Some(Ask::Run { automation, targets, inputs, offered, preview }) => {
                     let values = inputs.iter().map(|input| (input.param.name.clone(), input.value.clone())).collect();
-                    match automation.plan(target.as_ref(), &self.context, &values) {
+                    match automation.plan(targets.first(), &self.context, &values) {
+                        Ok(_) if targets.len() > 1 => {
+                            return self.start_batch(&automation, &targets, &values, &offered, now);
+                        }
                         Ok(plan) => return self.start(plan, now),
                         // The question stays, with what is wrong in it.
-                        Err(_) => self.ask = Some(Ask::Run { automation, target, inputs, preview }),
+                        Err(_) => self.ask = Some(Ask::Run { automation, targets, inputs, offered, preview }),
                     }
                 }
                 Some(Ask::Delete { path, .. }) => match library::remove(&path) {
@@ -641,7 +981,31 @@ impl Automations {
                     run.terminal = None;
                     run.ended = true;
                     self.reread = 4;
+                    self.stopped_in_batch(id);
+                    self.settle(now);
                 }
+            }
+            Event::StopBatch(id) => {
+                let Some(batch) = self.batches.iter_mut().find(|batch| batch.id == id) else { return Effect::None };
+                // Those that wait are given up first, so that stopping
+                // one that runs does not start them.
+                batch.state.stop_waiting();
+                let running: Vec<u64> = (0..batch.items.len())
+                    .filter(|index| batch.state.state(*index) == Some(State::Running))
+                    .filter_map(|index| batch.items[index].run)
+                    .collect();
+                for item in &mut batch.items {
+                    item.plan = None;
+                }
+                for run in running {
+                    if let Some(run) = self.runs.iter_mut().find(|held| held.id == run) {
+                        run.terminal = None;
+                        run.ended = true;
+                    }
+                    self.stopped_in_batch(run);
+                }
+                self.reread = 4;
+                self.settle(now);
             }
             Event::Again => {
                 let name = match (self.live(), self.past()) {
@@ -651,7 +1015,7 @@ impl Automations {
                 };
                 let found = self.entries.iter().find(|entry| entry.is_usable() && entry.name() == name);
                 match found.and_then(|entry| entry.automation.clone().ok()) {
-                    Some(automation) if automation.is_free() => return self.begin(automation, None, now),
+                    Some(automation) if automation.is_free() => return self.begin(automation, Vec::new(), now),
                     Some(_) => {
                         return self.fail(format!("{name} runs on a resource: start it from the resource's menu"), now);
                     }
@@ -680,4 +1044,217 @@ fn preview(
 ) -> Result<(String, String), String> {
     let values = inputs.iter().map(|input| (input.param.name.clone(), input.value.clone())).collect();
     automation.plan(target, context, &values).map(|plan| (plan.place(), plan.command_line()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DUMP: &str = "\
+name: Dump
+appliesTo: [Pod]
+mode: exec
+params:
+  - { name: file, default: \"/tmp/{{ resource.name }}.sql\" }
+command: [dump, \"{{ params.file }}\"]
+";
+
+    fn pod(name: &str, containers: &[&str]) -> Target {
+        Target {
+            kind: "Pod".into(),
+            name: name.into(),
+            namespace: Some("shop".into()),
+            containers: containers.iter().map(|c| c.to_string()).collect(),
+            ..Target::default()
+        }
+    }
+
+    /// The automations of a folder of the test with `DUMP` in it, and
+    /// where the runs are recorded.
+    fn library() -> (tempfile::TempDir, Automations, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("automations");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("dump.yaml"), DUMP).unwrap();
+        let runs = dir.path().join("runs");
+        let model = Automations::open(Some(root), Some(runs.clone()), "lab");
+        (dir, model, runs)
+    }
+
+    /// What the process of a run does at its end: write the record, then
+    /// go, which the terminal reports.
+    fn end(model: &mut Automations, target: &str, code: i32) {
+        let run = run_of(model, target);
+        let plan = model.runs.iter().find(|held| held.id == run).unwrap().plan.clone();
+        let mut record = Record::start(&plan, 10);
+        record.ended = Some(12);
+        record.exit_code = Some(code);
+        record.write(plan.record.as_ref().unwrap()).unwrap();
+        model.run_ended(run, 12);
+    }
+
+    fn running(model: &Automations) -> Vec<String> {
+        let batch = &model.batches[0];
+        (0..batch.items.len())
+            .filter(|at| batch.state.state(*at) == Some(State::Running))
+            .map(|at| batch.items[at].target.clone())
+            .collect()
+    }
+
+    fn run_of(model: &Automations, target: &str) -> u64 {
+        model.batches[0].items.iter().find(|item| item.target == target).and_then(|item| item.run).unwrap()
+    }
+
+    #[test]
+    fn an_automation_on_several_resources_is_a_run_for_each_a_few_at_a_time() {
+        let (_dir, mut model, runs) = library();
+        let names: Vec<String> = (0..7).map(|at| format!("db-{at}")).collect();
+        let mut targets: Vec<Target> = names.iter().map(|name| pod(name, &["postgres"])).collect();
+        // One has no container to run in: it cannot be planned.
+        targets[5].containers.clear();
+
+        // On several it asks first, whatever the automation.
+        assert_eq!(model.update(Event::RunOn("Dump".into(), targets.clone()), 10), Effect::None);
+        let Some(Ask::Run { targets: asked, offered, preview, .. }) = &model.ask else { panic!("a question") };
+        assert_eq!((asked.len(), offered.len()), (7, 1));
+        assert_eq!(preview.as_ref().unwrap().1, "dump /tmp/db-0.sql", "the command of the first");
+        assert!(model.runs.is_empty(), "nothing runs before the answer");
+
+        // Confirmed: the batch is on screen, four run, the rest wait.
+        assert_eq!(model.update(Event::Confirm, 10), Effect::Started(None));
+        assert_eq!(model.batches.len(), 1);
+        let id = model.batches[0].id.clone();
+        assert_eq!((model.view, model.shown.clone()), (View::Runs, Some(Shown::Batch(id.clone()))));
+        assert_eq!(batch::CONCURRENCY, 4);
+        assert_eq!(running(&model), ["Pod shop/db-0", "Pod shop/db-1", "Pod shop/db-2", "Pod shop/db-3"]);
+        assert_eq!(model.batches[0].state.summary().to_string(), "1 failed, 4 running, 2 waiting");
+        // Each has its own plan, with its own default, its own record
+        // and the batch they share.
+        let commands: Vec<String> = model.runs.iter().rev().map(|run| run.plan.command_line()).collect();
+        assert_eq!(commands, (0..4).map(|at| format!("dump /tmp/db-{at}.sql")).collect::<Vec<_>>());
+        let records: BTreeSet<&PathBuf> = model.runs.iter().filter_map(|run| run.record.as_ref()).collect();
+        assert_eq!(records.len(), 4, "no two runs share a record");
+        assert!(model.runs.iter().all(|run| run.plan.batch.as_ref() == Some(&id)));
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 4, "a plan file for each run that started");
+
+        // The list: the head of the batch, then a line for each resource.
+        let lines = model.run_lines();
+        assert_eq!(lines.len(), 8);
+        assert_eq!((lines[0].kind, lines[0].state), (LineKind::Batch(7), State::Running));
+        assert_eq!(lines[0].target.as_deref(), Some("7 resources"));
+        assert!(lines[1..].iter().all(|line| line.kind == LineKind::Member));
+        let states: Vec<State> = lines[1..].iter().map(|line| line.state).collect();
+        let (run, wait) = (State::Running, State::Waiting);
+        assert_eq!(states, [run, run, run, run, wait, State::Failed, wait]);
+        assert_eq!(lines[6].outcome, "Failed: the pod has no container to run in");
+        assert_eq!(lines[6].shown, Shown::Unstarted(id.clone(), 5));
+        assert_eq!(lines[5].outcome, "Waiting");
+
+        // One fails: the others go on, and the next one starts.
+        end(&mut model, "Pod shop/db-1", 3);
+        assert_eq!(running(&model), ["Pod shop/db-0", "Pod shop/db-2", "Pod shop/db-3", "Pod shop/db-4"]);
+        assert_eq!(model.batches[0].state.summary().to_string(), "2 failed, 4 running, 1 waiting");
+        assert_eq!(model.batches[0].items[1].outcome.as_deref(), Some("Exited with 3"));
+        // One succeeds: the last one starts, past the one that could not.
+        end(&mut model, "Pod shop/db-0", 0);
+        assert_eq!(running(&model), ["Pod shop/db-2", "Pod shop/db-3", "Pod shop/db-4", "Pod shop/db-6"]);
+        // One is stopped by the user: it is stopped at once, not failed.
+        let stopped = run_of(&model, "Pod shop/db-2");
+        let _ = model.update(Event::Stop(stopped), 12);
+        assert_eq!(model.batches[0].state.state(2), Some(State::Stopped));
+        assert!(model.toasts.is_empty(), "not over yet: nothing is said");
+        for target in ["Pod shop/db-3", "Pod shop/db-4", "Pod shop/db-6"] {
+            end(&mut model, target, 0);
+        }
+
+        // Over: the summary is said once, as a failure since some failed.
+        let batch = &model.batches[0];
+        assert!(batch.state.is_done());
+        assert_eq!(batch.state.summary().to_string(), "4 succeeded, 2 failed, 1 stopped");
+        let said: Vec<_> = model.toasts.shown().iter().map(|toast| (toast.kind, toast.text.clone())).collect();
+        assert_eq!(
+            said,
+            [(toast::Kind::Failure, "Dump on 7 resources: 4 succeeded, 2 failed, 1 stopped.".to_string())]
+        );
+        model.tick(13);
+        model.tick(14);
+        assert_eq!(model.toasts.shown().len(), 1, "said once");
+        let (head, members) = model.shown_batch().unwrap();
+        assert_eq!((head.state, head.outcome.as_str()), (State::Failed, "4 succeeded, 2 failed, 1 stopped"));
+        let outcomes: Vec<&str> = members.iter().map(|line| line.outcome.as_str()).collect();
+        assert_eq!(
+            outcomes,
+            [
+                "Exited with 0",
+                "Exited with 3",
+                "Stopped",
+                "Exited with 0",
+                "Exited with 0",
+                "Failed: the pod has no container to run in",
+                "Exited with 0"
+            ]
+        );
+        // A resource opens its own run.
+        let _ = model.update(Event::Open(members[1].shown.clone()), 14);
+        assert_eq!(model.past().map(|record| record.exit_code), Some(Some(3)));
+    }
+
+    #[test]
+    fn a_batch_of_the_history_is_listed_together_and_stop_all_gives_up_the_rest() {
+        let (dir, mut model, runs) = library();
+        let targets: Vec<Target> = (0..6).map(|at| pod(&format!("db-{at}"), &["postgres"])).collect();
+        let _ = model.update(Event::RunOn("Dump".into(), targets), 10);
+        // A typed value is the same for every resource.
+        let _ = model.update(Event::Input(0, "/tmp/all.sql".into()), 10);
+        let _ = model.update(Event::Confirm, 10);
+        assert!(model.runs.iter().all(|run| run.plan.command_line() == "dump /tmp/all.sql"));
+        let id = model.batches[0].id.clone();
+        end(&mut model, "Pod shop/db-0", 0);
+        assert_eq!(model.batches[0].state.summary().to_string(), "1 succeeded, 4 running, 1 waiting");
+
+        // Stop all: what waits never starts, what runs is stopped.
+        let _ = model.update(Event::StopBatch(id.clone()), 12);
+        assert_eq!(model.batches[0].state.summary().to_string(), "1 succeeded, 5 stopped");
+        assert_eq!(model.runs.len(), 5, "the one that waited was not started");
+        assert!(model.runs.iter().all(|run| run.ended));
+        let said: Vec<_> = model.toasts.shown().iter().map(|toast| toast.text.clone()).collect();
+        assert_eq!(said, ["Dump on 6 resources: 1 succeeded, 5 stopped."]);
+        // The stopped runs record themselves a moment later.
+        for run in model.runs.iter().filter(|run| run.plan.target.as_deref() != Some("Pod shop/db-0")) {
+            let mut record = Record::start(&run.plan, 10);
+            record.ended = Some(12);
+            record.error = Some(history::STOPPED.to_string());
+            record.write(run.record.as_ref().unwrap()).unwrap();
+        }
+
+        // Another day: the runs are in the history, under one head.
+        let again = Automations::open(Some(dir.path().join("automations")), Some(runs), "lab");
+        let lines = again.run_lines();
+        assert_eq!(lines.len(), 6, "a head and the five that have a record");
+        assert_eq!(lines[0].shown, Shown::Batch(id));
+        assert_eq!((lines[0].kind, lines[0].outcome.as_str()), (LineKind::Batch(5), "1 succeeded, 4 stopped"));
+        assert_eq!(lines[0].state, State::Stopped);
+        let targets: Vec<_> = lines[1..].iter().map(|line| line.target.clone().unwrap()).collect();
+        assert_eq!(targets, (0..5).map(|at| format!("Pod shop/db-{at}")).collect::<Vec<_>>(), "in their order");
+        assert!(lines[1..].iter().all(|line| line.kind == LineKind::Member && matches!(line.shown, Shown::Past(_))));
+    }
+
+    #[test]
+    fn one_resource_runs_as_before_and_a_selection_must_match_whole() {
+        let (_dir, mut model, _runs) = library();
+        // One resource: the question of the automation, then one run.
+        let _ = model.update(Event::RunOn("Dump".into(), vec![pod("db-0", &["postgres"])]), 10);
+        assert!(matches!(model.update(Event::Confirm, 10), Effect::Started(_)));
+        assert!(model.batches.is_empty());
+        assert_eq!(model.runs[0].plan.batch, None);
+        assert_eq!(model.shown, Some(Shown::Live(model.runs[0].id)));
+        assert_eq!(model.run_lines().iter().map(|line| line.kind).collect::<Vec<_>>(), [LineKind::Run]);
+
+        // A selection with something it does not apply to is refused.
+        let service = Target { kind: "Service".into(), name: "db".into(), ..Target::default() };
+        let _ = model.update(Event::RunOn("Dump".into(), vec![pod("db-1", &["postgres"]), service]), 10);
+        assert!(model.ask.is_none());
+        assert_eq!(model.toasts.shown().last().unwrap().text, "Dump does not run on everything selected.");
+        assert_eq!(model.runs.len(), 1);
+    }
 }

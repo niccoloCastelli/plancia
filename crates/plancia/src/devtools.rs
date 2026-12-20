@@ -30,7 +30,8 @@
 //!   starts a new one, shows the runs, runs the one at that row, or types
 //!   a character into its text.
 //!   `PLANCIA_AUTOMATE=<index>` runs the automation at that position on
-//!   the row `PLANCIA_SELECT` selected, `PLANCIA_CONFIRM=1` answers its
+//!   the row `PLANCIA_SELECT` selected (on every row of the list with
+//!   `PLANCIA_SELECT_ALL=1`, each with a run of its own), `PLANCIA_CONFIRM=1` answers its
 //!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
 //!   the picture, for the run to get somewhere.
 //! - `PLANCIA_ARGO=<row>[:resources|history|refresh|hard|sync]` with
@@ -272,6 +273,10 @@ mod enabled {
         let before = after;
         if let Some(row) = env("PLANCIA_SELECT").and_then(|v| v.parse().ok()) {
             steps.push(Message::SelectRow(tab, row));
+        }
+        if env("PLANCIA_SELECT_ALL").is_some() {
+            let all = iced::keyboard::Key::Character("a".into());
+            steps.push(Message::Shell(crate::shell::Msg::Key(all, iced::keyboard::Modifiers::CTRL, false)));
         }
         match env("PLANCIA_DETAIL").as_deref() {
             Some("yaml") => steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml)),

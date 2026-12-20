@@ -12,6 +12,7 @@
 //! This crate has no GUI dependency. The folders automations are kept in
 //! are in [`library`], the record of the runs in [`history`].
 
+pub mod batch;
 pub mod history;
 pub mod library;
 pub mod local;
@@ -38,6 +39,16 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// The mode as an automation writes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::Local => "local",
+            Mode::Exec => "exec",
+            Mode::Pod => "pod",
+            Mode::Debug => "debug",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Mode::Local => "Local",
@@ -78,6 +89,218 @@ fn words<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String
             Word::Truth(truth) => truth.to_string(),
         })
         .collect())
+}
+
+/// A value as YAML reads it, kept as text: `5432` and `true` are a number
+/// and a boolean there, and text here.
+fn text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(match Word::deserialize(deserializer)? {
+        Word::Text(text) => text,
+        Word::Whole(number) => number.to_string(),
+        Word::Number(number) => number.to_string(),
+        Word::Truth(truth) => truth.to_string(),
+    })
+}
+
+fn some_text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    text(deserializer).map(Some)
+}
+
+fn texts<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Value(#[serde(deserialize_with = "text")] String);
+    let values = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    Ok(values.into_iter().map(|(key, Value(value))| (key, value)).collect())
+}
+
+/// The name of a Secret or of a ConfigMap.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NameRef {
+    pub name: String,
+}
+
+/// One key of a Secret or of a ConfigMap.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyRef {
+    pub name: String,
+    pub key: String,
+}
+
+/// Where the value of an environment variable is read from: one of the
+/// two.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key_ref: Option<KeyRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_map_key_ref: Option<KeyRef>,
+}
+
+/// An environment variable of a temporary pod: a value written here, or
+/// one key of a Secret or of a ConfigMap. Written as Kubernetes writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvVar {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_text")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_from: Option<EnvSource>,
+}
+
+/// Every key of a Secret or of a ConfigMap as environment variables: one
+/// of the two.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvFrom {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<NameRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_map_ref: Option<NameRef>,
+    /// Put before the name of each variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+}
+
+/// What a temporary pod gets besides its image and its command. All of
+/// it may be left out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PodOptions {
+    /// The service account the pod runs as; the namespace's default one
+    /// when left out.
+    #[serde(default, alias = "serviceAccountName", skip_serializing_if = "Option::is_none")]
+    pub service_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<EnvVar>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_from: Vec<EnvFrom>,
+    /// The node it runs on, by name: the scheduler is not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_name: Option<String>,
+    /// The labels of the nodes it may run on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "texts")]
+    pub node_selector: BTreeMap<String, String>,
+}
+
+impl PodOptions {
+    /// What is wrong with them, if something is.
+    fn check(&self) -> Result<(), String> {
+        let empty = |text: &str| text.trim().is_empty();
+        if self.service_account.as_deref().is_some_and(empty) {
+            return Err("pod.serviceAccount is empty: name a service account or leave it out".to_string());
+        }
+        if self.node_name.as_deref().is_some_and(empty) {
+            return Err("pod.nodeName is empty: name a node or leave it out".to_string());
+        }
+        if self.node_selector.keys().any(|key| empty(key)) {
+            return Err("pod.nodeSelector has a label without a name".to_string());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for var in &self.env {
+            let name = &var.name;
+            if name.is_empty() || name.chars().any(|c| c == '=' || c.is_whitespace() || c.is_control()) {
+                return Err(format!(
+                    "{name:?} is not a name for an environment variable: it cannot be empty or hold spaces or ="
+                ));
+            }
+            if !names.insert(name) {
+                return Err(format!("two environment variables are named {name}"));
+            }
+            let Some(from) = &var.value_from else { continue };
+            if var.value.is_some() {
+                return Err(format!("environment variable {name} has a value and a valueFrom: give one of them"));
+            }
+            let (field, key) = match (&from.secret_key_ref, &from.config_map_key_ref) {
+                (Some(key), None) => ("secretKeyRef", key),
+                (None, Some(key)) => ("configMapKeyRef", key),
+                _ => {
+                    return Err(format!(
+                        "valueFrom of environment variable {name} needs one of secretKeyRef and configMapKeyRef"
+                    ));
+                }
+            };
+            if empty(&key.name) || empty(&key.key) {
+                return Err(format!("{field} of environment variable {name} needs a name and a key"));
+            }
+        }
+        for (at, from) in self.env_from.iter().enumerate() {
+            let (field, named) = match (&from.secret_ref, &from.config_map_ref) {
+                (Some(named), None) => ("secretRef", named),
+                (None, Some(named)) => ("configMapRef", named),
+                _ => return Err(format!("entry {} of pod.envFrom needs one of secretRef and configMapRef", at + 1)),
+            };
+            if empty(&named.name) {
+                return Err(format!("{field} of entry {} of pod.envFrom needs a name", at + 1));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every text that may hold `{{ ... }}`.
+    fn texts(&self) -> Vec<&String> {
+        let mut texts: Vec<&String> = self.service_account.iter().chain(&self.node_name).collect();
+        texts.extend(self.node_selector.values());
+        for var in &self.env {
+            texts.extend(&var.value);
+            if let Some(from) = &var.value_from {
+                for key in from.secret_key_ref.iter().chain(&from.config_map_key_ref) {
+                    texts.extend([&key.name, &key.key]);
+                }
+            }
+        }
+        for from in &self.env_from {
+            texts.extend(from.secret_ref.iter().chain(&from.config_map_ref).map(|named| &named.name));
+            texts.extend(&from.prefix);
+        }
+        texts
+    }
+
+    /// The options with their `{{ ... }}` filled in.
+    fn render(&self, scope: &Scope) -> Result<Self, String> {
+        let some = |text: &Option<String>| text.as_ref().map(|text| scope.render(text)).transpose();
+        let key = |key: &Option<KeyRef>| -> Result<Option<KeyRef>, String> {
+            let Some(key) = key else { return Ok(None) };
+            Ok(Some(KeyRef { name: scope.render(&key.name)?, key: scope.render(&key.key)? }))
+        };
+        let named = |named: &Option<NameRef>| -> Result<Option<NameRef>, String> {
+            let Some(named) = named else { return Ok(None) };
+            Ok(Some(NameRef { name: scope.render(&named.name)? }))
+        };
+        let mut env = Vec::new();
+        for var in &self.env {
+            let value_from = match &var.value_from {
+                Some(from) => Some(EnvSource {
+                    secret_key_ref: key(&from.secret_key_ref)?,
+                    config_map_key_ref: key(&from.config_map_key_ref)?,
+                }),
+                None => None,
+            };
+            env.push(EnvVar { name: var.name.clone(), value: some(&var.value)?, value_from });
+        }
+        let mut env_from = Vec::new();
+        for from in &self.env_from {
+            env_from.push(EnvFrom {
+                secret_ref: named(&from.secret_ref)?,
+                config_map_ref: named(&from.config_map_ref)?,
+                prefix: some(&from.prefix)?,
+            });
+        }
+        let mut node_selector = BTreeMap::new();
+        for (label, value) in &self.node_selector {
+            node_selector.insert(label.clone(), scope.render(value)?);
+        }
+        Ok(Self {
+            service_account: some(&self.service_account)?,
+            env,
+            env_from,
+            node_name: some(&self.node_name)?,
+            node_selector,
+        })
+    }
 }
 
 /// What kind of value a parameter takes.
@@ -147,6 +370,10 @@ pub struct Automation {
     /// namespace from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// What the temporary pod gets besides its image and command: a
+    /// service account, environment variables, a node.
+    #[serde(default, rename = "pod", skip_serializing_if = "Option::is_none")]
+    pub pod_options: Option<PodOptions>,
 }
 
 /// The resource an automation runs on.
@@ -201,6 +428,12 @@ pub struct Plan {
     /// Where the run is recorded.
     #[serde(default)]
     pub record: Option<PathBuf>,
+    /// What the temporary pod gets besides its image and command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod_options: Option<PodOptions>,
+    /// The runs started together on several resources share this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
 }
 
 impl Plan {
@@ -221,7 +454,16 @@ impl Plan {
                 self.pod.as_deref().unwrap_or_default()
             ),
             Mode::Pod => {
-                format!("In a temporary pod of {} in {namespace}", self.image.as_deref().unwrap_or_default())
+                let mut place =
+                    format!("In a temporary pod of {} in {namespace}", self.image.as_deref().unwrap_or_default());
+                let options = self.pod_options.as_ref();
+                if let Some(node) = options.and_then(|options| options.node_name.as_ref()) {
+                    place.push_str(&format!(", on node {node}"));
+                }
+                if let Some(account) = options.and_then(|options| options.service_account.as_ref()) {
+                    place.push_str(&format!(", as service account {account}"));
+                }
+                place
             }
             Mode::Debug => format!(
                 "In a debug container of {} added to pod {namespace}/{}",
@@ -319,15 +561,21 @@ impl Automation {
         let on_pods = !self.applies_to.is_empty() && self.applies_to.iter().all(|kind| kind == "Pod");
         match self.mode {
             Mode::Exec | Mode::Debug if !on_pods => {
-                return Err(format!(
-                    "mode {} runs in a pod: appliesTo must be [Pod]",
-                    if self.mode == Mode::Exec { "exec" } else { "debug" }
-                ));
+                return Err(format!("mode {} runs in a pod: appliesTo must be [Pod]", self.mode.word()));
             }
             Mode::Pod | Mode::Debug if self.image.as_deref().is_none_or(|image| image.trim().is_empty()) => {
                 return Err("this mode starts a container: it needs an image".to_string());
             }
             _ => {}
+        }
+        if let Some(options) = &self.pod_options {
+            if self.mode != Mode::Pod {
+                return Err(format!(
+                    "pod: is what a temporary pod gets, and this runs in mode {}: use mode pod or leave it out",
+                    self.mode.word()
+                ));
+            }
+            options.check()?;
         }
         let mut names = std::collections::BTreeSet::new();
         for param in &self.params {
@@ -364,7 +612,43 @@ impl Automation {
             Command::Words(words) => words,
             Command::Line(line) => std::slice::from_ref(line),
         };
-        command.iter().chain(&self.image).chain(&self.container).chain(&self.namespace)
+        let options = self.pod_options.as_ref().map(PodOptions::texts).unwrap_or_default();
+        command.iter().chain(&self.image).chain(&self.container).chain(&self.namespace).chain(options)
+    }
+
+    /// Whether it is offered for all of these resources: for none when
+    /// there are none.
+    pub fn applies_to_all(&self, targets: &[Target]) -> bool {
+        !targets.is_empty() && targets.iter().all(|target| self.applies(&target.kind, &target.labels))
+    }
+
+    /// One plan for each of several resources. `values` are the answers
+    /// to the inputs of the first; an answer named in `offered` was left
+    /// as it was offered, so each resource gets its own default for it
+    /// (its own name in a default of `{{ resource.name }}`, its own first
+    /// container). A resource that cannot be planned for says why, and
+    /// does not stop the others.
+    pub fn plan_each(
+        &self,
+        targets: &[Target],
+        context: &str,
+        values: &BTreeMap<String, String>,
+        offered: &std::collections::BTreeSet<String>,
+    ) -> Vec<Result<Plan, String>> {
+        targets
+            .iter()
+            .map(|target| {
+                let mut values = values.clone();
+                let own = self.inputs(Some(target), context)?;
+                for name in offered {
+                    match own.iter().find(|input| &input.param.name == name) {
+                        Some(input) => values.insert(name.clone(), input.value.clone()),
+                        None => values.remove(name),
+                    };
+                }
+                self.plan(Some(target), context, &values)
+            })
+            .collect()
     }
 
     /// Whether it is offered for a resource of this kind with these labels.
@@ -467,6 +751,8 @@ impl Automation {
             (_, Mode::Pod) => Some(render(&self.namespace)?.unwrap_or_else(|| "default".to_string())),
             _ => render(&self.namespace)?,
         };
+        let pod_options = self.pod_options.as_ref().map(|options| options.render(&scope)).transpose()?;
+        let image = render(&self.image)?.filter(|_| matches!(self.mode, Mode::Pod | Mode::Debug));
         Ok(Plan {
             automation: self.name.clone(),
             context: context.to_string(),
@@ -476,10 +762,12 @@ impl Automation {
             namespace,
             pod: in_pod.then(|| target.map(|target| target.name.clone())).flatten(),
             container: container.filter(|_| in_pod),
-            image: render(&self.image)?.filter(|_| matches!(self.mode, Mode::Pod | Mode::Debug)),
+            image,
             target: target.map(Target::title),
             params,
             record: None,
+            pod_options,
+            batch: None,
         })
     }
 }
@@ -607,6 +895,188 @@ destructive: true
         let plan = debug.plan(Some(&pod()), "lab", &BTreeMap::new()).unwrap();
         assert_eq!(plan.place(), "In a debug container of busybox added to pod shop/db-0");
         assert_eq!(plan.container.as_deref(), Some("postgres"), "the container whose processes it sees");
+    }
+
+    const MIGRATION: &str = r#"
+name: Migration
+mode: pod
+image: ghcr.io/example/migrate:{{ params.version }}
+namespace: shop
+params:
+  - { name: version, default: "1.4" }
+command: [migrate, up]
+pod:
+  serviceAccount: migrator
+  nodeName: worker-2
+  nodeSelector: { kubernetes.io/arch: amd64, example.org/batch: true }
+  env:
+    - { name: PGHOST, value: db.shop.svc }
+    - { name: PGPORT, value: 5432 }
+    - { name: SCHEMA_VERSION, value: "{{ params.version }}" }
+    - name: PGPASSWORD
+      valueFrom: { secretKeyRef: { name: db-credentials, key: password } }
+    - name: LOG_LEVEL
+      valueFrom: { configMapKeyRef: { name: "app-{{ cluster.context }}", key: level } }
+  envFrom:
+    - secretRef: { name: migrate-secrets }
+    - configMapRef: { name: migrate-config }
+      prefix: APP_
+"#;
+
+    #[test]
+    fn a_temporary_pod_takes_a_service_account_an_environment_and_a_node() {
+        let automation = Automation::parse(MIGRATION).unwrap();
+        let options = automation.pod_options.as_ref().unwrap();
+        assert_eq!(options.env[1].value.as_deref(), Some("5432"), "a number is text all the same");
+        assert_eq!(options.node_selector["example.org/batch"], "true");
+        assert_eq!(Automation::parse(&automation.to_yaml()).unwrap(), automation, "written and read, the same");
+
+        let values = [("version".to_string(), "2.0".to_string())].into();
+        let plan = automation.plan(None, "lab", &values).unwrap();
+        assert_eq!(
+            plan.place(),
+            "In a temporary pod of ghcr.io/example/migrate:2.0 in shop, on node worker-2, as service account migrator"
+        );
+        // What the texts name is filled in.
+        let options = plan.pod_options.as_ref().unwrap();
+        assert_eq!(options.env[2].value.as_deref(), Some("2.0"));
+        let level = options.env[4].value_from.as_ref().unwrap().config_map_key_ref.as_ref().unwrap();
+        assert_eq!((level.name.as_str(), level.key.as_str()), ("app-lab", "level"));
+        // The plan goes to the run as JSON, and comes back whole.
+        let carried: Plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+        assert_eq!(carried, plan);
+
+        // Left out, nothing changes: no options, and a plan written
+        // before they existed is still read.
+        let plain = Automation::parse("name: DNS\nmode: pod\nimage: busybox\ncommand: [true]\n").unwrap();
+        let plan = plain.plan(None, "lab", &BTreeMap::new()).unwrap();
+        assert_eq!((plain.pod_options.as_ref(), plan.pod_options.as_ref()), (None, None));
+        assert_eq!(plan.place(), "In a temporary pod of busybox in default");
+        let json = serde_json::to_string(&plan).unwrap();
+        assert!(!json.contains("pod_options") && !json.contains("batch"), "{json}");
+        // serviceAccountName, as Kubernetes calls it, is read too.
+        let named = Automation::parse(
+            "name: A\nmode: pod\nimage: busybox\ncommand: [true]\npod: { serviceAccountName: reader }\n",
+        )
+        .unwrap();
+        assert_eq!(named.pod_options.unwrap().service_account.as_deref(), Some("reader"));
+    }
+
+    #[test]
+    fn mistakes_in_the_pod_options_are_said_when_the_file_is_read() {
+        let wrong = |options: &str| {
+            Automation::parse(&format!("name: A\nmode: pod\nimage: busybox\ncommand: [true]\npod:\n{options}"))
+                .unwrap_err()
+        };
+        assert!(wrong("  serviceAccount: ''\n").contains("pod.serviceAccount is empty"));
+        assert!(wrong("  nodeName: ' '\n").contains("pod.nodeName is empty"));
+        assert!(wrong("  nodeSelector: { '': x }\n").contains("label without a name"));
+        assert!(wrong("  env: [{ name: 'A B', value: x }]\n").contains("not a name for an environment variable"));
+        assert!(wrong("  env: [{ name: A=B }]\n").contains("not a name for an environment variable"));
+        assert!(wrong("  env: [{ name: A }, { name: A }]\n").contains("two environment variables are named A"));
+        let both = "  env: [{ name: A, value: x, valueFrom: { secretKeyRef: { name: s, key: k } } }]\n";
+        assert!(wrong(both).contains("has a value and a valueFrom"));
+        assert!(
+            wrong("  env: [{ name: A, valueFrom: {} }]\n").contains("needs one of secretKeyRef and configMapKeyRef")
+        );
+        let two = "  env: [{ name: A, valueFrom: { secretKeyRef: { name: s, key: k }, configMapKeyRef: { name: c, key: k } } }]\n";
+        assert!(wrong(two).contains("needs one of secretKeyRef and configMapKeyRef"));
+        assert!(
+            wrong("  env: [{ name: A, valueFrom: { secretKeyRef: { name: s, key: '' } } }]\n")
+                .contains("secretKeyRef of environment variable A needs a name and a key")
+        );
+        assert!(wrong("  envFrom: [{ prefix: X_ }]\n").contains("entry 1 of pod.envFrom needs one of"));
+        assert!(
+            wrong("  envFrom: [{ secretRef: { name: s } }, { configMapRef: { name: '' } }]\n")
+                .contains("configMapRef of entry 2 of pod.envFrom needs a name")
+        );
+        // A field that does not exist, and a text that names nothing.
+        assert!(wrong("  volumes: []\n").contains("volumes"));
+        assert!(wrong("  env: [{ name: A, value: '{{ params.x }}' }]\n").contains("no parameter named x"));
+        assert!(wrong("  nodeName: '{{ resource.name }}'\n").contains("needs a resource"));
+        // Only a temporary pod takes them.
+        let exec = "name: A\nappliesTo: [Pod]\nmode: exec\ncommand: [true]\npod: { nodeName: n1 }\n";
+        assert!(Automation::parse(exec).unwrap_err().contains("this runs in mode exec"));
+        // A variable without a value is an empty one, as in Kubernetes.
+        assert!(
+            Automation::parse("name: A\nmode: pod\nimage: b\ncommand: [true]\npod: { env: [{ name: A }] }\n").is_ok()
+        );
+    }
+
+    #[test]
+    fn several_resources_are_planned_each_with_its_own_defaults() {
+        let automation = Automation::parse(
+            r#"
+name: Dump
+appliesTo: [Pod]
+matchLabels: { tier: db }
+mode: exec
+params:
+  - { name: file, default: "/tmp/{{ resource.name }}.sql" }
+  - { name: lines, type: number, default: "10" }
+command: ["dump", "{{ params.file }}", "{{ params.lines }}"]
+"#,
+        )
+        .unwrap();
+        let pod = |name: &str, containers: &[&str]| Target {
+            kind: "Pod".into(),
+            name: name.into(),
+            namespace: Some("shop".into()),
+            labels: [("tier".to_string(), "db".to_string())].into(),
+            containers: containers.iter().map(|c| c.to_string()).collect(),
+        };
+        let targets = [pod("db-0", &["postgres", "metrics"]), pod("db-1", &["postgres"]), pod("db-2", &[])];
+        assert!(automation.applies_to_all(&targets));
+        assert!(!automation.applies_to_all(&[]), "nothing selected: nothing to offer");
+        let stranger = Target { kind: "Pod".into(), name: "web".into(), ..Target::default() };
+        assert!(!automation.applies_to_all(&[targets[0].clone(), stranger]), "one that does not match is enough");
+
+        // The answers are those of the first; the file was left as
+        // offered, the lines were typed.
+        let values: BTreeMap<String, String> = [("file", "/tmp/db-0.sql"), ("lines", "25"), ("container", "postgres")]
+            .map(|(k, v)| (k.into(), v.into()))
+            .into();
+        let offered = ["file".to_string(), "container".to_string()].into();
+        let plans = automation.plan_each(&targets, "lab", &values, &offered);
+        let commands: Vec<_> = plans.iter().map(|plan| plan.as_ref().map(Plan::command_line)).collect();
+        assert_eq!(commands[0], Ok("dump /tmp/db-0.sql 25".to_string()));
+        assert_eq!(commands[1], Ok("dump /tmp/db-1.sql 25".to_string()), "its own default, the typed value");
+        assert_eq!(plans[2], Err("the pod has no container to run in".to_string()), "one failure, said");
+        assert_eq!(plans[0].as_ref().unwrap().container.as_deref(), Some("postgres"));
+        assert_eq!(plans[1].as_ref().unwrap().target.as_deref(), Some("Pod shop/db-1"));
+
+        // A typed value is the same for all.
+        let plans = automation.plan_each(&targets[..2], "lab", &values, &Default::default());
+        assert!(plans.iter().all(|plan| plan.as_ref().unwrap().command[1] == "/tmp/db-0.sql"));
+    }
+
+    /// The examples of the documentation are automations as written.
+    #[test]
+    fn the_examples_of_the_documentation_are_valid() {
+        let page = include_str!("../../../docs/automations.md");
+        let examples: Vec<&str> =
+            page.split("```yaml\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
+        assert_eq!(examples.len(), 6);
+        for example in &examples {
+            let automation = Automation::parse(example).unwrap_or_else(|error| panic!("{error}\n{example}"));
+            // Each can be planned on what it applies to.
+            let target = Target {
+                kind: automation.applies_to.first().cloned().unwrap_or_default(),
+                name: "node-1".into(),
+                namespace: Some("shop".into()),
+                labels: automation.match_labels.clone(),
+                containers: vec!["main".into()],
+            };
+            let target = (!automation.is_free()).then_some(&target);
+            let values = automation.inputs(target, "lab").unwrap();
+            let values = values.into_iter().map(|input| (input.param.name, input.value)).collect();
+            automation.plan(target, "lab", &values).unwrap_or_else(|error| panic!("{error}\n{example}"));
+        }
+        // The node of the resource is where its pod goes.
+        let disk = Automation::parse(examples[1]).unwrap();
+        let node = Target { kind: "Node".into(), name: "worker-2".into(), ..Target::default() };
+        let plan = disk.plan(Some(&node), "lab", &BTreeMap::new()).unwrap();
+        assert_eq!(plan.place(), "In a temporary pod of busybox:1.36 in kube-system, on node worker-2");
     }
 
     #[test]

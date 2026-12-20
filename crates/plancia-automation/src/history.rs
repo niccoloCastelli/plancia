@@ -40,6 +40,9 @@ pub struct Record {
     /// What it wrote. Cut at the start when it is long; escape sequences
     /// are taken out.
     pub output: String,
+    /// The runs started together on several resources share this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
 }
 
 impl Record {
@@ -57,6 +60,7 @@ impl Record {
             exit_code: None,
             error: None,
             output: String::new(),
+            batch: plan.batch.clone(),
         }
     }
 
@@ -96,6 +100,11 @@ pub fn path_for(dir: &Path, automation: &str, now_millis: u128) -> PathBuf {
     dir.join(format!("{now_millis:015}-{}.json", slug(automation)))
 }
 
+/// The record in a file, when it can be read.
+pub fn read(path: &Path) -> Option<Record> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
 /// The recorded runs, the newest first. Files that cannot be read are
 /// left out.
 pub fn list(dir: &Path) -> Vec<(PathBuf, Record)> {
@@ -107,7 +116,7 @@ pub fn list(dir: &Path) -> Vec<(PathBuf, Record)> {
     paths
         .into_iter()
         .filter_map(|path| {
-            let record = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+            let record = read(&path)?;
             Some((path, record))
         })
         .collect()

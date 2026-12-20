@@ -2,7 +2,10 @@
 //! when `PLANCIA_LIVE_CONTEXT` names a context of the kubeconfig in use.
 //! It starts a pod `plancia-live-target` in `default`, runs in it, beside
 //! it and in a temporary pod, and removes what it made. Point it at a
-//! throwaway cluster that can pull `busybox:1.36`.
+//! throwaway cluster that can pull `busybox:1.36`. A second test starts
+//! a temporary pod with a service account, an environment and a node of
+//! its choice, from a ServiceAccount, a Secret and a ConfigMap it makes
+//! (`plancia-live-options`) and removes.
 
 use std::collections::BTreeMap;
 
@@ -94,4 +97,100 @@ async fn live_commands_run_in_a_container_a_temporary_pod_and_a_debug_container(
     assert_eq!(code, 5);
 
     let _ = pods.delete(TARGET, &DeleteParams::default().grace_period(0)).await;
+}
+
+/// A temporary pod with the options of the automation: it runs as the
+/// service account, on the node, and sees the variables, those written
+/// in the file and those of a Secret and of a ConfigMap.
+#[tokio::test]
+async fn live_a_temporary_pod_gets_its_service_account_environment_and_node() {
+    use k8s_openapi::api::core::v1::{ConfigMap, Node, Secret, ServiceAccount};
+    const NAME: &str = "plancia-live-options";
+    let Ok(context) = std::env::var("PLANCIA_LIVE_CONTEXT") else { return };
+    let session =
+        ClusterSession::connect(&Catalog::load(), &context, ConnectOptions::default()).await.expect("connect");
+    let client = session.client();
+    let pods: Api<Pod> = Api::namespaced(client.clone(), "default");
+    let accounts: Api<ServiceAccount> = Api::namespaced(client.clone(), "default");
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), "default");
+    let maps: Api<ConfigMap> = Api::namespaced(client.clone(), "default");
+    let nodes: Api<Node> = Api::all(client.clone());
+    let node = nodes.list(&ListParams::default()).await.unwrap().items[0].metadata.name.clone().unwrap();
+    let meta = serde_json::json!({"name": NAME});
+    let post = PostParams::default();
+    let _ = accounts.delete(NAME, &DeleteParams::default()).await;
+    let _ = secrets.delete(NAME, &DeleteParams::default()).await;
+    let _ = maps.delete(NAME, &DeleteParams::default()).await;
+    fn made<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+        serde_json::from_value(value).unwrap()
+    }
+    accounts.create(&post, &made(serde_json::json!({"metadata": meta}))).await.expect("the service account");
+    let secret = serde_json::json!({"metadata": meta, "stringData": {"password": "s3cret", "TOKEN": "t0ken"}});
+    secrets.create(&post, &made(secret)).await.expect("the secret");
+    let map = serde_json::json!({"metadata": meta, "data": {"level": "debug", "REGION": "eu"}});
+    maps.create(&post, &made(map)).await.expect("the config map");
+
+    let yaml = format!(
+        r#"
+name: Live options
+mode: pod
+image: busybox:1.36
+params:
+  - {{ name: greeting, default: hello }}
+command: 'echo "$GREETING|$PORT|$PASSWORD|$LEVEL|$TOKEN|$CFG_REGION|$CFG_level"; sleep 4; exit 6'
+pod:
+  serviceAccount: {NAME}
+  nodeName: {node}
+  nodeSelector: {{ kubernetes.io/os: linux }}
+  env:
+    - {{ name: GREETING, value: "{{{{ params.greeting }}}} {{{{ cluster.context }}}}" }}
+    - {{ name: PORT, value: 5432 }}
+    - name: PASSWORD
+      valueFrom: {{ secretKeyRef: {{ name: {NAME}, key: password }} }}
+    - name: LEVEL
+      valueFrom: {{ configMapKeyRef: {{ name: {NAME}, key: level }} }}
+  envFrom:
+    - secretRef: {{ name: {NAME} }}
+    - configMapRef: {{ name: {NAME} }}
+      prefix: CFG_
+"#
+    );
+    let automation = Automation::parse(&yaml).expect("an automation");
+    let values = [("greeting".to_string(), "hello".to_string())].into();
+    let plan = automation.plan(None, &context, &values).expect("a plan");
+    // While it runs, the pod is looked at: who it runs as, and where.
+    let seen = async {
+        for _ in 0..240 {
+            let found = pods.list(&ListParams::default().labels("plancia.dev/automation=live-options")).await.unwrap();
+            let running = found
+                .items
+                .into_iter()
+                .find(|pod| pod.status.as_ref().and_then(|status| status.phase.as_deref()) == Some("Running"));
+            if let Some(spec) = running.and_then(|pod| pod.spec) {
+                return (spec.service_account_name, spec.node_name, spec.node_selector);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        panic!("the pod never ran");
+    };
+    let ((written, code), (account, on, selector)) = tokio::join!(finish(client, &plan), seen);
+    assert_eq!(written.trim(), format!("hello {context}|5432|s3cret|debug|t0ken|eu|debug"), "{written}");
+    assert_eq!(code, 6);
+    assert_eq!((account.as_deref(), on.as_deref()), (Some(NAME), Some(node.as_str())));
+    assert_eq!(selector.unwrap()["kubernetes.io/os"], "linux");
+
+    // A Secret that is not there: the pod cannot start, says why, and goes.
+    let missing = Automation::parse(
+        "name: Live missing\nmode: pod\nimage: busybox:1.36\ncommand: [true]\npod:\n  envFrom:\n    - secretRef: { name: plancia-live-none }\n",
+    )
+    .unwrap();
+    let plan = missing.plan(None, &context, &BTreeMap::new()).unwrap();
+    let error = run::open(client, &plan, &|_| {}).await.err().expect("it cannot start");
+    assert!(error.contains("plancia-live-none"), "{error}");
+    let left = pods.list(&ListParams::default().labels("plancia.dev/automation=live-missing")).await.unwrap();
+    assert!(left.items.iter().all(|pod| pod.metadata.deletion_timestamp.is_some()), "the pod is removed");
+
+    let _ = accounts.delete(NAME, &DeleteParams::default()).await;
+    let _ = secrets.delete(NAME, &DeleteParams::default()).await;
+    let _ = maps.delete(NAME, &DeleteParams::default()).await;
 }

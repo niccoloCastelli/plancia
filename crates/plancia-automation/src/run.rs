@@ -180,7 +180,7 @@ fn exec_code(status: Option<Status>) -> Result<i32, String> {
 
 /// The manifest of the temporary pod of a plan.
 pub fn pod_manifest(plan: &Plan) -> serde_json::Value {
-    json!({
+    let mut manifest = json!({
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
@@ -197,7 +197,30 @@ pub fn pod_manifest(plan: &Plan) -> serde_json::Value {
                 "tty": plan.interactive,
             }],
         },
-    })
+    });
+    // What the automation adds to the pod. Nothing is written for what
+    // it leaves out, so the cluster's defaults hold.
+    if let Some(options) = &plan.pod_options {
+        let spec = &mut manifest["spec"];
+        if let Some(account) = &options.service_account {
+            spec["serviceAccountName"] = json!(account);
+        }
+        if let Some(node) = &options.node_name {
+            spec["nodeName"] = json!(node);
+        }
+        if !options.node_selector.is_empty() {
+            spec["nodeSelector"] = json!(options.node_selector);
+        }
+        // The variables are written as Kubernetes reads them.
+        let container = &mut spec["containers"][0];
+        if !options.env.is_empty() {
+            container["env"] = json!(options.env);
+        }
+        if !options.env_from.is_empty() {
+            container["envFrom"] = json!(options.env_from);
+        }
+    }
+    manifest
 }
 
 /// The patch that adds the debug container of a plan to its pod.
@@ -367,6 +390,9 @@ mod tests {
         assert_eq!(container["image"], "busybox:1.36");
         assert_eq!(container["command"], json!(["nslookup", "kubernetes.default"]));
         assert_eq!((container["stdin"].clone(), container["tty"].clone()), (json!(false), json!(false)));
+        let spec = manifest["spec"].as_object().unwrap();
+        assert_eq!(spec.keys().collect::<Vec<_>>(), ["restartPolicy", "containers"], "nothing else unless asked for");
+        assert_eq!(container.as_object().unwrap().len(), 5, "no env unless asked for");
         let typed: Result<Pod, _> = serde_json::from_value(manifest);
         assert!(typed.is_ok());
 
@@ -380,6 +406,65 @@ mod tests {
         let added = &patch["spec"]["ephemeralContainers"][0];
         assert_eq!(added["targetContainerName"], "web", "it sees the processes of the pod's container");
         assert_eq!((added["stdin"].clone(), added["tty"].clone()), (json!(true), json!(true)));
+    }
+
+    #[test]
+    fn the_pod_gets_the_service_account_the_environment_and_the_node_of_the_automation() {
+        let automation = Automation::parse(
+            r#"
+name: Migration
+mode: pod
+image: busybox:1.36
+command: [env]
+pod:
+  serviceAccount: migrator
+  nodeName: worker-2
+  nodeSelector: { kubernetes.io/arch: amd64 }
+  env:
+    - { name: PGHOST, value: "db.{{ cluster.context }}" }
+    - name: PGPASSWORD
+      valueFrom: { secretKeyRef: { name: db-credentials, key: password } }
+    - name: LEVEL
+      valueFrom: { configMapKeyRef: { name: app, key: level } }
+  envFrom:
+    - secretRef: { name: migrate-secrets }
+    - configMapRef: { name: migrate-config }
+      prefix: APP_
+"#,
+        )
+        .unwrap();
+        let manifest = pod_manifest(&automation.plan(None, "lab", &BTreeMap::new()).unwrap());
+        let spec = &manifest["spec"];
+        assert_eq!(spec["serviceAccountName"], "migrator");
+        assert_eq!(spec["nodeName"], "worker-2");
+        assert_eq!(spec["nodeSelector"], json!({"kubernetes.io/arch": "amd64"}));
+        let container = &spec["containers"][0];
+        assert_eq!(
+            container["env"],
+            json!([
+                {"name": "PGHOST", "value": "db.lab"},
+                {"name": "PGPASSWORD", "valueFrom": {"secretKeyRef": {"name": "db-credentials", "key": "password"}}},
+                {"name": "LEVEL", "valueFrom": {"configMapKeyRef": {"name": "app", "key": "level"}}},
+            ])
+        );
+        assert_eq!(
+            container["envFrom"],
+            json!([
+                {"secretRef": {"name": "migrate-secrets"}},
+                {"configMapRef": {"name": "migrate-config"}, "prefix": "APP_"},
+            ])
+        );
+        // It is a Pod as Kubernetes types it, with every reference where it belongs.
+        let typed: Pod = serde_json::from_value(manifest).unwrap();
+        let spec = typed.spec.unwrap();
+        assert_eq!(spec.service_account_name.as_deref(), Some("migrator"));
+        let main = &spec.containers[0];
+        let env = main.env.as_ref().unwrap();
+        assert_eq!(env[1].value_from.as_ref().unwrap().secret_key_ref.as_ref().unwrap().key, "password");
+        assert_eq!(env[2].value_from.as_ref().unwrap().config_map_key_ref.as_ref().unwrap().name, "app");
+        let from = main.env_from.as_ref().unwrap();
+        assert_eq!(from[0].secret_ref.as_ref().unwrap().name, "migrate-secrets");
+        assert_eq!(from[1].prefix.as_deref(), Some("APP_"));
     }
 
     #[test]

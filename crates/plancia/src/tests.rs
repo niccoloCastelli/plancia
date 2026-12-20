@@ -895,8 +895,8 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::OpenLogs(..)
         | Effect::OpenShell(..)
         | Effect::FocusFilter => {}
-        Effect::Automate(name, target) => {
-            let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, target)));
+        Effect::Automate(name, targets) => {
+            let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)));
         }
         Effect::FetchForEdit(kind, key) => {
             let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
@@ -4486,6 +4486,83 @@ fn an_automation_runs_on_the_selected_pod_from_its_menu() {
     let run = tab.automations.live().unwrap();
     assert_eq!(run.plan.command, ["nslookup", "-retry=3", "example.org"]);
     assert_eq!(run.plan.params["host"], "example.org");
+}
+
+/// An automation runs on several selected rows at once: the menu offers
+/// what applies to all of them, the question names them, and each gets a
+/// run of its own, a few at a time, under one head in the list of runs.
+#[test]
+fn an_automation_runs_on_every_selected_pod_each_with_its_own_run() {
+    use crate::automations::{Ask, Event, Shown, View};
+    use crate::browser::Command;
+    use iced::keyboard::{Key, Modifiers};
+    use plancia_automation::batch::State;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let dir = tempfile::tempdir().unwrap();
+    let tail = "name: Tail\nappliesTo: [Deployment]\nmode: local\ncommand: kubectl logs deploy/{{ resource.name }}\n";
+    let labelled = "name: Only web\nappliesTo: [Pod]\nmatchLabels: { no-such-label: x }\nmode: exec\ncommand: env\n";
+    let files = [("environment.yaml", ENVIRONMENT), ("tail.yaml", tail), ("web.yaml", labelled)];
+    with_automations(&mut app, id, dir.path(), &files);
+
+    // Eight pods selected: the menu has what applies to all of them, with
+    // the dots of something that asks first.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let _ = app.update(Message::SetFilter(id, "payments".into()));
+    select_row(&runtime, &mut app, id, 0);
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Character("a".into()), Modifiers::CTRL, false)));
+    let pods: Vec<String> = list(&app, id).selected_rows().iter().map(|line| line.key.name.clone()).collect();
+    assert_eq!(pods.len(), 8);
+    let labels = menu_labels(&app, id);
+    assert!(labels.contains(&"Environment\u{2026}".to_string()), "{labels:?}");
+    assert!(!labels.iter().any(|label| label.starts_with("Tail") || label.starts_with("Only web")), "{labels:?}");
+
+    // It asks first, naming the pods; nothing runs yet.
+    let position = app.tab(id).unwrap().browser.recipes.iter().position(|r| r.name == "Environment").unwrap();
+    act_on(&runtime, &mut app, id, Action::Run(Command::Automate(position as u16)));
+    assert!(matches!(&app.tab(id).unwrap().automations.ask, Some(Ask::Run { targets, .. }) if targets.len() == 8));
+    assert!(app.tab(id).unwrap().automations.runs.is_empty());
+    shows(
+        &app,
+        &[
+            "Run Environment",
+            "On 8 Pods, each with a run of its own",
+            "Up to 4 run at a time. One that fails does not stop the others.",
+            "Run on 8",
+            "$ sh -c env",
+        ],
+    );
+
+    // Confirmed: the Automations section shows the batch, four running.
+    let _ = app.update(Message::Automations(id, Event::Confirm));
+    let tab = app.tab(id).unwrap();
+    assert_eq!((tab.section, tab.automations.view), (Section::Automations, View::Runs));
+    let batch = &tab.automations.batches[0];
+    assert_eq!(tab.automations.shown, Some(Shown::Batch(batch.id.clone())));
+    assert_eq!(batch.state.summary().to_string(), "4 running, 4 waiting");
+    let planned: Vec<String> = tab.automations.runs.iter().rev().filter_map(|run| run.plan.pod.clone()).collect();
+    assert_eq!(planned, pods[..4], "the first four, in the order of the list");
+    shows(&app, &["Environment", "8 resources  \u{b7}  4 running, 4 waiting", "Stop all", "Waiting"]);
+    shows(
+        &app,
+        &["On 8 resources: 4 running, 4 waiting. Up to 4 run at a time; one that fails does not stop the others."],
+    );
+
+    // One that waits says so when it is opened.
+    let waiting = tab.automations.run_lines()[5].shown.clone();
+    let _ = app.update(Message::Automations(id, Event::Open(waiting)));
+    shows(&app, &["It waits for its turn: 4 run at a time. It starts when one ends."]);
+
+    // Stop all: nothing more starts, and the summary is said.
+    let batch = app.tab(id).unwrap().automations.batches[0].id.clone();
+    let _ = app.update(Message::Automations(id, Event::Open(Shown::Batch(batch.clone()))));
+    let _ = app.update(Message::Automations(id, Event::StopBatch(batch)));
+    let tab = app.tab(id).unwrap();
+    assert_eq!(tab.automations.runs.len(), 4);
+    assert!(tab.automations.batches[0].state.is_done());
+    assert_eq!(tab.automations.run_lines()[0].state, State::Stopped);
+    shows(&app, &["Environment on 8 resources: 8 stopped.", "On 8 resources: 8 stopped.", "Stopped"]);
 }
 
 /// Automations are written in the app, copied to another cluster or to

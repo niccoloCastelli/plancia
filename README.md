@@ -106,7 +106,12 @@ Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
   cluster or for one, and copied between clusters with one action. They
   are in the menu of the rows they apply to; a run is a terminal, and
   every run is recorded with its values, its exit code and what it wrote.
-  The folder is `~/.config/plancia/automations/`, so it can be kept in Git.
+  With several rows selected an automation runs on each, four at a time,
+  each with its own output and state and one summary for all. A temporary
+  Pod can be given a service account, environment variables (also from a
+  Secret or a ConfigMap) and a node. The folder is
+  `~/.config/plancia/automations/`, so it can be kept in Git; the format
+  is in [docs/automations.md](docs/automations.md).
 
 - Where a cluster runs Prometheus, the cluster page and the side panel of a
   Node, a Pod or a workload show the last 24 hours of CPU and memory.

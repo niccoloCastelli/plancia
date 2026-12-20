@@ -152,7 +152,9 @@ An automation is a saved, parameterised command recipe that can be run again on 
 
 - Automations are YAML files in `~/.config/plancia/automations/`, so they can be kept in Git and shared. That folder holds global automations, which are available in every cluster. An automation can instead be scoped to one cluster, in which case it lives in a folder for that cluster context and shows only there. The automation list marks each entry as global or per cluster, and one action copies an automation to another cluster, promotes it to global, or copies its YAML to the clipboard for pasting elsewhere. When a cluster automation has the same name as a global one, the cluster version wins.
 - Parameters are typed inputs with defaults taken from the selected resource, such as its name, namespace, labels or a container name.
-- An automation declares which kinds it applies to and then appears in the context menu of those resources and in the command palette.
+- An automation declares which kinds it applies to and then appears in the context menu of those resources and, once the command palette exists (M9), in the command palette.
+- With several rows selected, the menu offers the automations that apply to all of them. Each resource gets a run of its own, a few at a time, with its own recorded output and state, and one summary for the whole.
+- A temporary pod can be given a service account, environment variables (written in the file, or read from a Secret or a ConfigMap) and a node to run on.
 - Output streams to a terminal panel. Every run is recorded with its parameters, exit code and output.
 - An automation marked destructive asks for confirmation and shows the fully resolved command first.
 
@@ -167,6 +169,8 @@ params:
 command: ["psql", "-U", "postgres", "{{ params.database }}"]
 interactive: true
 ```
+
+Every field of the file, with more examples, is in [automations.md](automations.md).
 
 ### Argo CD view
 
@@ -212,9 +216,9 @@ Development runs in ten milestones, each ending in something usable and each wit
 | M4 Cluster status | Health checks, capacity against requests, limits and usage, in-memory history, problems list, top consumers | The cluster page loads in under 2 s and matches `kubectl top` |
 | M5 Helm | Release decoding, list, detail, revision diff, resource tree, rollback, uninstall and upgrade through the CLI | A release can be inspected without `helm` installed and rolled back with it |
 | M6 Argo CD | Applications, ApplicationSets and projects, resource tree, sync, refresh, terminate, rollback | An out-of-sync Application can be found, synced and watched to healthy |
-| M7 Automations | File format, parameters, four run modes, global and per-cluster scope with copy between clusters, context menu and palette entries, run history, editor | A saved automation runs on a selected Pod with one action |
+| M7 Automations | File format, parameters, four run modes, global and per-cluster scope with copy between clusters, context menu entries (palette entries come with the palette, in M9), run history, editor | A saved automation runs on a selected Pod with one action |
 | M8 Prometheus | Prometheus endpoint per cluster in settings, auto-detection of an in-cluster Prometheus through a port-forward, history charts for cluster, node, workload and pod from Prometheus queries, fallback to in-memory samples | With Prometheus configured, the cluster page and pod details show at least 24 hours of CPU and memory history |
-| M9 Release 1.0 | Settings, keyboard shortcuts, command palette polish, performance budget checks in CI, packaging for Linux and then macOS, user documentation | The performance targets hold on a real cluster and an installable package exists |
+| M9 Release 1.0 | Settings, keyboard shortcuts, command palette with the automations in it, performance budget checks in CI, packaging for Linux and then macOS, user documentation | The performance targets hold on a real cluster and an installable package exists |
 
 ### Status
 
@@ -343,7 +347,19 @@ M0 to M8 are done (20 December 2026). M9, the 1.0 release, is next.
 - **The history** is one JSON file for each run in `runs/` beside the settings: automation, cluster, resource, values, command, start and end, exit code or error, and the last 256 kB of what it wrote as plain text. The newest 200 are kept. An interactive local command has the terminal to itself, so only its exit code is recorded.
 - **The Automations section** has the library (name, how it runs, on what, where it is available, description) and the runs. An automation opens in a side panel as YAML that is checked while it is typed, with Run (for those that need no resource), Save, Copy to (every cluster, or one cluster of the catalog), Copy YAML and Delete. New starts from a template; Paste makes one from YAML on the clipboard. Automations that apply to a resource are in the menu of its row, after the operations.
 - **Tests.** The format, the folders, the history and the kubeconfig copy are unit tests; the app's part is tested against the fake API server (which runs nothing); the three ways of running in a cluster are in `crates/plancia-automation/tests/live.rs` against a real one when `PLANCIA_LIVE_CONTEXT` is set.
-- **Not in M7.** The command palette does not exist yet (Ctrl+K is reserved for it), so automations are not in it; they will be when it is built in M9. Automations run on one resource, not on a selection of several. A temporary pod takes only an image and a command: no service account, node, volumes or environment yet.
+- **Not in M7.** The command palette does not exist yet (Ctrl+K is reserved for it), so automations are not in it. Decided by Niccolo on 20 December 2026: nothing is built for it now, and automations join the command palette when it is built in M9. A temporary pod takes no volumes.
+
+### Decisions made after M7
+
+Niccolo's answers of 20 December 2026 to what M7 left open. The file format is described in [automations.md](automations.md).
+
+- **An automation runs on several resources at once.** With several rows selected in a list, the menu offers the automations that apply to every one of them, by kind and by `matchLabels`; an object selected on two lines of the tree counts once. On several resources the question is always asked, also by an automation that asks nothing on one: it names the resources (eight, then a count) and shows the command for the first.
+- **Each resource gets a run of its own**: its own plan, terminal and record, so its output is recorded apart from the others'. A value left as it is offered is worked out for each resource (a default of `{{ resource.name }}`, the first container of each pod); a value the user changes is the same for all.
+- **Four run at a time** (`batch::CONCURRENCY`); the others wait and start as runs end, in the order of the list. Each run is a process, a terminal and a connection to the cluster, and in the cluster a pod or an exec the API server carries, so a selection of hundreds must not start at once. A run that fails, and a resource the command cannot be worked out for, do not stop the others.
+- **What shows.** The runs of one start are listed under one head in the Runs view, with the summary ("5 succeeded, 1 failed, 2 running") and a state for the whole: running until all are over, then failed if any failed, stopped if any was stopped, else succeeded. Under it each resource has its line with its state (waiting, running, succeeded, failed, stopped), which opens its terminal or its record. The head opens the list of the resources with Stop all, which stops the runs and gives up those that wait. A notice says the summary when all are over. The order (`plancia-automation/src/batch.rs`) starts nothing itself and has no clock, so it is tested whole. Records carry the id of their batch, so the history lists them together on another day too.
+- **A temporary pod takes more than an image and a command.** Under `pod`, all optional: `serviceAccount`, `env` (a `value`, or a `valueFrom` with `secretKeyRef` or `configMapKeyRef`), `envFrom` (`secretRef` or `configMapRef`, with an optional `prefix`), `nodeName` and `nodeSelector`, named and shaped as in a Pod, and filled in like the command (`{{ resource.name }}` as the node of a Node, for example). Without `pod` the manifest is what it was. Mistakes are said when the file is read: `pod` outside `mode: pod`, an empty or repeated variable name, a variable with both a value and a source, a source or an `envFrom` entry that names none or both of its two kinds, a missing name or key. Whether the account, the Secret, the ConfigMap or the node exist is the cluster's to say; a pod that cannot start fails the run with the cluster's reason and is removed. A Secret's values never pass through Plancia.
+- **Tests.** The format, the validation and the order of a batch are unit tests, and the examples of `automations.md` are parsed by one. The second test of `crates/plancia-automation/tests/live.rs` starts a temporary pod with a service account, variables of all four kinds and a node on a real cluster when `PLANCIA_LIVE_CONTEXT` is set; it was run against k3s 1.31 in a container, where an automation was also run on eight pods at once from the app.
+- **Not yet.** Volumes and resource requests for a temporary pod, the same options for a debug container, running again a whole batch from the Runs view, and a choice of how many run at a time.
 
 ### Decisions made in M8
 

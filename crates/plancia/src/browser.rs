@@ -1042,8 +1042,8 @@ pub enum Effect {
     OpenShell(String, ObjKey, String),
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
-    /// Run the automation of this name on this object.
-    Automate(String, plancia_automation::Target),
+    /// Run the automation of this name on these objects.
+    Automate(String, Vec<plancia_automation::Target>),
 }
 
 /// Something the user did in the browser of a cluster tab, beyond what
@@ -1854,24 +1854,36 @@ impl Browser {
         .collect()
     }
 
-    /// The one selected object as an automation sees it: its kind, name,
-    /// labels and, for a pod, its containers.
-    pub fn automation_target(&self) -> Option<plancia_automation::Target> {
-        let line = self.list.as_ref()?.only_selected()?;
-        let containers = match line.kind.is("", "Pod") {
-            true => line.object.data["spec"]["containers"]
-                .as_array()
-                .map(|containers| containers.iter().filter_map(|c| c["name"].as_str().map(str::to_string)).collect())
-                .unwrap_or_default(),
-            false => Vec::new(),
-        };
-        Some(plancia_automation::Target {
-            kind: line.kind.kind.clone(),
-            name: line.key.name.clone(),
-            namespace: line.key.namespace.clone(),
-            labels: line.object.metadata.labels.clone().unwrap_or_default(),
-            containers,
-        })
+    /// The selected objects as an automation sees them, in the order of
+    /// the list: kind, name, labels and, for a pod, its containers. An
+    /// object selected on two lines of the tree counts once.
+    pub fn automation_targets(&self) -> Vec<plancia_automation::Target> {
+        let mut targets: Vec<plancia_automation::Target> = Vec::new();
+        for line in self.list.iter().flat_map(|list| list.selected_rows()) {
+            let containers = match line.kind.is("", "Pod") {
+                true => line.object.data["spec"]["containers"]
+                    .as_array()
+                    .map(|containers| {
+                        containers.iter().filter_map(|c| c["name"].as_str().map(str::to_string)).collect()
+                    })
+                    .unwrap_or_default(),
+                false => Vec::new(),
+            };
+            let target = plancia_automation::Target {
+                kind: line.kind.kind.clone(),
+                name: line.key.name.clone(),
+                namespace: line.key.namespace.clone(),
+                labels: line.object.metadata.labels.clone().unwrap_or_default(),
+                containers,
+            };
+            let same = |held: &plancia_automation::Target| {
+                held.kind == target.kind && held.name == target.name && held.namespace == target.namespace
+            };
+            if !targets.iter().any(same) {
+                targets.push(target);
+            }
+        }
+        targets
     }
 
     /// The rows of the context menu, in their fixed order.
@@ -1918,21 +1930,21 @@ impl Browser {
             };
             items.push(MenuItem::action(operation.verb(), Command::Do(operation)).with_icon(Icon::by_name(icon)));
         }
-        // The automations that apply to the one selected object.
-        if let Some(target) = self.automation_target() {
-            let applying =
-                self.recipes.iter().enumerate().filter(|(_, recipe)| recipe.applies(&target.kind, &target.labels));
-            for (count, (at, recipe)) in applying.enumerate() {
-                if count == 0 && !matches!(items.last(), Some(MenuItem::Separator)) {
-                    items.push(MenuItem::Separator);
-                }
-                // Three dots where it asks something first.
-                let label = match recipe.destructive || !recipe.params.is_empty() {
-                    true => format!("{}\u{2026}", recipe.name),
-                    false => recipe.name.clone(),
-                };
-                items.push(MenuItem::action(label, Command::Automate(at as u16)).with_icon(Icon::by_name("workflow")));
+        // The automations that apply to everything selected. On several
+        // objects each gets a run of its own.
+        let chosen = self.automation_targets();
+        let applying = self.recipes.iter().enumerate().filter(|(_, recipe)| recipe.applies_to_all(&chosen));
+        for (count, (at, recipe)) in applying.enumerate() {
+            if count == 0 && !matches!(items.last(), Some(MenuItem::Separator)) {
+                items.push(MenuItem::Separator);
             }
+            // Three dots where it asks something first, as it always
+            // does on several objects.
+            let label = match recipe.destructive || !recipe.params.is_empty() || chosen.len() > 1 {
+                true => format!("{}\u{2026}", recipe.name),
+                false => recipe.name.clone(),
+            };
+            items.push(MenuItem::action(label, Command::Automate(at as u16)).with_icon(Icon::by_name("workflow")));
         }
         if !matches!(items.last(), Some(MenuItem::Separator)) {
             items.push(MenuItem::Separator);
@@ -2160,8 +2172,10 @@ impl Browser {
                 let title = crate::dock::title(&line.key.name, Some(&container), containers.len());
                 Effect::OpenShell(title, line.key.clone(), container)
             }
-            Command::Automate(at) => match (self.recipes.get(at as usize), self.automation_target()) {
-                (Some(recipe), Some(target)) => Effect::Automate(recipe.name.clone(), target),
+            Command::Automate(at) => match (self.recipes.get(at as usize), self.automation_targets()) {
+                (Some(recipe), targets) if recipe.applies_to_all(&targets) => {
+                    Effect::Automate(recipe.name.clone(), targets)
+                }
                 _ => Effect::None,
             },
             Command::Scale => {
