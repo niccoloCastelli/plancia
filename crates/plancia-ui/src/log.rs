@@ -55,6 +55,8 @@ pub struct Line<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scrolled {
     pub offset: f32,
+    /// How far the view is scrolled sideways.
+    pub sideways: f32,
     pub viewport: f32,
     pub at_end: bool,
 }
@@ -117,6 +119,43 @@ pub struct Selecting<'a, M> {
     pub on_pick: Box<dyn Fn(Pick) -> M + 'a>,
     /// The button was released while `dragging`.
     pub on_release: M,
+    /// How far the view is scrolled sideways, as last reported.
+    pub sideways: f32,
+    /// Where the selection reaches now, as a line of the view and a byte
+    /// of it: a pick of the same place is not told again.
+    pub reach: Option<(usize, usize)>,
+    /// How fast the view scrolls by itself while the pointer is held at
+    /// or past an edge with the button down, sideways and down (negative
+    /// to the left and up), as the application was last told.
+    pub scrolling: (i8, i8),
+    /// The pointer came to an edge, went further past it, or came back:
+    /// the view should now scroll this fast. The application scrolls on
+    /// a timer of its own, so the view moves while the pointer is still.
+    pub on_scrolling: Box<dyn Fn((i8, i8)) -> M + 'a>,
+}
+
+/// The edge of the view where a drag starts to scroll it, and how far
+/// past it the pointer goes for each step of speed.
+pub const EDGE: f32 = 16.0;
+pub const EDGE_STEP: f32 = 24.0;
+/// The fastest the view scrolls by itself, in steps.
+pub const EDGE_FASTEST: i8 = 8;
+
+/// How fast a view with these bounds scrolls by itself with the pointer
+/// at `point` and the button down: nothing inside, one step within
+/// [`EDGE`] of an edge, and one more for every [`EDGE_STEP`] past it.
+/// Wrapped lines do not scroll sideways.
+pub fn edge_speed(point: Point, bounds: Rectangle, wrap: bool) -> (i8, i8) {
+    let along = |at: f32, start: f32, length: f32| -> i8 {
+        let (before, after) = (start + EDGE - at, at - (start + length - EDGE));
+        let past = before.max(after);
+        if past <= 0.0 {
+            return 0;
+        }
+        let speed = (1.0 + ((past - EDGE).max(0.0) / EDGE_STEP).floor()).min(f32::from(EDGE_FASTEST)) as i8;
+        if before > after { -speed } else { speed }
+    };
+    (if wrap { 0 } else { along(point.x, bounds.x, bounds.width) }, along(point.y, bounds.y, bounds.height))
 }
 
 /// The byte range of the word around `offset` in `text`: letters, digits
@@ -189,9 +228,27 @@ pub fn log_view<'a, M: Clone + 'a>(
     on_scroll: impl Fn(Scrolled) -> M + Clone + 'a,
     selecting: Option<Selecting<'a, M>>,
 ) -> Element<'a, M> {
-    let (range, dragging, on_pick, on_release) = match selecting {
-        Some(Selecting { range, dragging, on_pick, on_release }) => {
-            (Some(range), dragging, Some(std::rc::Rc::new(on_pick)), Some(on_release))
+    let line = std::rc::Rc::new(line);
+    let (range, dragging, on_pick, edge) = match selecting {
+        Some(Selecting { range, dragging, on_pick, on_release, sideways, reach, scrolling, on_scrolling }) => {
+            let on_pick: OnPick<'a, M> = std::rc::Rc::new(on_pick);
+            // The place in the text under a point of the view, for the
+            // pointer at or past an edge, where no line hears it. Lines
+            // that wrap have no height known here: they are left out.
+            let at_point: Option<AtPoint<'a>> = (!wrap && lines > 0).then(|| {
+                let line = line.clone();
+                Box::new(move |point: Point, view: Size| {
+                    let furthest = (lines as f32 * CODE_LINE_HEIGHT + 2.0 * SPACE_2 - view.height).max(0.0);
+                    let down = point.y + offset.clamp(0.0, furthest) - SPACE_2;
+                    let at = ((down / CODE_LINE_HEIGHT).floor().max(0.0) as usize).min(lines - 1);
+                    let along = Point::new(point.x + sideways - SPACE_3, CODE_LINE_HEIGHT / 2.0);
+                    let offset = offset_at(&line(at).whole(), false, f32::INFINITY, along);
+                    Some(Pick { line: at, offset, kind: PickKind::Extend })
+                }) as AtPoint<'a>
+            });
+            let edge =
+                Edge { dragging, wrap, reach, scrolling, on_release, on_scrolling, on_pick: on_pick.clone(), at_point };
+            (Some(range), dragging, Some(on_pick), Some(edge))
         }
         None => (None, false, None, None),
     };
@@ -250,6 +307,7 @@ pub fn log_view<'a, M: Clone + 'a>(
             let (offset, height) = (viewport.absolute_offset().y, viewport.bounds().height);
             on_scroll(Scrolled {
                 offset,
+                sideways: viewport.absolute_offset().x,
                 viewport: height,
                 at_end: offset + height >= viewport.content_bounds().height - 2.0,
             })
@@ -285,11 +343,14 @@ pub fn log_view<'a, M: Clone + 'a>(
             .into()
     });
     let framed = container(body).width(Length::Fill).height(Length::Fill).style(style::code_frame(theme));
-    match on_release {
-        Some(on_release) => Element::new(Released { content: framed.into(), dragging, on_release }),
+    match edge {
+        Some(edge) => Element::new(Released { content: framed.into(), edge }),
         None => framed.into(),
     }
 }
+
+/// Says which place in the text is under a point of a view of a size.
+type AtPoint<'a> = Box<dyn Fn(Point, Size) -> Option<Pick> + 'a>;
 
 /// What a line calls with a pick; every line in view shares it.
 type OnPick<'a, M> = std::rc::Rc<Box<dyn Fn(Pick) -> M + 'a>>;
@@ -439,8 +500,22 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Row<'_, M> {
 /// by then while the button is down after a press in the text.
 struct Released<'a, M> {
     content: Element<'a, M>,
+    edge: Edge<'a, M>,
+}
+
+/// What the view does around its lines while text is selected: it hears
+/// the release, and at its edges it asks to be scrolled and says where
+/// the selection reaches, since the lines hear nothing of a pointer that
+/// is outside the view.
+struct Edge<'a, M> {
     dragging: bool,
+    wrap: bool,
+    reach: Option<(usize, usize)>,
+    scrolling: (i8, i8),
     on_release: M,
+    on_scrolling: Box<dyn Fn((i8, i8)) -> M + 'a>,
+    on_pick: OnPick<'a, M>,
+    at_point: Option<AtPoint<'a>>,
 }
 
 impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Released<'_, M> {
@@ -504,10 +579,37 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Released<'_, M> {
     ) {
         self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
         // After the lines: the release of a click follows its press.
+        let (edge, bounds) = (&self.edge, layout.bounds());
         if matches!(event, Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)))
-            && (self.dragging || cursor.is_over(layout.bounds()))
+            && (edge.dragging || cursor.is_over(bounds))
         {
-            shell.publish(self.on_release.clone());
+            shell.publish(edge.on_release.clone());
+        }
+        let Some(position) = cursor.position().filter(|_| edge.dragging) else { return };
+        // At an edge or past it the view scrolls: faster the further out.
+        let wanted = edge_speed(position, bounds, edge.wrap);
+        let moved = matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }));
+        if moved && wanted != edge.scrolling {
+            shell.publish((edge.on_scrolling)(wanted));
+        }
+        // There, the selection reaches to the text nearest the pointer:
+        // when the pointer moves outside the view, and after every step
+        // the view scrolled under a pointer that is held still.
+        let outside = !cursor.is_over(bounds);
+        let scrolled = matches!(event, Event::Window(iced::window::Event::RedrawRequested(_)))
+            && (edge.scrolling != (0, 0) || outside);
+        if ((moved && outside) || scrolled)
+            && let Some(at_point) = &edge.at_point
+        {
+            let inside = Point::new(
+                position.x.clamp(bounds.x, bounds.x + bounds.width) - bounds.x,
+                position.y.clamp(bounds.y, bounds.y + bounds.height - 1.0) - bounds.y,
+            );
+            if let Some(pick) =
+                at_point(inside, bounds.size()).filter(|pick| Some((pick.line, pick.offset)) != edge.reach)
+            {
+                shell.publish((edge.on_pick)(pick));
+            }
         }
     }
 

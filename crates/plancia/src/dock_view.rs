@@ -187,6 +187,10 @@ impl App {
                 dragging: logs.dragging,
                 on_pick: Box::new(move |pick| log(Log::Pick(pick))),
                 on_release: log(Log::Release),
+                sideways: logs.sideways,
+                reach: logs.reach(),
+                scrolling: logs.scrolling,
+                on_scrolling: Box::new(move |speed| log(Log::Edge(speed))),
             }),
         );
         column![head, view]

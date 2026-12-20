@@ -8,6 +8,11 @@ use plancia_core::{LogLine, LogOptions, ObjKey};
 pub const MAX_LINES: usize = 10_000;
 /// How many of the oldest lines go at once.
 const DROP: usize = 2_000;
+/// How often a view scrolls while the pointer is held at an edge with the
+/// button down, in milliseconds, and by how many pixels for each step of
+/// speed: from 200 to 1,600 pixels a second.
+pub const AUTO_SCROLL_EVERY: u64 = 30;
+pub const AUTO_SCROLL_STEP: f32 = 6.0;
 /// The most containers read together.
 pub const MAX_SOURCES: usize = 20;
 
@@ -44,6 +49,12 @@ pub enum Event {
     Pick(plancia_ui::log::Pick),
     /// The button was released after a press in the text.
     Release,
+    /// With the button down the pointer came to an edge of the view,
+    /// went further past it or came back: scroll this fast, sideways and
+    /// down, in steps.
+    Edge((i8, i8)),
+    /// The timer of a view that scrolls by itself fired.
+    AutoScroll,
     /// Select every line that shows.
     SelectAll,
     /// Copy the selected text.
@@ -101,6 +112,11 @@ pub struct Logs {
     /// The button is down after a press in the text: the view stays
     /// where it is, and a move of the pointer extends the selection.
     pub dragging: bool,
+    /// How far the view is scrolled sideways.
+    pub sideways: f32,
+    /// How fast the view scrolls by itself, sideways and down, while the
+    /// pointer is held at an edge with the button down.
+    pub scrolling: (i8, i8),
 }
 
 impl Logs {
@@ -124,6 +140,8 @@ impl Logs {
             failures: Vec::new(),
             selection: None,
             dragging: false,
+            sideways: 0.0,
+            scrolling: (0, 0),
         }
     }
 
@@ -147,6 +165,22 @@ impl Logs {
     fn unselect(&mut self) {
         self.selection = None;
         self.dragging = false;
+        self.scrolling = (0, 0);
+    }
+
+    /// Where the selection reaches now, as a shown line and a byte of it.
+    pub fn reach(&self) -> Option<(usize, usize)> {
+        let cursor = self.selection?.cursor;
+        let position = self.shown.binary_search(&cursor.line).ok()?;
+        Some((position, cursor.offset))
+    }
+
+    /// How far the view should scroll now by itself, sideways and down,
+    /// in pixels: nothing unless the button is down at an edge.
+    pub fn auto_scroll(&self) -> Option<(f32, f32)> {
+        let (across, down) = self.scrolling;
+        (self.dragging && self.scrolling != (0, 0))
+            .then(|| (f32::from(across) * AUTO_SCROLL_STEP, f32::from(down) * AUTO_SCROLL_STEP))
     }
 
     fn matches(&self, line: &LogLine) -> bool {
@@ -210,6 +244,7 @@ impl Logs {
             });
             if self.selection.is_none() {
                 self.dragging = false;
+                self.scrolling = (0, 0);
             }
         }
     }
@@ -344,6 +379,7 @@ impl Logs {
         match event {
             Event::Scrolled(scrolled) => {
                 self.offset = scrolled.offset;
+                self.sideways = scrolled.sideways;
                 // Leaving the end stops following; coming back resumes it.
                 self.follow = scrolled.at_end;
                 false
@@ -380,8 +416,15 @@ impl Logs {
                 self.pick(pick);
                 false
             }
+            Event::Edge(speed) => {
+                self.scrolling = if self.dragging { speed } else { (0, 0) };
+                false
+            }
+            // The dock scrolls the view; nothing changes here.
+            Event::AutoScroll => false,
             Event::Release => {
                 self.dragging = false;
+                self.scrolling = (0, 0);
                 // A press that went nowhere selects nothing.
                 if self.selection.is_some_and(|selection| selection.anchor == selection.cursor) {
                     self.selection = None;
@@ -552,7 +595,9 @@ mod tests {
     fn following_stops_when_the_end_leaves_the_view() {
         let mut logs = Logs::new(vec![source("web-a", "main"), source("web-a", "proxy"), source("web-b", "main")]);
         assert!(logs.follow);
-        let scrolled = |offset, at_end| Event::Scrolled(plancia_ui::log::Scrolled { offset, viewport: 300.0, at_end });
+        let scrolled = |offset, at_end| {
+            Event::Scrolled(plancia_ui::log::Scrolled { offset, sideways: 0.0, viewport: 300.0, at_end })
+        };
         logs.update(scrolled(120.0, false));
         assert!(!logs.follow && logs.offset == 120.0);
         logs.update(scrolled(900.0, true));

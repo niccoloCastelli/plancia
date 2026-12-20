@@ -127,6 +127,8 @@ pub enum Effect {
     FocusShell(iced::widget::Id),
     /// Put this text on the clipboard.
     Copy(String),
+    /// Scroll the log on screen by this much, sideways and down.
+    ScrollLog(f32, f32),
 }
 
 /// The tabs of one cluster. Its height is the app's, shared by every
@@ -289,6 +291,12 @@ impl Dock {
                 };
                 match event {
                     logs::Event::Copy => return Effect::Copy(logs.text()),
+                    logs::Event::AutoScroll => {
+                        return match logs.auto_scroll().filter(|_| on_screen) {
+                            Some((across, down)) => Effect::ScrollLog(across, down),
+                            None => Effect::None,
+                        };
+                    }
                     logs::Event::CopySelection => {
                         return logs.selected_text().map_or(Effect::None, Effect::Copy);
                     }
@@ -464,6 +472,44 @@ mod tests {
         assert_eq!(dock.update(Event::Logs(2, logs::Event::CopySelection), "dev"), Effect::Copy("1\nb".into()));
         assert_eq!(dock.log_items(2, 0, vec![line("b4")]), Effect::FollowLog, "released: it follows again");
         assert_eq!(dock.update(Event::Logs(2, logs::Event::CopySelection), "dev"), Effect::Copy("1\nb".into()));
+
+        // With the button down at an edge of the view, every tick of the
+        // timer scrolls the log on screen, for as long as the pointer is
+        // held there; the release ends it.
+        let log = |event| Event::Logs(2, event);
+        assert_eq!(dock.update(log(logs::Event::Edge((3, 0))), "dev"), Effect::None);
+        assert_eq!(dock.update(log(logs::Event::AutoScroll), "dev"), Effect::None, "no button is down");
+        dock.update(pick(0, 0, PickKind::Press), "dev");
+        dock.update(log(logs::Event::Edge((3, 0))), "dev");
+        for _ in 0..3 {
+            assert_eq!(dock.update(log(logs::Event::AutoScroll), "dev"), Effect::ScrollLog(18.0, 0.0));
+        }
+        dock.update(log(logs::Event::Edge((-2, 1))), "dev");
+        assert_eq!(dock.update(log(logs::Event::AutoScroll), "dev"), Effect::ScrollLog(-12.0, 6.0));
+        // The view tells how far it is scrolled, sideways too.
+        let scrolled = plancia_ui::log::Scrolled { offset: 36.0, sideways: 720.0, viewport: 200.0, at_end: false };
+        dock.update(log(logs::Event::Scrolled(scrolled)), "dev");
+        dock.update(pick(1, 2, PickKind::Extend), "dev");
+        let front = dock.tab(2).unwrap().logs().unwrap();
+        assert_eq!((front.sideways, front.reach()), (720.0, Some((1, 2))));
+        // Back inside the view it stops; so it does when the button is let go.
+        dock.update(log(logs::Event::Edge((0, 0))), "dev");
+        assert_eq!(dock.update(log(logs::Event::AutoScroll), "dev"), Effect::None);
+        dock.update(log(logs::Event::Edge((0, -4))), "dev");
+        assert_eq!(dock.update(log(logs::Event::AutoScroll), "dev"), Effect::ScrollLog(0.0, -24.0));
+        dock.update(log(logs::Event::Release), "dev");
+        assert_eq!(
+            dock.update(log(logs::Event::AutoScroll), "dev"),
+            Effect::None,
+            "released: the timer has nothing to do"
+        );
+        assert_eq!(dock.tab(2).unwrap().logs().unwrap().auto_scroll(), None);
+        // The selection made across the scroll is copied as it was made.
+        assert_eq!(dock.update(log(logs::Event::CopySelection), "dev"), Effect::Copy("b1\nb2".into()));
+        // A log in the background does not scroll the one on screen.
+        dock.update(Event::Logs(1, logs::Event::Pick(Pick { line: 0, offset: 0, kind: PickKind::Press })), "dev");
+        dock.update(Event::Logs(1, logs::Event::Edge((1, 1))), "dev");
+        assert_eq!(dock.update(Event::Logs(1, logs::Event::AutoScroll), "dev"), Effect::None);
 
         // After a reconnect every log starts over.
         dock.reconnect();

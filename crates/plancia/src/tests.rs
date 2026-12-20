@@ -3688,6 +3688,24 @@ fn text_of_a_log_is_selected_with_the_pointer_and_copied_with_the_keys() {
     let click = place(&app, "request 1 served", 2);
     pointer(&mut app, click, vec![press.clone(), release.clone()]);
     assert_eq!((selected(&app), front_log(&app, id).dragging), (None, false));
+    // A drag that goes past the right edge of the log asks it to scroll
+    // that way, faster the further out, and goes on reaching: here to the
+    // end of the short line beside the pointer. Letting go ends it.
+    pointer(&mut app, click, vec![press.clone()]);
+    let out = Point::new(1290.0, click.y);
+    pointer(&mut app, out, vec![Event::Mouse(mouse::Event::CursorMoved { position: out })]);
+    let logs = front_log(&app, id);
+    assert!(logs.scrolling.0 > 1 && logs.scrolling.1 == 0, "{:?}", logs.scrolling);
+    assert!(logs.auto_scroll().is_some_and(|(across, down)| across > 0.0 && down == 0.0));
+    assert_eq!(selected(&app).as_deref(), Some("quest 1 served"));
+    let under = Point::new(click.x, 900.0);
+    pointer(&mut app, under, vec![Event::Mouse(mouse::Event::CursorMoved { position: under })]);
+    assert!(front_log(&app, id).scrolling.1 > 0);
+    assert!(selected(&app).is_some_and(|text| text.lines().count() > 3));
+    pointer(&mut app, under, vec![release.clone()]);
+    let logs = front_log(&app, id);
+    assert_eq!((logs.dragging, logs.scrolling, logs.auto_scroll()), (false, (0, 0), None));
+    pointer(&mut app, click, vec![press.clone(), release.clone()]);
     // A double click takes a word; Ctrl+A everything that shows.
     pointer(&mut app, click, vec![press.clone(), release.clone(), press.clone(), release.clone()]);
     assert_eq!(selected(&app).as_deref(), Some("request"));

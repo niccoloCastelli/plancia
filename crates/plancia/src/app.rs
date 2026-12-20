@@ -535,6 +535,18 @@ impl App {
                 subs.push(Subscription::run_with(data, log_feed));
             }
         }
+        // A log whose text is being selected with the pointer held at an
+        // edge scrolls on a timer, so it moves while the pointer is still.
+        // The timer ends with the drag.
+        if let Some(tab) = self.active_tab()
+            && let Some(open) = tab.dock.active_tab().filter(|_| tab.dock.shows_content())
+            && open.logs().is_some_and(|logs| logs.auto_scroll().is_some())
+        {
+            let every = std::time::Duration::from_millis(crate::browser::logs::AUTO_SCROLL_EVERY);
+            subs.push(iced::time::every(every).with((tab.id, open.id)).map(|((id, dock), _)| {
+                Message::Dock(id, crate::dock::Event::Logs(dock, crate::browser::logs::Event::AutoScroll))
+            }));
+        }
         // The cluster page reads usage and readiness every few seconds.
         if let Some(tab) = self.active_tab().filter(|tab| tab.overview.is_some()) {
             let every = std::time::Duration::from_secs(crate::overview::POLL_SECONDS);
@@ -1721,6 +1733,8 @@ impl App {
                 _,
                 crate::browser::logs::Event::Scrolled(_)
                 | crate::browser::logs::Event::Release
+                | crate::browser::logs::Event::Edge(_)
+                | crate::browser::logs::Event::AutoScroll
                 | crate::browser::logs::Event::Pick(plancia_ui::log::Pick {
                     kind: plancia_ui::log::PickKind::Extend,
                     ..
@@ -1755,7 +1769,9 @@ impl App {
             // would show the ends of the lines instead of their starts.
             Effect::FollowLog if shown => operation::scroll_to(log_id(), AbsoluteOffset { x: None, y: Some(f32::MAX) }),
             Effect::FocusShell(terminal) if shown => iced_term::TerminalView::focus(terminal),
-            Effect::FollowLog | Effect::FocusShell(_) => Task::none(),
+            // A drag held at an edge of the log scrolls it under the pointer.
+            Effect::ScrollLog(x, y) if shown => operation::scroll_by(log_id(), AbsoluteOffset { x, y }),
+            Effect::FollowLog | Effect::FocusShell(_) | Effect::ScrollLog(..) => Task::none(),
         }
     }
 

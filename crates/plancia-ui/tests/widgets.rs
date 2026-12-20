@@ -185,8 +185,142 @@ fn small_log<'a>(
             dragging,
             on_pick: Box::new(|pick| pick),
             on_release: log::Pick { line: usize::MAX, offset: 1, kind: PickKind::Press },
+            sideways: 0.0,
+            reach: None,
+            scrolling: (0, 0),
+            on_scrolling: Box::new(|_| log::Pick { line: usize::MAX, offset: 2, kind: PickKind::Press }),
         }),
     )
+}
+
+/// What a log with long lines tells while text is selected in it.
+#[derive(Debug, Clone, PartialEq)]
+enum Told {
+    Pick(plancia_ui::log::Pick),
+    Release,
+    Scrolling((i8, i8)),
+    Scrolled,
+}
+
+/// A hundred lines of three hundred characters, scrolled as `at` says
+/// (sideways, down), with the button down and the view scrolling by
+/// itself at `scrolling`.
+fn long_log<'a>(at: (f32, f32), scrolling: (i8, i8), reach: Option<(usize, usize)>, wrap: bool) -> Element<'a, Told> {
+    use plancia_ui::log::{self, Line, Selecting};
+    static TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| "0123456789".repeat(30));
+    log::log_view(
+        Theme::dark(),
+        100,
+        |_| Line { clock: None, source: None, text: &TEXT },
+        300,
+        wrap,
+        at.1,
+        iced::widget::Id::new("log"),
+        |_| Told::Scrolled,
+        Some(Selecting {
+            range: Box::new(|_| None),
+            dragging: true,
+            on_pick: Box::new(Told::Pick),
+            on_release: Told::Release,
+            sideways: at.0,
+            reach,
+            scrolling,
+            on_scrolling: Box::new(Told::Scrolling),
+        }),
+    )
+}
+
+#[test]
+fn a_drag_held_at_an_edge_of_a_log_scrolls_it_and_reaches_further() {
+    use plancia_ui::log::{EDGE_FASTEST, Pick, PickKind, edge_speed};
+    let bounds = iced::Rectangle::new(iced::Point::ORIGIN, Size::new(1000.0, 640.0));
+    let speed = |x: f32, y: f32| edge_speed(iced::Point::new(x, y), bounds, false);
+    // Inside nothing scrolls; within 16 px of an edge one step; one more
+    // for every 24 px past it, up to the fastest.
+    assert_eq!(speed(500.0, 300.0), (0, 0));
+    assert_eq!((speed(990.0, 300.0), speed(1010.0, 300.0)), ((1, 0), (1, 0)));
+    assert_eq!((speed(1030.0, 300.0), speed(1100.0, 300.0)), ((2, 0), (5, 0)));
+    assert_eq!((speed(10.0, 300.0), speed(-30.0, 300.0)), ((-1, 0), (-2, 0)));
+    assert_eq!((speed(500.0, 630.0), speed(500.0, 700.0), speed(500.0, -10.0)), ((0, 1), (0, 3), (0, -1)));
+    assert_eq!(speed(9000.0, -9000.0), (EDGE_FASTEST, -EDGE_FASTEST));
+    assert_eq!(
+        edge_speed(iced::Point::new(1100.0, 700.0), bounds, true),
+        (0, 3),
+        "wrapped lines do not scroll sideways"
+    );
+
+    let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+    let redraw = || Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now()));
+    let release = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    // What the view tells when the pointer does this, without the scrolls.
+    let told = |view: Element<'_, Told>, at: iced::Point, events: Vec<Event>| -> Vec<Told> {
+        let mut ui = simulator(view);
+        ui.point_at(at);
+        let _ = ui.simulate(events);
+        ui.into_messages().filter(|told| *told != Told::Scrolled).collect()
+    };
+    // The place a pick names: lines are 18 px under 8 px of padding,
+    // characters 7.2 px after 12 px.
+    let extend = |told: &[Told]| -> (usize, usize) {
+        match told.iter().rev().find_map(|told| if let Told::Pick(pick) = told { Some(*pick) } else { None }) {
+            Some(Pick { line, offset, kind: PickKind::Extend }) => (line, offset),
+            other => panic!("no pick that extends: {other:?} in {told:?}"),
+        }
+    };
+    let near = |offset: usize, x: f32| (offset as f32 - x / 7.2).abs() <= 1.0;
+
+    // The pointer comes to the right edge: the view is asked to scroll.
+    let at = iced::Point::new(992.0, 100.0);
+    assert!(told(long_log((0.0, 0.0), (0, 0), None, false), at, vec![moved(at)]).contains(&Told::Scrolling((1, 0))));
+    // Past the edge: faster, and the selection reaches to the last
+    // character in view on the line beside the pointer.
+    let out = iced::Point::new(1100.0, 100.0);
+    let said = told(long_log((0.0, 0.0), (1, 0), None, false), out, vec![moved(out)]);
+    assert!(said.contains(&Told::Scrolling((5, 0))), "{said:?}");
+    let (line, offset) = extend(&said);
+    assert!(line == 5 && near(offset, 1000.0 - 12.0), "line {line}, byte {offset}");
+    // The pointer is held still out there; the view has scrolled 720 px
+    // on its timer and draws again: the selection reaches further,
+    // without a move of the pointer and without asking for the same speed.
+    let said = told(long_log((720.0, 0.0), (5, 0), Some((line, offset)), false), out, vec![redraw()]);
+    assert!(!said.iter().any(|told| matches!(told, Told::Scrolling(_))), "{said:?}");
+    let (line, further) = extend(&said);
+    assert!(line == 5 && near(further, 720.0 + 1000.0 - 12.0), "line {line}, byte {further}");
+    // Drawn again with nothing changed, nothing is told again.
+    assert_eq!(told(long_log((720.0, 0.0), (5, 0), Some((line, further)), false), out, vec![redraw()]), []);
+
+    // Past the left edge the view scrolls back, and the selection
+    // reaches to the first character in view.
+    let left = iced::Point::new(-30.0, 100.0);
+    let said = told(long_log((720.0, 0.0), (5, 0), Some((line, further)), false), left, vec![moved(left)]);
+    assert!(said.contains(&Told::Scrolling((-2, 0))), "{said:?}");
+    let (line, offset) = extend(&said);
+    assert!(line == 5 && near(offset, 720.0 - 12.0), "line {line}, byte {offset}");
+
+    // Under the view it scrolls down and reaches to the last line in
+    // view; above it, up and to the first.
+    let below = iced::Point::new(300.0, 700.0);
+    let said = told(long_log((0.0, 180.0), (0, 0), None, false), below, vec![moved(below)]);
+    assert!(said.contains(&Told::Scrolling((0, 3))), "{said:?}");
+    let (line, offset) = extend(&said);
+    assert!(line == 45 && near(offset, 300.0 - 12.0), "line {line}, byte {offset}");
+    let above = iced::Point::new(300.0, -10.0);
+    let said = told(long_log((0.0, 180.0), (0, 3), None, false), above, vec![moved(above)]);
+    assert!(said.contains(&Told::Scrolling((0, -1))), "{said:?}");
+    assert_eq!(extend(&said).0, 9);
+
+    // Back inside the view asks it to stop; the lines say where the
+    // pointer is, as they always do.
+    let inside = iced::Point::new(500.0, 100.0);
+    let said = told(long_log((720.0, 0.0), (5, 0), None, false), inside, vec![moved(inside)]);
+    assert!(said.contains(&Told::Scrolling((0, 0))), "{said:?}");
+    let (line, offset) = extend(&said);
+    assert!(line == 5 && near(offset, 500.0 - 12.0), "line {line}, byte {offset}: the test's view is not scrolled");
+    // The release is heard out there too.
+    assert!(told(long_log((0.0, 0.0), (5, 0), None, false), out, vec![release()]).contains(&Told::Release));
+    // Wrapped lines scroll up and down only.
+    let said = told(long_log((0.0, 0.0), (0, 0), None, true), iced::Point::new(1100.0, 700.0), vec![moved(out)]);
+    assert!(said.contains(&Told::Scrolling((0, 3))), "{said:?}");
 }
 
 #[test]
@@ -259,7 +393,8 @@ fn the_pointer_picks_places_in_the_text_of_a_log() {
     let _ = ui.simulate([moved(at(3, 4))]);
     ui.point_at(iced::Point::new(5.0, 630.0));
     let _ = ui.simulate([moved(iced::Point::new(5.0, 630.0)), release()]);
-    let messages: Vec<Pick> = ui.into_messages().collect();
+    // (At the edge the view also asks to be scrolled: that is another test.)
+    let messages: Vec<Pick> = ui.into_messages().filter(|pick| pick.offset != 2 || pick.line != usize::MAX).collect();
     assert_eq!(
         messages,
         [
