@@ -35,9 +35,15 @@ impl App {
         }
     }
 
+    /// The sections the left menu of `tab` has, top to bottom: all of
+    /// them, the integrations only where the cluster has them installed.
+    pub(crate) fn sections(tab: &ClusterTab) -> Vec<Section> {
+        Section::shown(tab.browser.catalog())
+    }
+
     /// The entries of the left menu, top to bottom.
     pub(crate) fn sidebar_nodes(&self, tab: &ClusterTab) -> Vec<NavNode<Message>> {
-        Section::ALL
+        Self::sections(tab)
             .into_iter()
             .map(|section| {
                 if section.is_group() {
@@ -63,7 +69,10 @@ impl App {
             .width(self.sidebar_width())
             .cursor(cursor)
             .on_handle(self.shell.dragging, |event| Message::Shell(crate::shell::Msg::SidebarHandle(event)))
-            .on_group_menu(|index| Message::Shell(crate::shell::Msg::GroupMenu(Section::ALL.get(index).copied())))
+            .on_group_menu({
+                let sections = Self::sections(tab);
+                move |index| Message::Shell(crate::shell::Msg::GroupMenu(sections.get(index).copied()))
+            })
             .view()
     }
 
@@ -130,7 +139,9 @@ impl App {
             // Before the cluster has said what it serves: the usual kinds,
             // which lead to the section; it opens its first kind when it can.
             _ => {
-                for (_, kind, label) in section.builtin_kinds() {
+                // Only what every cluster has: KEDA's kinds wait for the answer.
+                let always = |group: &str| !group.contains('.') || group.ends_with(".k8s.io");
+                for (_, kind, label) in section.builtin_kinds().iter().filter(|(group, _, _)| always(group)) {
                     let on_press = Message::SelectSection(tab.id, section);
                     // The same icons as when the cluster answers.
                     children.push(NavChild::Item(NavLeaf::new(*label, icon_of(kind, false), false, on_press)));

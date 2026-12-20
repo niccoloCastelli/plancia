@@ -30,6 +30,7 @@ use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
+mod ecosystem;
 mod fleet;
 mod logs;
 mod palette;
@@ -302,12 +303,20 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             "Events",
             "Helm",
             "Argo CD",
+            "Flux",
+            "cert-manager",
+            "Gateway API",
+            "Autoscaling",
             "Access Control",
             "Custom Resources",
             "Automations"
         ]
     );
-    shows(&app, &labels);
+    // What a cluster may not have is not in its menu until it says it has it.
+    let shown: Vec<&str> = Section::ALL.iter().filter(|s| !s.is_integration()).map(|s| s.label()).collect();
+    assert_eq!(shown.len(), 14);
+    shows(&app, &shown);
+    hides(&app, &["Flux", "cert-manager", "Gateway API"]);
     for section in Section::ALL {
         let _ = app.update(Message::SelectSection(id, section));
         let mut ui = simulator(&app);
@@ -333,7 +342,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 13, "every section is built");
+    assert_eq!(built.len(), 17, "every section is built");
 }
 
 #[test]

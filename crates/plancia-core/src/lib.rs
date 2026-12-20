@@ -15,6 +15,10 @@
 //! - [`relation`] is the relation graph: which kinds are children of which
 //!   and how they find each other, and how pods roll up into their parents.
 //! - [`related`] says what is related to one object, for its side panel.
+//! - [`flux`], [`certs`], [`gateway`] and [`autoscale`] describe the kinds
+//!   of Flux, cert-manager, the Gateway API and the autoscalers (HPA and
+//!   KEDA): their columns, their relations and what changes them; [`facts`]
+//!   is what the side panel says about one object of such a kind.
 //! - [`exec`] runs a command in a container with a terminal attached.
 //! - [`forward`] carries a local port to a port of a pod.
 //! - [`gate`] is what every change asks first: a cluster the user made
@@ -37,11 +41,16 @@
 //! and errors are worded for people ([`SessionError`]).
 
 pub mod assist;
+pub mod autoscale;
 pub mod catalog;
+pub mod certs;
 pub mod discovery;
 pub mod exec;
+pub mod facts;
+pub mod flux;
 pub mod forward;
 pub mod gate;
+pub mod gateway;
 pub mod kubeconfig;
 pub mod logs;
 pub mod metrics;

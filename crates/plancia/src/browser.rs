@@ -178,6 +178,9 @@ pub struct Detail {
     pub pods: Option<crate::pods::PodComb>,
     /// What the object owns, names and is used by.
     pub related: Related,
+    /// What the kind of the object has to say about it, in groups: when
+    /// a certificate ends, what an autoscaler measures.
+    pub facts: Vec<plancia_core::facts::Group>,
 }
 
 impl Detail {
@@ -230,6 +233,7 @@ impl Detail {
             revealed: false,
             pods: None,
             related: Related::default(),
+            facts: Vec::new(),
         }
     }
 
@@ -245,6 +249,7 @@ impl Detail {
         }
         self.version = object.metadata.resource_version.clone();
         self.summarise(kind, object, now);
+        self.facts = plancia_core::facts::facts(kind, object, now);
         self.related.show(object);
         self.yaml.set_source(&yaml::to_yaml(object));
         if kind.is("", "Pod") {
@@ -1904,8 +1909,12 @@ impl Browser {
         [
             Operation::Restart,
             Operation::Pause(!held),
+            Operation::Reconcile(false),
+            Operation::Reconcile(true),
             Operation::Suspend(!held),
             Operation::Trigger,
+            Operation::Renew,
+            Operation::HoldScaling(!held),
             Operation::Cordon(!held),
             Operation::Drain,
         ]
@@ -1980,10 +1989,14 @@ impl Browser {
         for operation in self.operations() {
             let icon = match operation {
                 Operation::Restart => "rotate-cw",
-                Operation::Pause(true) | Operation::Suspend(true) => "pause",
-                Operation::Pause(false) | Operation::Suspend(false) | Operation::Trigger | Operation::Cordon(false) => {
-                    "play"
-                }
+                Operation::Renew => "calendar-sync",
+                Operation::Reconcile(_) => "refresh-cw",
+                Operation::Pause(true) | Operation::Suspend(true) | Operation::HoldScaling(true) => "pause",
+                Operation::Pause(false)
+                | Operation::Suspend(false)
+                | Operation::HoldScaling(false)
+                | Operation::Trigger
+                | Operation::Cordon(false) => "play",
                 Operation::Cordon(true) => "ban",
                 Operation::Drain => "drain",
                 _ => "",

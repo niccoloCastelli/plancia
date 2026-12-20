@@ -165,6 +165,13 @@ async fn a_read_only_cluster_refuses_every_write_before_it_is_sent() {
         refused(session.operate(&operation, &nodes, &node).await);
     }
     let cron = kind("batch", "CronJob", "cronjobs", true);
+    // The operations of the integrations go through the same gate, the
+    // ones that read first (a renewal, a reconcile with its source) too.
+    for operation in
+        [Operation::Reconcile(false), Operation::Reconcile(true), Operation::Renew, Operation::HoldScaling(true)]
+    {
+        refused(session.operate(&operation, &deployments, &web).await);
+    }
     for operation in [Operation::Trigger, Operation::Suspend(true)] {
         refused(session.operate(&operation, &cron, &ObjKey::new(Some("shop"), "backup")).await);
     }

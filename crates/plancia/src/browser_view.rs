@@ -119,6 +119,7 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
     }
     let (icon, kind) = match (look.container, look.kind) {
         _ if look.depth == 0 => (None, ""),
+        _ if look.part.is_some() => (Icon::by_name(crate::icons::PART), look.part.unwrap_or_default()),
         (Some(init), _) => (Icon::by_name("container"), if init { "Init container" } else { "Container" }),
         (None, Some(kind)) => (crate::icons::icon_of(&kind.kind, kind.custom), kind.kind.as_str()),
         (None, None) => (None, ""),
@@ -871,6 +872,58 @@ impl App {
         body.into()
     }
 
+    /// One group of facts about the object: texts and states as fields,
+    /// then the objects it names, each a line that opens that object.
+    fn detail_facts<'a>(&'a self, id: TabId, group: &'a plancia_core::facts::Group, room: f32) -> Element<'a, Message> {
+        let t = self.theme();
+        let plain = group.facts.iter().filter(|fact| fact.link.is_none()).map(|fact| {
+            let value: Element<'a, Message> = match fact.level {
+                // A state, and after it what the controller said of it.
+                Some(level) => {
+                    let (word, said) = fact.value.split_once(": ").unwrap_or((fact.value.as_str(), ""));
+                    let mark = plancia_ui::status::status(t, status_of(level), word.to_string());
+                    match said {
+                        "" => mark,
+                        said => {
+                            column![mark, text(said).size(UI_SMALL).color(t.color(T::TextSecondary))].spacing(2).into()
+                        }
+                    }
+                }
+                None => text(fact.value.as_str()).size(UI).color(t.color(T::Text)).into(),
+            };
+            (fact.label.clone(), value, Some(Message::Browse(id, Action::Copy(fact.value.clone()))))
+        });
+        let mut body = column![].spacing(SPACE_3).width(Length::Fill);
+        if group.facts.iter().any(|fact| fact.link.is_none()) {
+            body = body.push(detail::fields(t, plain));
+        }
+        // Links under the same label stand together under it.
+        let linked: Vec<&plancia_core::facts::Fact> = group.facts.iter().filter(|fact| fact.link.is_some()).collect();
+        let mut start = 0;
+        while start < linked.len() {
+            let label = &linked[start].label;
+            let end = start + linked[start..].iter().take_while(|fact| &fact.label == label).count();
+            let lines = linked[start..end].iter().filter_map(|fact| {
+                let link = fact.link.as_ref()?;
+                let custom = self
+                    .tab(id)
+                    .and_then(|tab| tab.browser.catalog())
+                    .and_then(|catalog| catalog.find(&link.group, &link.kind))
+                    .is_some_and(|kind| kind.custom);
+                Some(detail::Link {
+                    icon: crate::icons::icon_of(&link.kind, custom),
+                    kind: link.kind.clone(),
+                    name: fact.value.clone(),
+                    place: link.key.namespace.clone(),
+                    on_press: Some(Message::OpenObject(id, link.group.clone(), link.kind.clone(), link.key.clone())),
+                })
+            });
+            body = body.push(detail::links(t, label.clone(), lines, room));
+            start = end;
+        }
+        body.into()
+    }
+
     fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         let summary = &panel.summary;
@@ -910,6 +963,11 @@ impl App {
             detail::section(t, "Labels", detail::pairs(t, summary.labels.clone(), room, Some(&copy))),
             detail::section(t, "Annotations", detail::pairs(t, summary.annotations.clone(), room, Some(&copy))),
         ];
+        // What the kind has to say about the object, right after its
+        // properties: one section for each group of facts.
+        for (at, group) in panel.facts.iter().enumerate() {
+            sections.insert(1 + at, detail::section(t, &group.title, self.detail_facts(id, group, room)));
+        }
         if let Some(pods) = &panel.pods {
             // The pods on a node, each a cell; pressing one opens it.
             let body = column![self.pod_comb_caption(pods), self.pod_comb(id, pods)].spacing(SPACE_2);

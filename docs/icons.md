@@ -28,15 +28,16 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (107): the icons of the design system's set, all from the
+Lucide (126): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
 
-Plancia (12): pod, deployment, replica-set, stateful-set, daemon-set, job,
+Plancia (13): pod, deployment, replica-set, stateful-set, daemon-set, job,
 cron-job, oom-killed, drain, window-restore, zoom-reset (the magnifier of
-Lucide's zoom icons with a 1 in the lens), and star-filled (Lucide's star path
-with a fill).
+Lucide's zoom icons with a 1 in the lens), star-filled (Lucide's star path
+with a fill), and gateway (an archway on two feet with an arrow passing
+through).
 
 The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
 `plancia-mark-16-on-light.svg` for light ones, the application icons
@@ -233,6 +234,40 @@ Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain uses
 `drain`, drawn for Plancia: a node open at the bottom with an arrow
 carrying its contents out.
 
+### Flux, cert-manager, Gateway API and autoscalers
+
+These sections came after 1.0, and their icons with them: nineteen from
+Lucide and `gateway`, drawn for Plancia.
+
+| Use | Icon |
+|---|---|
+| Flux section | waves |
+| Kustomization | blocks |
+| HelmRelease | ship-wheel |
+| GitRepository | git-branch |
+| OCIRepository | package |
+| HelmRepository | library |
+| HelmChart | file-stack |
+| Bucket | archive |
+| ImageRepository, ImagePolicy, ImageUpdateAutomation | package-search |
+| Alert | bell |
+| Provider | send |
+| Receiver | webhook |
+| Reconcile, Reconcile with source | refresh-cw |
+| cert-manager section, Certificate | award |
+| CertificateRequest | file-badge |
+| Order | clipboard-list |
+| Challenge | flag |
+| Issuer, ClusterIssuer | stamp |
+| Renew a certificate | calendar-sync |
+| Gateway API section, Gateway | gateway |
+| GatewayClass | signpost |
+| HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute | split |
+| ReferenceGrant | ticket |
+| Listener of a Gateway (a line of the tree) | ear |
+| Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
+| TriggerAuthentication, ClusterTriggerAuthentication | key-square |
+
 ### The log viewer (after 1.0)
 
 The controls of a log are words, as they were (Follow, Previous, Times,
@@ -244,8 +279,9 @@ and close the values of a field.
 
 ## Gaps
 
-No use in the app is without an icon in the set any more: the stand-ins
-(`minimize-2`, the hand-drawn `clusters` and outline star) are gone.
+No use in the app is without an icon in the set: the stand-ins the
+integrations started with, and the earlier ones (`minimize-2`, the
+hand-drawn `clusters` and outline star), are gone.
 
 Asked of the design system, not drawn here: `bookmark` for saved searches
 and `highlighter` for highlights, should the controls of a log become

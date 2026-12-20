@@ -15,6 +15,7 @@ covers version 1.0 on Linux and macOS.
 - [The cluster's overview](#the-clusters-overview)
 - [Helm](#helm)
 - [Argo CD](#argo-cd)
+- [Flux, cert-manager, the Gateway API and autoscalers](#flux-cert-manager-the-gateway-api-and-autoscalers)
 - [Automations](#automations)
 - [Settings](#settings)
 - [The system tray](#the-system-tray)
@@ -122,8 +123,9 @@ the open cluster, the page, and the **side panel** of the selected
 resource. Shells and logs open in a **dock** under the page.
 
 The left menu follows the grouping of OpenLens: Overview, Nodes, Workloads,
-Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Access Control,
-Custom Resources, Automations. Ctrl+B collapses it to icons; drag its edge
+Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Autoscaling,
+Access Control, Custom Resources, Automations. Flux, cert-manager and
+Gateway API join them, after Argo CD, in a cluster that has them installed. Ctrl+B collapses it to icons; drag its edge
 to resize it.
 
 **Namespaces.** One choice for the whole cluster, at the foot of the left
@@ -264,6 +266,46 @@ and health, read from Argo CD's custom resources with cluster access alone.
 An Application shows its source and destination, its resources, its last
 operation and its history, and can be synced (all or some resources,
 pruning, dry run), refreshed, stopped and rolled back.
+
+## Flux, cert-manager, the Gateway API and autoscalers
+
+Each of these is a section of the left menu with a list for every kind,
+and its rows open like any other: into what they lead to, to any depth.
+Flux, cert-manager and Gateway API show only in a cluster that serves
+their kinds; Autoscaling is always there, with KEDA's kinds where KEDA is
+installed. Everything is read from the custom resources, with cluster
+access alone.
+
+- **Flux.** Kustomizations, Helm releases, the sources (Git and OCI
+  repositories, Helm repositories and charts, buckets) and, where
+  installed, the kinds of image automation and notification. A row says
+  Ready, Reconciling, Stalled or Suspended, its revision, the controller's
+  last message and when that changed. A source opens into the
+  Kustomizations and Helm releases that read it; a Kustomization into what
+  it applied (its inventory), a Helm release into what it installed, each
+  with its own status and tree. The side panel of a Kustomization lists
+  its whole inventory. The row menu has Reconcile, Reconcile with source,
+  Suspend and Resume.
+- **cert-manager.** Certificates with their state, when they expire, their
+  DNS names, issuer and Secret. One that has expired is red; one that is
+  past its renewal time and was not renewed is amber. A Certificate opens
+  into its requests, their ACME orders and challenges, its Secret and its
+  issuer; an issuer opens into the Certificates that name it. Renew, in
+  the row menu, asks first and then has cert-manager issue the
+  certificate again, as `cmctl renew` does.
+- **Gateway API.** A Gateway class opens into its Gateways, a Gateway into
+  its listeners, a listener into the routes attached to it, from whatever
+  namespace, and a route into its Services and their pods. Rows say
+  Accepted, Programmed or the reason they are not; the side panel of a
+  Gateway has every listener with its conditions, that of a route every
+  parent with the Gateway's answer, and the backends.
+- **Autoscaling.** A HorizontalPodAutoscaler shows its target, each metric
+  as its reading against its target (`cpu 43%/80%`), the replicas it has
+  and wants, and whether it is at its maximum or cannot scale. A KEDA
+  ScaledObject shows its triggers and whether it is Active, Idle, on its
+  Fallback or Paused; it opens into the autoscaler KEDA made for it and on
+  to the workload. Pause autoscaling and Resume autoscaling set and remove
+  KEDA's `autoscaling.keda.sh/paused` annotation.
 
 ## Automations
 
