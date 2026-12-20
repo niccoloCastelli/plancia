@@ -39,6 +39,11 @@
 //!   list and shows that tab of its side panel, or asks Argo CD for that
 //!   as the buttons do (a sync is confirmed as the dialog offers it);
 //!   `PLANCIA_WAIT` then says when the picture is taken.
+//! - `PLANCIA_FORWARD=<pod|svc>/<namespace>/<name>:<port>[:<local port>][:save][:open]`
+//!   with `PLANCIA_SHOW=portforwards` forwards that port as the side
+//!   panel's button does, then saves the forward, gives it that fixed
+//!   local port (which saves it too) or opens it in the browser;
+//!   `PLANCIA_WAIT` then says when the picture is taken.
 //! - `PLANCIA_RANGE=1h|6h|24h|7d` starts with that range chosen for the
 //!   charts of Prometheus.
 //! - `PLANCIA_PALETTE=<text>` opens the command palette and types that
@@ -484,6 +489,50 @@ mod enabled {
                                 }));
                             for event in events {
                                 steps = steps.chain(Task::done(Message::Argo(tab, event)));
+                            }
+                            steps = steps.chain(later(wait(1500), Msg::Ready(tab)));
+                        }
+                        if let Some(choice) = env("PLANCIA_FORWARD") {
+                            use crate::forwards::Event;
+                            use plancia_core::forward::Target;
+                            let mut parts = choice.split(':');
+                            let place: Vec<&str> = parts.next().unwrap_or_default().splitn(3, '/').collect();
+                            let port = parts.next().and_then(|port| port.parse::<u16>().ok());
+                            let (Some(port), [kind, namespace, name]) = (port, place.as_slice()) else {
+                                eprintln!("devtools: PLANCIA_FORWARD wants <pod|svc>/<namespace>/<name>:<port>");
+                                return iced::exit();
+                            };
+                            let target = match *kind {
+                                "svc" => Target::service(*namespace, *name),
+                                _ => Target::pod(*namespace, *name),
+                            };
+                            // The row it gets: its own if it is saved
+                            // already, else the next one.
+                            let forwards = app.tab(tab).map(|t| &t.forwards);
+                            let known = forwards.and_then(|f| f.find(&target, port)).map(|entry| entry.id);
+                            let row = known.unwrap_or_else(|| forwards.map_or(0, |f| f.next_id()));
+                            let mut events = vec![Event::Step(i32::MAX / 2)];
+                            for option in parts {
+                                match option {
+                                    "save" => events.push(Event::Save(row)),
+                                    "open" => events.push(Event::Open(row)),
+                                    local => events.extend([
+                                        Event::Edit(row),
+                                        Event::Local(local.to_string()),
+                                        Event::Confirm,
+                                    ]),
+                                }
+                            }
+                            let pause = |then: Message| {
+                                Task::perform(tokio::time::sleep(Duration::from_millis(1500)), move |()| then.clone())
+                            };
+                            steps = open_section(tab, section);
+                            if known.is_none() {
+                                let forward = Event::Forward(target, port, String::new());
+                                steps = steps.chain(Task::done(Message::Forwards(tab, forward)));
+                            }
+                            for event in events {
+                                steps = steps.chain(pause(Message::Forwards(tab, event)));
                             }
                             steps = steps.chain(later(wait(1500), Msg::Ready(tab)));
                         }

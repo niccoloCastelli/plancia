@@ -24,6 +24,7 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::AccessControl => "lock",
         Section::CustomResources => "puzzle",
         Section::Automations => "workflow",
+        Section::PortForwards => "cable",
     }
 }
 
@@ -87,6 +88,13 @@ pub mod action {
     pub const ZOOM_IN: &str = "zoom-in";
     pub const ZOOM_OUT: &str = "zoom-out";
     pub const ZOOM_RESET: &str = "zoom-reset";
+    /// A port-forward: the view, and starting one.
+    pub const FORWARD: &str = "cable";
+    pub const OPEN_EXTERNALLY: &str = "external-link";
+    pub const START: &str = "play";
+    pub const STOP: &str = "square";
+    pub const COPY: &str = "copy";
+    pub const EDIT: &str = "pencil";
 }
 
 /// The icon with this file name, if it is bundled.

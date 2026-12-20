@@ -443,3 +443,72 @@ fn the_login_of_a_prometheus_is_kept_apart_for_its_owner_alone() {
     logins.save(&path).unwrap();
     assert!(!path.exists());
 }
+
+#[test]
+fn port_forwards_are_kept_for_each_cluster() {
+    use plancia_core::SavedForward;
+    use plancia_core::forward::{Scheme, Target};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plancia/settings.toml");
+    let (file, other) = (Path::new("/clusters/dev.yaml"), Path::new("/clusters/lab.yaml"));
+    let mut settings = Settings::default();
+    assert!(settings.forwards_of(file, "dev").is_empty());
+
+    let web = SavedForward {
+        local: Some(8080),
+        label: "Shop front".to_string(),
+        ..SavedForward::new(Target::service("shop", "web"), 80, "http")
+    };
+    let admin = SavedForward { autostart: false, ..SavedForward::new(Target::pod("shop", "admin-0"), 8443, "") };
+    assert_eq!(admin.scheme, Scheme::Https, "the scheme follows the port");
+    assert!(settings.set_forwards(file, "dev", vec![web.clone(), admin.clone()]));
+    assert!(!settings.set_forwards(file, "dev", vec![web.clone(), admin.clone()]), "nothing changed");
+    // The same context name in another file is another cluster.
+    assert!(settings.forwards_of(other, "dev").is_empty());
+
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    assert_eq!(loaded.settings, settings);
+    assert_eq!(loaded.settings.forwards_of(file, "dev"), [web.clone(), admin]);
+
+    // Forgetting the last one forgets the cluster's entry.
+    assert!(settings.set_forwards(file, "dev", vec![web]));
+    assert!(settings.set_forwards(file, "dev", Vec::new()));
+    assert!(settings.port_forwards.is_empty());
+    assert!(!settings.set_forwards(file, "dev", Vec::new()));
+    settings.save(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("port-forwards"));
+}
+
+#[test]
+fn settings_of_older_versions_load_without_port_forwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    // What 1.0 wrote: no `port-forwards` at all.
+    let old = "theme = \"dark\"\ntitle-bar = \"auto\"\nsidebar-open = [\"workloads\"]\nsidebar-width = 208\n\
+               sidebar-collapsed = false\ndock-height = 280\nzoom = 100\nautomation-runs = 4\nclose-to-tray = true\n\
+               kubeconfigs = []\nfavourites = []\n\n[[namespaces]]\nkubeconfig = \"/clusters/dev.yaml\"\n\
+               context = \"dev\"\nchosen = [\"shop\"]\n";
+    std::fs::write(&path, old).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
+    assert!(loaded.settings.port_forwards.is_empty());
+    assert_eq!(loaded.settings.namespaces_of(Path::new("/clusters/dev.yaml"), "dev"), ["shop"]);
+
+    // A forward written by hand with only what is needed takes the
+    // defaults for the rest: a pod, any free local port, HTTP, autostart.
+    let minimal = format!(
+        "{old}\n[[port-forwards]]\nkubeconfig = \"/clusters/dev.yaml\"\ncontext = \"dev\"\n\n\
+         [[port-forwards.forwards]]\nnamespace = \"shop\"\nname = \"web-0\"\nport = 8080\n"
+    );
+    std::fs::write(&path, minimal).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    let kept = loaded.settings.forwards_of(Path::new("/clusters/dev.yaml"), "dev");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].target, plancia_core::forward::Target::pod("shop", "web-0"));
+    assert_eq!((kept[0].port, kept[0].local, kept[0].autostart), (8080, None, true));
+    assert_eq!(kept[0].scheme, plancia_core::forward::Scheme::Http);
+}

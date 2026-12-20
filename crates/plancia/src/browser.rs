@@ -250,6 +250,9 @@ impl Detail {
         if kind.is("", "Pod") {
             self.ports = plancia_core::forward::container_ports(object);
         }
+        if kind.is("", "Service") {
+            self.ports = plancia_core::forward::service_ports(object);
+        }
         if kind.is("", "Secret") || kind.is("", "ConfigMap") {
             self.data = yaml::data_entries(object, kind.is("", "Secret"))
                 .into_iter()
@@ -1057,8 +1060,9 @@ pub enum Effect {
     FocusEditor,
     /// Scroll the YAML editor: to its caret, or by the wheel.
     Editor(editor::Effect),
-    /// Forward a free local port to this port of the pod.
-    Forward(ObjKey, u16),
+    /// Forward a local port to this port of the pod or Service; the
+    /// text is the name the port was declared with.
+    Forward(plancia_core::forward::Target, u16, String),
     /// Open a tab of the dock with this name on the logs of these containers.
     OpenLogs(String, Vec<logs::Source>),
     /// Open a tab of the dock with this name on a shell in this container
@@ -1140,10 +1144,9 @@ pub enum Action {
     OpenLogs,
     /// Open a shell in the pod of the side panel in the dock.
     OpenShell,
-    /// Forward a local port to this port of the pod in the side panel.
+    /// Forward a local port to this port of the pod or Service in the
+    /// side panel.
     Forward(u16),
-    /// Stop the forward at this position of the list of forwards.
-    StopForward(usize),
     /// Show or hide the values of the Secret in the side panel.
     Reveal(bool),
     /// A cursor or selection action in a value of the data section.
@@ -1192,9 +1195,6 @@ pub struct Browser {
     pub context: Option<ContextMenu>,
     /// The question asked before a change, while it waits for an answer.
     pub ask: Option<Ask>,
-    /// The port-forwards of this cluster that are running. They stop when
-    /// they are taken out, and when the cluster is disconnected.
-    pub forwards: Vec<plancia_core::Forward>,
     /// The column chooser while it is open: the row the keyboard is on.
     pub chooser: Option<Option<usize>>,
     /// The columns as the user arranged them, by kind (`pods`,
@@ -1237,7 +1237,6 @@ impl Default for Browser {
             detail_tab: DetailTab::Summary,
             context: None,
             ask: None,
-            forwards: Vec::new(),
             chooser: None,
             layouts: HashMap::new(),
             unsaved: false,
@@ -1273,7 +1272,6 @@ impl Browser {
         self.leave();
         self.api = Api::NotLoaded;
         self.store = None;
-        self.forwards.clear();
     }
 
     /// Stop showing a list. Its watch stops after the store's grace period.
@@ -1391,7 +1389,6 @@ impl Browser {
                 | Action::CloseContext
                 | Action::Run(_)
                 | Action::Ask(_)
-                | Action::StopForward(_)
                 | Action::ClearSelection
                 | Action::Resize(..)
                 | Action::TableHover(_)
@@ -1567,18 +1564,16 @@ impl Browser {
                 Effect::None
             }
             Action::Edit(event) => self.edit(event),
-            Action::Forward(port) => match self.detail.as_ref().filter(|detail| detail.kind.is("", "Pod")) {
-                Some(detail) if !self.forwards.iter().any(|f| *f.pod() == detail.key && f.port() == port) => {
-                    Effect::Forward(detail.key.clone(), port)
+            Action::Forward(port) => {
+                let target = self.detail.as_ref().filter(|detail| detail.kind.group.is_empty()).and_then(|detail| {
+                    let target = plancia_core::forward::Target::of(&detail.kind.kind, &detail.key)?;
+                    let name = detail.ports.iter().find(|declared| declared.2 == port)?.1.clone();
+                    Some((target, name))
+                });
+                match target {
+                    Some((target, name)) => Effect::Forward(target, port, name),
+                    None => Effect::None,
                 }
-                _ => Effect::None,
-            },
-            Action::StopForward(index) => {
-                if index < self.forwards.len() {
-                    let stopped = self.forwards.remove(index);
-                    self.toasts.push(toast::Kind::Success, format!("Stopped forwarding {}", stopped.address()), now);
-                }
-                Effect::None
             }
             Action::OpenLogs => match self.detail.as_ref().and_then(Detail::logs_tab) {
                 Some((title, sources)) => Effect::OpenLogs(title, sources),
@@ -2567,20 +2562,6 @@ impl Browser {
     pub fn show_tab(&mut self, tab: DetailTab) {
         if let Some(detail) = &mut self.detail {
             detail.tab = tab;
-        }
-    }
-
-    /// A port-forward was started, or could not be.
-    pub fn forwarded(&mut self, result: Result<plancia_core::Forward, String>, now: i64) {
-        match result {
-            Ok(forward) => {
-                let said = format!("Forwarding {} to {}:{}", forward.address(), forward.pod().name, forward.port());
-                self.toasts.push(toast::Kind::Success, said, now);
-                self.forwards.push(forward);
-            }
-            Err(error) => {
-                self.toasts.push(toast::Kind::Failure, plancia_ui::widget::sentence(error), now);
-            }
         }
     }
 

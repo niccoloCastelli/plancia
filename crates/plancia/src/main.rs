@@ -17,6 +17,8 @@ mod clusters;
 mod devtools;
 mod dock;
 mod dock_view;
+mod forwards;
+mod forwards_view;
 mod helm;
 mod helm_view;
 mod icons;

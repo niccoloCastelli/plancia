@@ -64,11 +64,12 @@ pub use session::{
     ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ObjectEvent, ServerVersion, SessionError,
 };
 pub use settings::{
-    ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings, ThemeChoice, TitleBar,
+    ClusterForwards, ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings, ThemeChoice,
+    TitleBar,
 };
 
 pub use discovery::{ApiCatalog, ResourceKind};
-pub use forward::Forward;
+pub use forward::{Forward, SavedForward};
 pub use kube::api::DynamicObject;
 pub use logs::{LogLine, LogOptions};
 pub use metrics::{Metrics, ReadyCheck, Usage};

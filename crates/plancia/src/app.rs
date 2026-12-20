@@ -141,6 +141,9 @@ pub struct ClusterTab {
     /// The shells and logs open under the page, for as long as the tab is
     /// open.
     pub dock: crate::dock::Dock,
+    /// The port-forwards of the cluster, saved and running, for as long
+    /// as the tab is open. They stop when it is disconnected or closed.
+    pub forwards: crate::forwards::Forwards,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// When the cluster page last asked Prometheus for its history.
@@ -240,8 +243,9 @@ pub enum Message {
     Comb(TabId, plancia_ui::honeycomb::Event),
     /// Something happened in the terminal of a tab's Shell tab.
     Term(TabId, iced_term::Event),
-    /// A port-forward the side panel asked for started, or could not.
-    Forwarded(TabId, u64, Result<plancia_core::Forward, SessionError>),
+    /// Something the user did with a port-forward, or one that started,
+    /// could not, or changed.
+    Forwards(TabId, crate::forwards::Event),
     /// The events about the object in the side panel.
     EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
@@ -704,7 +708,12 @@ impl App {
             | Message::Poll(_)
             | Message::Polled(..)
             | Message::Term(..)
-            | Message::Forwarded(..)
+            | Message::Forwards(
+                _,
+                crate::forwards::Event::Started(..)
+                | crate::forwards::Event::Status(..)
+                | crate::forwards::Event::NotOpened(_),
+            )
             | Message::EventsLoaded(..)
             | Message::EditLoaded(..)
             | Message::SchemaLoaded(..)
@@ -763,7 +772,7 @@ impl App {
                 tab.section = section;
                 let effect = tab.browser.enter(section);
                 // Selecting something inside a group opens the group.
-                let saved = self.open_group(section);
+                let saved = self.open_group(section.inside().unwrap_or(section));
                 let page = self.sync_overview(id);
                 Task::batch([self.run(id, effect), saved, page])
             }
@@ -1122,12 +1131,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Forwarded(id, connection, result) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
-                    tab.browser.forwarded(result.map_err(|err| err.to_string()), self.now);
-                }
-                Task::none()
-            }
+            Message::Forwards(id, event) => self.update_forwards(id, event),
             Message::EventsLoaded(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.events_loaded(&kind, &key, result.map_err(|err| err.to_string()));
@@ -1189,7 +1193,11 @@ impl App {
                         tab.browser.store = Some(session.store(StoreOptions::default()));
                         tab.session = Some(session);
                         self.catalog.set_state(&tab.context, tab.state.clone());
-                        Task::batch([self.load_namespaces(id), self.discover(id)])
+                        // The saved forwards that start by themselves, and
+                        // those that ran before the connection was made again.
+                        let starts = tab.forwards.connected(&mut self.shell.toasts, self.now);
+                        let forwards = Task::batch(starts.into_iter().map(|effect| self.run_forwards(id, effect)));
+                        Task::batch([self.load_namespaces(id), self.discover(id), forwards])
                     }
                     Err(err) => {
                         tab.state = ConnectionState::Failed { error: err.to_string() };
@@ -1443,8 +1451,10 @@ impl App {
         // What was kept for this cluster and for the lists: the namespace
         // choice and the column layouts.
         let mut browser = Browser::default();
+        let mut forwards = crate::forwards::Forwards::default();
         if let Some(entry) = self.catalog.get(&context) {
             browser.namespaces = self.settings.namespaces_of(&entry.source, &context).iter().cloned().collect();
+            forwards = crate::forwards::Forwards::open(self.settings.forwards_of(&entry.source, &context));
         }
         browser.layouts = self
             .settings
@@ -1468,6 +1478,7 @@ impl App {
             argo: None,
             automations,
             dock: crate::dock::Dock::default(),
+            forwards,
             prometheus: Prometheus::Unknown,
             history_asked: 0,
             request: 0,
@@ -1614,6 +1625,7 @@ impl App {
         tab.namespaces = Namespaces::NotLoaded;
         tab.discovery = None;
         tab.browser.disconnect();
+        tab.forwards.disconnected();
         tab.dock.reconnect();
         tab.overview = None;
         tab.helm = None;
@@ -1883,6 +1895,52 @@ impl App {
         Task::batch([self.run_effect(id, effect), events, usage])
     }
 
+    /// Something happened to the port-forwards of a cluster.
+    pub(crate) fn update_forwards(&mut self, id: TabId, event: crate::forwards::Event) -> Task<Message> {
+        let cluster = match self.tab(id) {
+            Some(tab) => self.cluster_label(&tab.context),
+            None => return Task::none(),
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        let effect = tab.forwards.update(event, &cluster, &mut self.shell.toasts, self.now);
+        // What is kept of them goes to the settings file.
+        let mut saved = Task::none();
+        if std::mem::take(&mut tab.forwards.unsaved) {
+            let kept = tab.forwards.saved();
+            let context = tab.context.clone();
+            if let Some(source) = self.catalog.get(&context).map(|entry| entry.source.clone())
+                && self.settings.set_forwards(&source, &context, kept)
+            {
+                saved = self.save_settings();
+            }
+        }
+        Task::batch([self.run_forwards(id, effect), saved])
+    }
+
+    /// Do what the port-forwards of a cluster ask for.
+    fn run_forwards(&mut self, id: TabId, effect: crate::forwards::Effect) -> Task<Message> {
+        use crate::forwards::{Effect, Event};
+        match effect {
+            Effect::None => Task::none(),
+            Effect::Copy(text) => iced::clipboard::write(text),
+            Effect::Open(url) => match crate::forwards::open_in_browser(&url) {
+                Ok(()) => Task::none(),
+                Err(reason) => self.update_forwards(id, Event::NotOpened(reason)),
+            },
+            Effect::Start { id: forward, run, target, port, local } => {
+                let Some(session) = self.tab(id).and_then(|tab| tab.session.clone()) else { return Task::none() };
+                Task::perform(async move { session.forward_to(&target, port, local).await }, move |result| {
+                    Message::Forwards(id, Event::Started(forward, run, result.map_err(|err| err.to_string())))
+                })
+            }
+            // Its changes arrive for as long as it runs; the stream ends
+            // when it is stopped.
+            Effect::Follow(forward, run, running) => {
+                Task::run(running.updates(), move |status| Message::Forwards(id, Event::Status(forward, run, status)))
+            }
+        }
+    }
+
     /// What the user did with the dock of a cluster.
     fn update_dock(&mut self, id: TabId, event: crate::dock::Event) -> Task<Message> {
         use crate::dock::Event;
@@ -2009,10 +2067,8 @@ impl App {
             Effect::Automate(name, targets) => {
                 self.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)))
             }
-            Effect::Forward(pod, port) => {
-                Task::perform(async move { session.forward(&pod, port, 0).await }, move |forward| {
-                    Message::Forwarded(id, connection, forward)
-                })
+            Effect::Forward(target, port, name) => {
+                self.update_forwards(id, crate::forwards::Event::Forward(target, port, name))
             }
             Effect::FetchForEdit(kind, key) => {
                 // The object and the fields of its kind are read side by

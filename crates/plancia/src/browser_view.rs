@@ -454,14 +454,16 @@ impl App {
 
         let header = self.view_header(tab, list);
         let mut area = column![header].spacing(SPACE_3).width(Length::Fill).height(Length::Fill);
-        if !tab.browser.forwards.is_empty() {
+        let forwarding: Vec<_> = tab.forwards.running().collect();
+        if !forwarding.is_empty() {
             // The forwards that are open, on every list of the cluster.
             let mut bar =
                 row![text("Forwarding").size(UI_SMALL).font(font::UI_MEDIUM).color(t.color(T::TextSecondary))]
                     .spacing(SPACE_3)
                     .align_y(Alignment::Center);
-            for (index, forward) in tab.browser.forwards.iter().enumerate() {
-                let label = format!("{} \u{2192} {}:{}", forward.address(), forward.pod().name, forward.port());
+            for forward in forwarding {
+                let address = forward.address().unwrap_or_else(|| "starting".to_string());
+                let label = format!("{address} \u{2192} {}:{}", forward.spec.target.name, forward.spec.port);
                 bar = bar.push(
                     row![
                         text(label).size(MONO).font(font::MONO).color(t.color(T::Text)).wrapping(Wrapping::None),
@@ -469,7 +471,7 @@ impl App {
                             t,
                             "Stop",
                             Btn::Ghost,
-                            Some(Message::Browse(id, Action::StopForward(index)))
+                            Some(Message::Forwards(id, crate::forwards::Event::Stop(forward.id)))
                         ),
                     ]
                     .spacing(SPACE_1)
@@ -904,39 +906,21 @@ impl App {
             let body = column![self.pod_comb_caption(pods), self.pod_comb(id, pods)].spacing(SPACE_2);
             sections.insert(1, detail::section(t, "Pods", body));
         }
-        if !panel.ports.is_empty() {
-            // The ports a pod declares, each with a way to reach it from
-            // this machine, or the local address while one is open.
-            let forwards = self.active_tab().map(|tab| tab.browser.forwards.as_slice()).unwrap_or_default();
+        let target = Some(&panel.kind)
+            .filter(|kind| kind.group.is_empty())
+            .and_then(|kind| plancia_core::forward::Target::of(&kind.kind, &panel.key));
+        if let (Some(target), Some(tab), false) = (target, self.tab(id), panel.ports.is_empty()) {
+            // The ports a pod declares or a Service has, each with a way
+            // to reach it from this machine, or the local address while
+            // one is open.
             let rows = panel.ports.iter().map(|(container, name, port, protocol)| {
                 let label = match name.as_str() {
                     "" => format!("{port}/{protocol}"),
                     name => format!("{port}/{protocol} {name}"),
                 };
-                let open = forwards.iter().position(|f| *f.pod() == panel.key && f.port() == *port);
-                let control: Element<'a, Message> = match open {
-                    Some(index) => row![
-                        text(forwards[index].address()).size(MONO).font(font::MONO).color(t.color(T::Text)),
-                        widget::text_button(
-                            t,
-                            "Stop",
-                            Btn::Ghost,
-                            Some(Message::Browse(id, Action::StopForward(index)))
-                        ),
-                    ]
-                    .spacing(SPACE_2)
-                    .align_y(Alignment::Center)
-                    .into(),
-                    None => widget::text_button(
-                        t,
-                        "Forward",
-                        Btn::Secondary,
-                        // Only TCP can be carried.
-                        (protocol == "TCP").then_some(Message::Browse(id, Action::Forward(*port))),
-                    ),
-                };
-                let copy = open.map(|index| Message::Browse(id, Action::Copy(forwards[index].address())));
-                (format!("{label} ({container})"), control, copy)
+                let label = if container.is_empty() { label } else { format!("{label} ({container})") };
+                let (control, copy) = self.port_control(tab, &target, *port, protocol);
+                (label, control, copy)
             });
             sections.insert(1, detail::section(t, "Ports", detail::fields(t, rows)));
         }
