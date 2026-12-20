@@ -173,7 +173,7 @@ fn small_log<'a>(
     log::log_view(
         Theme::dark(),
         TEXTS.len(),
-        |at| Line { clock: Some("10:00:00"), source: None, text: TEXTS[at] },
+        |at| Line::plain(Some("10:00:00"), None, TEXTS[at]),
         40,
         wrap,
         0.0,
@@ -211,7 +211,7 @@ fn long_log<'a>(at: (f32, f32), scrolling: (i8, i8), reach: Option<(usize, usize
     log::log_view(
         Theme::dark(),
         100,
-        |_| Line { clock: None, source: None, text: &TEXT },
+        |_| Line::plain(None, None, TEXT.as_str()),
         300,
         wrap,
         at.1,
@@ -1475,5 +1475,70 @@ fn the_editor_page_finds_and_replaces() -> Result<(), Error> {
         let mut ui = simulator(gallery.view());
         ui.find("Replaced 4")?;
     }
+    Ok(())
+}
+
+/// A line with marks (a level in its colour, a highlight on its ground)
+/// and a ground of its own draws, reads as the same texts and is picked
+/// by the same bytes as a plain one: marks only change how it looks.
+#[test]
+fn marks_and_grounds_change_how_a_line_looks_not_what_it_is() -> Result<(), Error> {
+    use plancia_ui::ColorToken as T;
+    use plancia_ui::log::{self, Line, Mark, Pick, PickKind};
+    use plancia_ui::space::{CODE_LINE_HEIGHT, SPACE_2, SPACE_3};
+    let marked = |at: usize| {
+        let text = ["ERROR request failed path=/pay", "plain line", "caf\u{e9} ERROR"][at];
+        let marks = vec![
+            Mark { range: 0..5, color: Some(T::DangerText), ground: None },
+            // Over the first, past the end and inside a character: all are cut to fit.
+            Mark { range: 3..14, color: None, ground: Some(T::WarningSoft) },
+            Mark { range: 4..400, color: Some(T::SyntaxKey), ground: Some(T::InfoSoft) },
+        ];
+        Line {
+            clock: Some("10:00:00"),
+            source: None,
+            text: text.into(),
+            marks: if at == 1 { Vec::new() } else { marks },
+            ground: (at == 0).then_some(T::DangerSoft),
+        }
+    };
+    let view = || {
+        log::log_view(
+            Theme::dark(),
+            3,
+            marked,
+            40,
+            false,
+            0.0,
+            iced::widget::Id::new("log"),
+            |_| Pick { line: usize::MAX, offset: 0, kind: PickKind::Press },
+            Some(log::Selecting {
+                range: Box::new(|at| (at == 0).then_some(12..20)),
+                dragging: false,
+                on_pick: Box::new(|pick| pick),
+                on_release: Pick { line: usize::MAX, offset: 1, kind: PickKind::Press },
+                sideways: 0.0,
+                reach: None,
+                scrolling: (0, 0),
+                on_scrolling: Box::new(|_| Pick { line: usize::MAX, offset: 2, kind: PickKind::Press }),
+            }),
+        )
+    };
+    let mut ui = simulator(view());
+    // The texts are whole, whatever the marks cut them into.
+    for text in ["ERROR request failed path=/pay", "plain line", "caf\u{e9} ERROR"] {
+        assert!(ui.find(text).is_ok(), "{text}");
+    }
+    // It draws: the ground of the line, the grounds of the marks, the selection over them.
+    ui.snapshot(&Theme::dark().iced_theme())?;
+    // A press says the same byte as in a line without marks: the 22nd
+    // character of the first line, after 12 px, each 7.2 px wide.
+    ui.point_at(iced::Point::new(SPACE_3 + 7.2 * 22.0 + 1.0, SPACE_2 + CODE_LINE_HEIGHT / 2.0));
+    let _ = ui.simulate([
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]);
+    let picks: Vec<Pick> = ui.into_messages().filter(|pick| pick.line != usize::MAX).collect();
+    assert_eq!(picks, [Pick { line: 0, offset: 22, kind: PickKind::Press }]);
     Ok(())
 }

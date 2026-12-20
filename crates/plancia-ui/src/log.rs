@@ -15,11 +15,17 @@
 //! keeps the selection and hands each line its selected range back, which
 //! is filled with the `selection` colour. Only the lines in view take
 //! part, so a long log costs nothing more.
+//!
+//! A line can carry [`Mark`]s: parts of its text in a colour of their own
+//! (the level of a line, the names of its fields) or on a ground (what a
+//! highlight found), and a ground for the whole line, which reaches from
+//! edge to edge of the view.
 
 use std::borrow::Cow;
 
 use std::ops::Range;
 
+use iced::advanced::Renderer as _;
 use iced::advanced::mouse::click::{self, Click};
 use iced::advanced::text::Paragraph as _;
 use iced::advanced::widget::{Operation, Tree, tree};
@@ -47,7 +53,30 @@ pub struct Line<'a> {
     pub clock: Option<&'a str>,
     /// Where the line comes from, when several logs are read together.
     pub source: Option<Cow<'a, str>>,
-    pub text: &'a str,
+    pub text: Cow<'a, str>,
+    /// Parts of the text that are drawn differently.
+    pub marks: Vec<Mark>,
+    /// The ground under the whole line, from edge to edge of the view.
+    pub ground: Option<T>,
+}
+
+/// A part of the text of a line, as bytes of [`Line::text`], and how it
+/// is drawn. Where marks lie over each other, the first one that says a
+/// colour gives the colour and the first that says a ground the ground.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub range: Range<usize>,
+    /// The colour of the text; the usual one without.
+    pub color: Option<T>,
+    /// The fill behind the text; none without.
+    pub ground: Option<T>,
+}
+
+impl<'a> Line<'a> {
+    /// A line of plain text.
+    pub fn plain(clock: Option<&'a str>, source: Option<Cow<'a, str>>, text: impl Into<Cow<'a, str>>) -> Self {
+        Self { clock, source, text: text.into(), marks: Vec::new(), ground: None }
+    }
 }
 
 /// What a scroll of the view reports: the vertical offset, the height of
@@ -81,7 +110,7 @@ impl Line<'_> {
             whole.push_str(part);
             whole.push(' ');
         }
-        whole.push_str(self.text);
+        whole.push_str(&self.text);
         whole
     }
 }
@@ -262,25 +291,39 @@ pub fn log_view<'a, M: Clone + 'a>(
             .as_ref()
             .and_then(|range| range(at))
             .map(|selected| floor_boundary(&whole, selected.start)..floor_boundary(&whole, selected.end));
+        // The marks count bytes of the text: here they count the line.
+        let marks: Vec<(Range<usize>, Option<T>, Option<T>)> = shown
+            .marks
+            .iter()
+            .map(|mark| {
+                let at = |byte: usize| floor_boundary(&whole, source + byte);
+                (at(mark.range.start)..at(mark.range.end), mark.color, mark.ground)
+            })
+            .filter(|(range, ..)| !range.is_empty())
+            .collect();
         let mut cuts = vec![0, clock, source, whole.len()];
         cuts.extend(selected.iter().flat_map(|selected| [selected.start, selected.end]));
+        cuts.extend(marks.iter().flat_map(|(range, ..)| [range.start, range.end]));
         cuts.sort_unstable();
         cuts.dedup();
         let spans: Vec<_> = cuts
             .windows(2)
             .map(|cut| {
+                let over = || marks.iter().filter(|(range, ..)| range.start <= cut[0] && cut[1] <= range.end);
                 let token = if cut[0] < clock {
                     T::TextMuted
                 } else if cut[0] < source {
                     T::AccentText
                 } else {
-                    T::Text
+                    over().find_map(|(_, color, _)| *color).unwrap_or(T::Text)
                 };
                 let inside =
                     selected.as_ref().is_some_and(|selected| selected.start <= cut[0] && cut[1] <= selected.end);
+                // The selection shows over a highlight.
+                let ground = if inside { Some(T::Selection) } else { over().find_map(|(_, _, ground)| *ground) };
                 span::<(), _>(whole[cut[0]..cut[1]].to_string())
                     .color(theme.color(token))
-                    .background_maybe(inside.then(|| theme.color(T::Selection)))
+                    .background_maybe(ground.map(|ground| theme.color(ground)))
             })
             .collect();
         let text = rich_text(spans)
@@ -297,6 +340,7 @@ pub fn log_view<'a, M: Clone + 'a>(
             line: at,
             wrap,
             dragging,
+            ground: shown.ground.map(|ground| theme.color(ground)),
             on_pick: on_pick.clone(),
         })
     };
@@ -367,6 +411,8 @@ struct Row<'a, M> {
     line: usize,
     wrap: bool,
     dragging: bool,
+    /// The fill under the whole line, from edge to edge of the view.
+    ground: Option<iced::Color>,
     /// Without it the text is only shown.
     on_pick: Option<OnPick<'a, M>>,
 }
@@ -414,6 +460,14 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Row<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        if let Some(ground) = self.ground {
+            // A short line is as wide as its text: the ground goes on to
+            // the edge of what shows.
+            let bounds = layout.bounds();
+            let right = (bounds.x + bounds.width).max(viewport.x + viewport.width);
+            let band = Rectangle { width: right - bounds.x, ..bounds };
+            renderer.fill_quad(renderer::Quad { bounds: band, ..renderer::Quad::default() }, ground);
+        }
         self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
     }
 
@@ -652,9 +706,9 @@ mod tests {
     }
     #[test]
     fn a_line_reads_as_time_source_and_text_and_words_are_found() {
-        let line = Line { clock: Some("10:00:00"), source: Some("web-a".into()), text: "GET /cart 500" };
+        let line = Line::plain(Some("10:00:00"), Some("web-a".into()), "GET /cart 500");
         assert_eq!(line.whole(), "10:00:00 web-a GET /cart 500");
-        assert_eq!(Line { clock: None, source: None, text: "ok" }.whole(), "ok");
+        assert_eq!(Line::plain(None, None, "ok").whole(), "ok");
 
         let text = "pod web-7d9f/main failed: caf\u{e9} 500";
         assert_eq!(&text[word_at(text, 0)], "pod");

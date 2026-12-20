@@ -62,6 +62,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # The settings file.
 toml = "1"
+# Patterns in the search and the highlights of a log. kube already builds
+# the crate (through jsonpath-rust), so it adds nothing to download.
+regex = "1"
 # The clock of this computer, for the times under a chart. The crate is
 # the one k8s-openapi keeps its timestamps in; these features let it find
 # the time zone of the system (bundled only where the system has no

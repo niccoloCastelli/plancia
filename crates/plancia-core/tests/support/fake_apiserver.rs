@@ -290,6 +290,8 @@ struct Cluster {
     /// `pod/container/previous`), and the lines written since.
     logs: Mutex<Vec<(String, Vec<String>)>>,
     written: broadcast::Sender<(String, String)>,
+    /// The query of every request for a log, as it was sent.
+    log_queries: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -336,6 +338,7 @@ impl FakeApiServer {
             open_watches: AtomicUsize::new(0),
             logs: Mutex::new(Vec::new()),
             written: broadcast::channel(1024).0,
+            log_queries: Mutex::new(Vec::new()),
             behaviour: behaviour.clone(),
         });
         for (name, phase) in &behaviour.namespaces {
@@ -395,13 +398,26 @@ impl FakeApiServer {
     /// Write a line to the log of a container, as `pod/container`; add
     /// `/previous` for the log of its previous run. Open follows see it.
     pub fn log(&self, container: &str, line: &str) {
-        let line = format!("2026-12-01T10:00:00.000000000Z {line}");
+        self.log_at(container, "2026-12-01T10:00:00.000000000Z", line);
+    }
+
+    /// [`FakeApiServer::log`] for a line written at `time`, an RFC 3339
+    /// timestamp in UTC.
+    pub fn log_at(&self, container: &str, time: &str, line: &str) {
+        let line = format!("{time} {line}");
         let mut logs = self.cluster.logs.lock().unwrap();
         match logs.iter_mut().find(|(name, _)| name == container) {
             Some((_, lines)) => lines.push(line.clone()),
             None => logs.push((container.to_string(), vec![line.clone()])),
         }
         let _ = self.cluster.written.send((container.to_string(), line));
+    }
+
+    /// The query of every request for a log so far, as it was sent:
+    /// `container=main&sinceSeconds=900&timestamps=true`.
+    #[allow(dead_code)]
+    pub fn log_queries(&self) -> Vec<String> {
+        self.cluster.log_queries.lock().unwrap().clone()
     }
 
     /// How many watch connections are open right now.
@@ -769,11 +785,17 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
                 name.push_str("/previous");
             }
             let tail: usize = param("tailLines").and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+            // Lines from a moment on; two timestamps in UTC compare as text.
+            let since = param("sinceTime").map(|v| v.replace("%3A", ":").trim_end_matches('Z').to_string());
+            cluster.log_queries.lock().unwrap().push(query.to_string());
             let mut written = cluster.written.subscribe();
             let lines: Vec<String> = {
                 let logs = cluster.logs.lock().unwrap();
                 let lines = logs.iter().find(|(held, _)| *held == name).map(|(_, lines)| lines.clone());
-                let lines = lines.unwrap_or_default();
+                let mut lines = lines.unwrap_or_default();
+                if let Some(since) = &since {
+                    lines.retain(|line| line.as_str() >= since.as_str());
+                }
                 lines[lines.len().saturating_sub(tail)..].to_vec()
             };
             let head = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n";

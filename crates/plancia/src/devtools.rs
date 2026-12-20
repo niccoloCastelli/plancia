@@ -9,6 +9,15 @@
 //!   and sort the list, select a row and switch the detail panel to that tab.
 //!   `PLANCIA_EXPAND=<line,line>` opens those lines of the list, one after
 //!   the other, before the row is selected.
+//! - `PLANCIA_LOG=<step,step>` with `PLANCIA_DETAIL=logs` then does these
+//!   to the log, in order: `json`, `range`, `fields`, `highlights` and
+//!   `searches` (the columns), `max` (the dock at full height),
+//!   `search:<text>`, `last:<seconds>`, `from:<moment>` and
+//!   `to:<moment>` (with dots for the colons of a time) then `between`,
+//!   `open:<field>`,
+//!   `filter:<field>=<value>`, `highlight:<pattern>` (a new rule; the
+//!   settings folder should be a scratch one) and `export:<file>` (three
+//!   seconds later, so `PLANCIA_WAIT` should be longer).
 //! - `PLANCIA_NAMESPACES=<a,b>` chooses those namespaces before the list
 //!   opens; `PLANCIA_PICKER=open|<search text>` leaves the namespace
 //!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
@@ -325,6 +334,52 @@ mod enabled {
             }
             _ => {}
         }
+        // The log is the first tab of the dock, which was empty. It is
+        // written to a file once its lines have had time to arrive.
+        let mut export = None;
+        for step in env("PLANCIA_LOG").iter().flat_map(|steps| steps.split(',')) {
+            use crate::browser::logs::{Event as Log, HighlightEdit, Panel};
+            let (what, value) = step.split_once(':').unwrap_or((step, ""));
+            let dock = |event| Message::Dock(tab, crate::dock::Event::Logs(1, event));
+            match what {
+                "json" => steps.push(dock(Log::Json(true))),
+                "range" => steps.push(dock(Log::Panel(Panel::Range))),
+                "fields" => steps.push(dock(Log::Panel(Panel::Fields))),
+                "highlights" => steps.push(dock(Log::Panel(Panel::Highlights))),
+                "searches" => steps.push(dock(Log::Panel(Panel::Searches))),
+                "max" => steps.push(Message::Dock(tab, crate::dock::Event::Mode(plancia_ui::dock::Mode::Maximised))),
+                "search" => steps.push(dock(Log::Search(value.to_string()))),
+                "last" => {
+                    let seconds = value.parse().unwrap_or(900);
+                    steps.push(dock(Log::Range(plancia_core::LogRange::Last(seconds))));
+                }
+                // A time has colons of its own: `from:10.05` is 10:05.
+                "from" => steps.push(dock(Log::RangeFrom(value.replace('.', ":")))),
+                "to" => steps.push(dock(Log::RangeTo(value.replace('.', ":")))),
+                "between" => steps.push(dock(Log::RangeApply)),
+                "open" => steps.push(dock(Log::FieldOpen(value.to_string()))),
+                "filter" => {
+                    let (field, value) = value.split_once('=').unwrap_or((value, ""));
+                    let filter = plancia_core::FieldFilter { field: field.to_string(), value: value.to_string() };
+                    steps.push(dock(Log::Filter(filter)));
+                }
+                "highlight" => {
+                    // The rules of this run come after none: the
+                    // settings folder is a scratch one.
+                    let added = |m: &Message| {
+                        let Message::Dock(_, crate::dock::Event::Logs(_, Log::Highlight(edit))) = m else {
+                            return false;
+                        };
+                        *edit == HighlightEdit::Add
+                    };
+                    let at = steps.iter().filter(|m| added(m)).count();
+                    steps.push(dock(Log::Highlight(HighlightEdit::Add)));
+                    steps.push(dock(Log::Highlight(HighlightEdit::Pattern(at, value.to_string()))));
+                }
+                "export" => export = Some(std::path::PathBuf::from(value)),
+                _ => {}
+            }
+        }
         if let Some(index) = env("PLANCIA_AUTOMATE").and_then(|v| v.parse().ok()) {
             steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Automate(index))));
             if env("PLANCIA_CONFIRM").is_some() {
@@ -402,6 +457,12 @@ mod enabled {
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
             .chain(typing)
             .chain(finding)
+            .chain(match export {
+                Some(path) => Task::perform(tokio::time::sleep(Duration::from_millis(3000)), move |()| {
+                    Message::LogExportPicked(tab, 1, Some(path.clone()))
+                }),
+                None => Task::none(),
+            })
             .chain(later(wait(800), Msg::Ready(tab)))
     }
 

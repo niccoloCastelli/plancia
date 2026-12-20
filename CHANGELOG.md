@@ -17,6 +17,15 @@
   and Resume for Flux; Renew for a Certificate, after a question; Pause
   and Resume autoscaling for KEDA.
 - The autoscalers moved from Config to Autoscaling.
+- The log viewer reads a log for a range of time: the last lines, the
+  last minutes or hours, everything, or between two moments.
+- Lines that are JSON objects can show as their fields, be filtered by
+  the values of a field, and have fields left out.
+- Highlights colour the lines or the text that match a pattern; they are
+  kept in the settings.
+- The search of a log takes a regular expression between slashes, and a
+  search can be saved under a name with its field filters.
+- The lines that show can be saved to a file, as text or as JSON Lines.
 
 ## 1.0.2
 
