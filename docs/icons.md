@@ -229,10 +229,49 @@ Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain uses
 `drain`, drawn for Plancia: a node open at the bottom with an arrow
 carrying its contents out.
 
+### Flux, cert-manager, Gateway API and autoscalers
+
+These sections came after 1.0. Autoscaling and KEDA's scalers use
+`scaling`, which fits. Everything else below is a **stand-in**: an icon of
+the set that is already used for something else, until the design system
+has one (see Gaps).
+
+| Use | Stand-in |
+|---|---|
+| Autoscaling section, ScaledObject, ScaledJob | scaling (not a stand-in) |
+| TriggerAuthentication, ClusterTriggerAuthentication | key-round |
+| Flux section; Reconcile, Reconcile with source | refresh-cw |
+| Kustomization | layers |
+| HelmRelease | ship-wheel |
+| GitRepository, OCIRepository, HelmRepository, HelmChart, Bucket | package |
+| ImageRepository, ImagePolicy, ImageUpdateAutomation | package |
+| Alert | triangle-alert |
+| Provider | plug |
+| Receiver | webhook |
+| cert-manager section, Certificate | shield-check |
+| CertificateRequest | id-card |
+| Order | list-ordered |
+| Challenge | circle-help |
+| Issuer, ClusterIssuer | key-round |
+| Renew a certificate | rotate-cw |
+| Gateway API section, Gateway | door-open |
+| GatewayClass | signpost |
+| HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute | route |
+| ReferenceGrant | link |
+| Listener of a Gateway (a line of the tree) | plug |
+
 ## Gaps
 
-No use in the app is without an icon in the set any more: the stand-ins
-(`minimize-2`, the hand-drawn `clusters` and outline star) are gone.
+The uses of the table above marked as stand-ins have no icon of their own
+yet. To design, in the design system, before they are bundled: a mark for
+each of the three sections (Flux, cert-manager, Gateway API); Kustomization,
+a Flux source (one, or one each for Git, OCI, Helm repository, Helm chart
+and bucket), HelmRelease if it should differ from Helm, image automation,
+Alert, Provider; Certificate, CertificateRequest, ACME Order, ACME
+Challenge, Issuer; Gateway, GatewayClass, a route, ReferenceGrant, a
+listener; trigger authentication; and the actions Reconcile, Reconcile with
+source and Renew. The mapping is by name in `crates/plancia/src/icons.rs`
+and in the row menu (`Browser::context_items`).
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

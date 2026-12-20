@@ -43,6 +43,33 @@ pub const KINDS: &[(&str, &str, &str, &str, bool)] = &[
     ("apiextensions.k8s.io", "v1", "CustomResourceDefinition", "customresourcedefinitions", false),
 ];
 
+/// Kinds a cluster has only with something installed in it: Flux,
+/// cert-manager, the Gateway API, KEDA, and the autoscaler of Kubernetes
+/// itself. The server serves a group of these when a test asks for it
+/// ([`Behaviour::with_group`]).
+pub const INSTALLABLE: &[(&str, &str, &str, &str, bool)] = &[
+    ("autoscaling", "v2", "HorizontalPodAutoscaler", "horizontalpodautoscalers", true),
+    ("keda.sh", "v1alpha1", "ScaledObject", "scaledobjects", true),
+    ("keda.sh", "v1alpha1", "TriggerAuthentication", "triggerauthentications", true),
+    ("cert-manager.io", "v1", "Certificate", "certificates", true),
+    ("cert-manager.io", "v1", "CertificateRequest", "certificaterequests", true),
+    ("cert-manager.io", "v1", "Issuer", "issuers", true),
+    ("cert-manager.io", "v1", "ClusterIssuer", "clusterissuers", false),
+    ("acme.cert-manager.io", "v1", "Order", "orders", true),
+    ("acme.cert-manager.io", "v1", "Challenge", "challenges", true),
+    ("gateway.networking.k8s.io", "v1", "GatewayClass", "gatewayclasses", false),
+    ("gateway.networking.k8s.io", "v1", "Gateway", "gateways", true),
+    ("gateway.networking.k8s.io", "v1", "HTTPRoute", "httproutes", true),
+    ("source.toolkit.fluxcd.io", "v1", "GitRepository", "gitrepositories", true),
+    ("kustomize.toolkit.fluxcd.io", "v1", "Kustomization", "kustomizations", true),
+    ("helm.toolkit.fluxcd.io", "v2", "HelmRelease", "helmreleases", true),
+];
+
+/// Every kind the server knows, served or not.
+fn known() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str, &'static str, bool)> {
+    KINDS.iter().chain(INSTALLABLE)
+}
+
 /// What the server should answer.
 #[derive(Debug, Clone, Default)]
 pub struct Behaviour {
@@ -70,6 +97,8 @@ pub struct Behaviour {
     /// document)`. A group and version without one answers 404, as an
     /// API server without OpenAPI v3 does for all of them.
     pub openapi: Vec<(String, Value)>,
+    /// The groups of [`INSTALLABLE`] the cluster has: what is installed.
+    pub groups: Vec<String>,
 }
 
 impl Behaviour {
@@ -106,6 +135,12 @@ impl Behaviour {
     /// its address: `api/v1`, `apis/apps/v1`.
     pub fn with_openapi(mut self, group_version: &str, document: Value) -> Self {
         self.openapi.push((group_version.to_string(), document));
+        self
+    }
+
+    /// Install something: serve the kinds of [`INSTALLABLE`] in `group`.
+    pub fn with_group(mut self, group: &str) -> Self {
+        self.groups.push(group.to_string());
         self
     }
 
@@ -458,7 +493,8 @@ impl Cluster {
                     None => (200, stored.to_string()),
                 }
             }
-            ("PUT", Some(name), None) => {
+            // The status is written like the object: the fake keeps it whole.
+            ("PUT", Some(name), None | Some("status")) => {
                 let Some(held) = self.get(target.plural, target.namespace, name) else { return Some(gone(name)) };
                 let sent = &body["metadata"]["resourceVersion"];
                 if !sent.is_null() && *sent != held["metadata"]["resourceVersion"] {
@@ -494,7 +530,7 @@ impl Cluster {
 
     fn change(&self, plural: &str, mut object: Value, delete: bool) {
         let &(group, version, kind, _, _) =
-            KINDS.iter().find(|k| k.3 == plural).unwrap_or_else(|| panic!("the fake server has no kind {plural}"));
+            known().find(|k| k.3 == plural).unwrap_or_else(|| panic!("the fake server has no kind {plural}"));
         let mut state = self.state.lock().unwrap();
         state.resource_version += 1;
         let resource_version = state.resource_version;
@@ -572,21 +608,23 @@ fn target<'a>(path: &'a str) -> Option<Target<'a>> {
         [plural, name, sub] => (*plural, None, Some(*name), Some(*sub)),
         _ => return None,
     };
-    KINDS.iter().any(|k| k.3 == plural).then_some(Target { plural, namespace, name, sub })
+    known().any(|k| k.3 == plural).then_some(Target { plural, namespace, name, sub })
 }
 
 /// The aggregated discovery document for `/api` (core) or `/apis`.
-fn discovery(core: bool) -> String {
-    let mut groups: Vec<&str> = KINDS.iter().map(|k| k.0).filter(|g| g.is_empty() == core).collect();
+fn discovery(core: bool, installed: &[String]) -> String {
+    let served: Vec<_> =
+        KINDS.iter().chain(INSTALLABLE.iter().filter(|k| installed.iter().any(|group| group == k.0))).collect();
+    let mut groups: Vec<&str> = served.iter().map(|k| k.0).filter(|g| g.is_empty() == core).collect();
     groups.dedup();
     let items: Vec<Value> = groups
         .into_iter()
         .map(|group| {
-            let version = KINDS.iter().find(|k| k.0 == group).map(|k| k.1).unwrap_or("v1");
-            let resources: Vec<Value> = KINDS
+            let version = served.iter().find(|k| k.0 == group).map(|k| k.1).unwrap_or("v1");
+            let resources: Vec<Value> = served
                 .iter()
                 .filter(|k| k.0 == group)
-                .map(|&(group, version, kind, plural, namespaced)| {
+                .map(|&&(group, version, kind, plural, namespaced)| {
                     json!({
                         "resource": plural,
                         "responseKind": {"group": group, "version": version, "kind": kind},
@@ -709,8 +747,8 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
                 None => (404, failure(404, "NotFound", "the server could not find the requested resource")),
             }
         }
-        ("GET", "/api", _) => (200, discovery(true)),
-        ("GET", "/apis", _) => (200, discovery(false)),
+        ("GET", "/api", _) => (200, discovery(true, &behaviour.groups)),
+        ("GET", "/apis", _) => (200, discovery(false, &behaviour.groups)),
         ("GET", _, Some(target))
             if target.name.is_none()
                 && (behaviour.forbid.iter().any(|p| p == target.plural)
@@ -766,7 +804,7 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
                 }
             }
         }
-        ("GET", _, Some(target)) if target.sub.is_none() => {
+        ("GET", _, Some(target)) if target.sub.is_none() || target.sub == Some("status") => {
             let state = cluster.state.lock().unwrap();
             let empty = Vec::new();
             let objects = state.objects.iter().find(|(p, _)| p == target.plural).map(|(_, o)| o).unwrap_or(&empty);
@@ -794,7 +832,7 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
             match target.name {
                 None => {
                     let items: Vec<&Value> = objects.iter().filter(in_scope).collect();
-                    let kind = KINDS.iter().find(|k| k.3 == target.plural).map(|k| k.2).unwrap_or_default();
+                    let kind = known().find(|k| k.3 == target.plural).map(|k| k.2).unwrap_or_default();
                     let list = json!({
                         "kind": format!("{kind}List"), "apiVersion": "v1",
                         "metadata": {"resourceVersion": state.resource_version.to_string()},

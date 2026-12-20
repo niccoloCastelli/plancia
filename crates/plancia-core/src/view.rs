@@ -155,18 +155,34 @@ const NUMERIC_TITLES: [&str; 14] = [
 ];
 
 impl ColumnDef {
-    fn new(title: &str, size: Size, source: Source) -> Self {
+    pub(crate) fn new(title: &str, size: Size, source: Source) -> Self {
         let numeric = matches!(source, Source::Age | Source::Field(_, Format::Count | Format::Time))
             || NUMERIC_TITLES.contains(&title);
         Self { title: title.to_string(), size, source, numeric }
     }
 
-    fn field(title: &str, size: Size, path: &[&str]) -> Self {
+    pub(crate) fn field(title: &str, size: Size, path: &[&str]) -> Self {
         Self::new(title, size, Source::Field(Path::keys(path), Format::Text))
     }
 
-    fn computed(title: &str, size: Size, f: fn(&DynamicObject) -> CellValue) -> Self {
+    pub(crate) fn computed(title: &str, size: Size, f: fn(&DynamicObject) -> CellValue) -> Self {
         Self::new(title, size, Source::Computed(f))
+    }
+
+    /// How many entries a map or a list has.
+    pub(crate) fn count(title: &str, path: &[&str]) -> Self {
+        Self::new(title, Size::Small, Source::Field(Path::keys(path), Format::Count))
+    }
+
+    /// A moment, read by `f`, shown as the time since then.
+    pub(crate) fn moment(title: &str, f: fn(&DynamicObject) -> CellValue) -> Self {
+        Self::computed(title, Size::Small, f).numeric()
+    }
+
+    /// The column holds numbers: it is set flush right.
+    pub(crate) fn numeric(mut self) -> Self {
+        self.numeric = true;
+        self
     }
 }
 
@@ -468,20 +484,6 @@ fn builtin(kind: &ResourceKind) -> Option<Vec<ColumnDef>> {
         ("storage.k8s.io", "StorageClass") => {
             vec![field("Provisioner", Large, &["provisioner"]), field("Reclaim policy", Medium, &["reclaimPolicy"])]
         }
-        ("autoscaling", "HorizontalPodAutoscaler") => vec![
-            computed("Target", Large, |o| {
-                text_or_empty(
-                    [string(o, "/spec/scaleTargetRef/kind"), string(o, "/spec/scaleTargetRef/name")]
-                        .into_iter()
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("/"),
-                )
-            }),
-            field("Min", Small, &["spec", "minReplicas"]),
-            field("Max", Small, &["spec", "maxReplicas"]),
-            field("Replicas", Small, &["status", "currentReplicas"]),
-        ],
         ("policy", "PodDisruptionBudget") => vec![
             field("Min available", Small, &["spec", "minAvailable"]),
             field("Max unavailable", Small, &["spec", "maxUnavailable"]),
@@ -500,7 +502,13 @@ fn builtin(kind: &ResourceKind) -> Option<Vec<ColumnDef>> {
             count("Subjects", &["subjects"]),
         ],
         ("coordination.k8s.io", "Lease") => vec![field("Holder", Large, &["spec", "holderIdentity"])],
-        _ => return None,
+        // The kinds of the integrations describe their own lists.
+        _ => {
+            return crate::flux::columns(kind)
+                .or_else(|| crate::certs::columns(kind))
+                .or_else(|| crate::gateway::columns(kind))
+                .or_else(|| crate::autoscale::columns(kind));
+        }
     };
     Some(columns)
 }

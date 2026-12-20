@@ -21,6 +21,12 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::Events => "activity",
         Section::Helm => "ship-wheel",
         Section::ArgoCd => "refresh-ccw-dot",
+        // Stand-ins until the design system has icons for the three
+        // integrations (docs/icons.md, "Gaps").
+        Section::Flux => "refresh-cw",
+        Section::CertManager => "shield-check",
+        Section::GatewayApi => "door-open",
+        Section::Autoscaling => "scaling",
         Section::AccessControl => "lock",
         Section::CustomResources => "puzzle",
         Section::Automations => "workflow",
@@ -65,6 +71,27 @@ pub fn kind_icon_name(kind: &str) -> Option<&'static str> {
         "Lease" => "timer",
         "MutatingWebhookConfiguration" | "ValidatingWebhookConfiguration" => "webhook",
         "IngressClass" => "signpost",
+        // The kinds of the integrations. All but the autoscalers' are
+        // stand-ins from the set, until theirs are designed
+        // (docs/icons.md, "Gaps").
+        "ScaledObject" | "ScaledJob" => "scaling",
+        "TriggerAuthentication" | "ClusterTriggerAuthentication" => "key-round",
+        "Kustomization" => "layers",
+        "HelmRelease" => "ship-wheel",
+        "GitRepository" | "OCIRepository" | "HelmRepository" | "HelmChart" | "Bucket" => "package",
+        "ImageRepository" | "ImagePolicy" | "ImageUpdateAutomation" => "package",
+        "Alert" => "triangle-alert",
+        "Provider" => "plug",
+        "Receiver" => "webhook",
+        "Certificate" => "shield-check",
+        "CertificateRequest" => "id-card",
+        "Order" => "list-ordered",
+        "Challenge" => "circle-help",
+        "Issuer" | "ClusterIssuer" => "key-round",
+        "GatewayClass" => "signpost",
+        "Gateway" => "door-open",
+        "HTTPRoute" | "GRPCRoute" | "TCPRoute" | "TLSRoute" | "UDPRoute" => "route",
+        "ReferenceGrant" => "link",
         _ => return None,
     })
 }
@@ -98,6 +125,10 @@ pub fn named(name: &str) -> Option<Icon> {
 pub fn kind_icon(kind: &str) -> Option<Icon> {
     kind_icon_name(kind).and_then(Icon::by_name)
 }
+
+/// The file name of the icon of a part of an object: a listener of a
+/// Gateway. A stand-in until the design system has one.
+pub const PART: &str = "plug";
 
 /// The icon of any kind: its own, or the generic one for a custom
 /// resource kind or for a built-in kind without one.

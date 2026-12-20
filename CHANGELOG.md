@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Flux, cert-manager and the Gateway API each have a section of the left
+  menu in a cluster that has them installed, and Autoscaling one in every
+  cluster, with KEDA's kinds where KEDA is installed. Their rows open
+  like any other: a Flux source into its Kustomizations and Helm releases
+  and what those applied; a Certificate into its requests, orders and
+  challenges; a Gateway class into Gateways, listeners, routes and
+  Services; a ScaledObject into its autoscaler and workload.
+- Lists say what matters for each kind: Flux's Ready, Reconciling, Stalled
+  or Suspended with revision and message; when a certificate expires and
+  whether its renewal is overdue; a Gateway's and a route's Accepted and
+  Programmed; an autoscaler's metrics as reading against target.
+- New commands in the row menu: Reconcile, Reconcile with source, Suspend
+  and Resume for Flux; Renew for a Certificate, after a question; Pause
+  and Resume autoscaling for KEDA.
+- The autoscalers moved from Config to Autoscaling.
+
 ## 1.0.2
 
 - A new application icon, Notte: the compass needle in a dark hexagon with

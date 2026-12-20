@@ -400,7 +400,8 @@ impl App {
             }
         }
         if let Some(section) = self.shell.group_menu {
-            let index = Section::ALL.iter().position(|s| *s == section).unwrap_or_default();
+            let sections = self.active_tab().map(Self::sections).unwrap_or_default();
+            let index = sections.iter().position(|s| *s == section).unwrap_or_default();
             let items = self.group_menu_items(section);
             let x = CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH;
             let y = TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index);
