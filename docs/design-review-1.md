@@ -375,6 +375,18 @@ what iced 0.14 cannot do.
 - Left menu: a label that does not fit ends with an ellipsis and has the
   whole name in a tooltip. Collapsed, a group's icon opens its kinds as a
   menu beside it.
+- Left menu, Custom Resources: every API group, and the other built-in
+  kinds, is a group inside the section with a chevron, its name, the number
+  of kinds it holds and its kinds one level in. They start closed, open and
+  close one by one, and going to a kind opens its group. Which are open is
+  kept in the settings as `custom-resources/<API group>`, the same for
+  every cluster. Collapsed, the section's menu heads each API group's kinds
+  with its name.
+- Left menu edge: the resize handle is the last 4 px of the menu, 2 px are
+  free, then come the 8 px of the scrollbar, and the rows end where the
+  scrollbar starts (14 px before the edge; 8 px at the left). Collapsed,
+  the icons stay centred with 8 px on each side, the handle keeps its 4 px
+  and the scrollbar is the 4 px beside it.
 - Theme button: it shows the theme a press switches to (System, then
   Light, then Dark, then System again), not the current one.
 - Tooltips: iced's tooltip follows the pointer only. It cannot appear when
