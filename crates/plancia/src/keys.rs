@@ -33,6 +33,12 @@ pub enum Command {
     OpenCluster(u8),
     NextCluster,
     ToggleSidebar,
+    /// Draw everything in the window one step larger.
+    ZoomIn,
+    /// Draw everything in the window one step smaller.
+    ZoomOut,
+    /// Go back to the normal size.
+    ZoomReset,
     Settings,
     Quit,
     ShortcutsHelp,
@@ -86,6 +92,9 @@ pub const SHORTCUTS: &[Shortcut] = &[
     ),
     Shortcut { ctrl_on_mac: true, ..shortcut(Command::NextCluster, "Ctrl+Tab", "Go to the next open cluster") },
     shortcut(Command::ToggleSidebar, "Ctrl+B", "Collapse or expand the left menu"),
+    shortcut(Command::ZoomIn, "Ctrl+=", "Zoom in: everything larger (also Ctrl++, and Ctrl with the wheel)"),
+    shortcut(Command::ZoomOut, "Ctrl+-", "Zoom out: everything smaller (also Ctrl with the wheel)"),
+    shortcut(Command::ZoomReset, "Ctrl+0", "Reset the zoom to 100%"),
     reserved(Command::NamespaceChecklist, "Ctrl+Shift+N", "Open the namespace checklist"),
     shortcut(Command::Settings, "Ctrl+,", "Open Settings"),
     reserved(Command::Palette, "Ctrl+K", "Command palette (coming later)"),
@@ -157,6 +166,11 @@ pub fn command_of(key: &Key, modifiers: Modifiers) -> Option<Command> {
             "/" => Some(Command::ShortcutsHelp),
             "f" | "F" => Some(Command::FocusFilter),
             "q" | "Q" => Some(Command::Quit),
+            // Where = is Shift+0 or + has a key of its own, the character
+            // decides, not the place of the key.
+            "=" | "+" => Some(Command::ZoomIn),
+            "-" | "_" => Some(Command::ZoomOut),
+            "0" => Some(Command::ZoomReset),
             digit => digit.parse::<u8>().ok().filter(|n| (1..=9).contains(n)).map(Command::OpenCluster),
         },
         _ => None,
@@ -182,7 +196,11 @@ mod tests {
         let ctrl = Modifiers::CTRL;
         assert_eq!(press("1", ctrl), Some(Command::OpenCluster(1)));
         assert_eq!(press("9", ctrl), Some(Command::OpenCluster(9)));
-        assert_eq!(press("0", ctrl), None);
+        assert_eq!(press("0", ctrl), Some(Command::ZoomReset));
+        assert_eq!(press("=", ctrl), Some(Command::ZoomIn));
+        assert_eq!(press("+", ctrl | Modifiers::SHIFT), Some(Command::ZoomIn));
+        assert_eq!(press("=", ctrl | Modifiers::SHIFT), Some(Command::ZoomIn), "Shift+0 on an Italian keyboard");
+        assert_eq!(press("-", ctrl), Some(Command::ZoomOut));
         assert_eq!(press("b", ctrl), Some(Command::ToggleSidebar));
         assert_eq!(press("N", ctrl | Modifiers::SHIFT), Some(Command::NamespaceChecklist));
         assert_eq!(press(",", ctrl), Some(Command::Settings));
@@ -210,7 +228,7 @@ mod tests {
     #[test]
     fn plain_letters_and_the_slash_are_never_shortcuts() {
         // L, S, E and / belong to the table, tree and side panel.
-        for c in ["l", "s", "e", "/", "b", "1", "q", "w", "L", "S", "E"] {
+        for c in ["l", "s", "e", "/", "b", "1", "q", "w", "L", "S", "E", "0", "=", "+", "-"] {
             assert_eq!(press(c, Modifiers::empty()), None, "{c}");
             assert_eq!(press(c, Modifiers::SHIFT), None, "Shift+{c}");
         }

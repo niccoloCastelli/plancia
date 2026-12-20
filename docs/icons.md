@@ -28,13 +28,14 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (104): the icons of the design system's set, all from the
+Lucide (107): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
 
-Plancia (11): pod, deployment, replica-set, stateful-set, daemon-set, job,
-cron-job, oom-killed, drain, window-restore, and star-filled (Lucide's star path
+Plancia (12): pod, deployment, replica-set, stateful-set, daemon-set, job,
+cron-job, oom-killed, drain, window-restore, zoom-reset (the magnifier of
+Lucide's zoom icons with a 1 in the lens), and star-filled (Lucide's star path
 with a fill).
 
 The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
@@ -147,6 +148,9 @@ Every name in the mapping below is bundled.
 | Expand panel | maximize-2 |
 | Toggle sidebar | panel-left |
 | Toggle detail panel | panel-right |
+| Zoom in | zoom-in |
+| Zoom out | zoom-out |
+| Reset zoom | zoom-reset |
 | Settings | settings |
 | Shortcuts | keyboard |
 | Documentation | book-open |

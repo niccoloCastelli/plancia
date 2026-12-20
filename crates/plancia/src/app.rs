@@ -434,6 +434,8 @@ impl App {
             dock,
         };
         app.iced_theme = app.theme().iced_theme();
+        // The window opens at the zoom of the last time.
+        app.shell.zoomed(plancia_ui::zoom::DEFAULT, app.zoom());
         devtools::boot(&mut app);
         let system = iced::system::theme().map(|mode| Message::SystemDark(mode != iced::theme::Mode::Light));
         let load = app.load_catalog();

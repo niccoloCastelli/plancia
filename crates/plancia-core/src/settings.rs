@@ -131,6 +131,9 @@ pub struct Settings {
     /// last dragged. The same for every cluster.
     #[serde(rename = "dock-height")]
     pub dock_height: u16,
+    /// How large everything in the window is drawn, in percent of the
+    /// normal size. The same for every cluster.
+    pub zoom: u16,
     /// Kubeconfig files added in the app, read after the default ones.
     pub kubeconfigs: Vec<PathBuf>,
     pub favourites: Vec<Favourite>,
@@ -167,6 +170,7 @@ impl Default for Settings {
             sidebar_width: 208,
             sidebar_collapsed: false,
             dock_height: 280,
+            zoom: 100,
             kubeconfigs: Vec::new(),
             favourites: Vec::new(),
             clusters: Vec::new(),

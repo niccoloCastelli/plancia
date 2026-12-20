@@ -216,6 +216,22 @@ fn open_sidebar_groups_are_remembered() {
 }
 
 #[test]
+fn the_zoom_is_remembered() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.zoom, 100);
+    settings.zoom = 125;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("zoom = 125"), "{text}");
+    assert_eq!(Settings::load(&path).settings.zoom, 125);
+    // A file from before the zoom existed gets the normal size.
+    std::fs::write(&path, "theme = \"light\"\n").unwrap();
+    assert_eq!(Settings::load(&path).settings.zoom, 100);
+}
+
+#[test]
 fn the_dock_height_is_remembered() {
     let mut settings = Settings::default();
     assert_eq!(settings.dock_height, 280);

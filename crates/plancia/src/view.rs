@@ -14,7 +14,7 @@ use plancia_ui::{ColorToken as T, Icon, Status, Theme, chrome, font};
 
 use crate::app::{App, ClusterTab, Message, Namespaces};
 use crate::section::Section;
-use crate::shell::star_id;
+use crate::shell::{Msg, Zoom, star_id};
 
 /// The connection state in the shared status vocabulary.
 pub fn connection_status(state: &ConnectionState) -> (Status, &'static str) {
@@ -72,10 +72,13 @@ impl App {
         let page = column![self.title_bar(), row![self.rail(), widget::divider_v(t), body].height(Length::Fill)];
         let base = container(page).width(Length::Fill).height(Length::Fill).style(style::app_bg(t));
         let overlays = self.overlays();
-        if overlays.is_empty() {
-            return base.into();
-        }
-        stack(std::iter::once(base.into()).chain(overlays)).width(Length::Fill).height(Length::Fill).into()
+        let window: Element<'_, Message> = if overlays.is_empty() {
+            base.into()
+        } else {
+            stack(std::iter::once(base.into()).chain(overlays)).width(Length::Fill).height(Length::Fill).into()
+        };
+        // Ctrl and the wheel zoom, wherever the pointer is.
+        plancia_ui::zoom::wheel(window, |larger| Message::Shell(Msg::Zoom(if larger { Zoom::In } else { Zoom::Out })))
     }
 
     fn catalog_view(&self) -> Element<'_, Message> {

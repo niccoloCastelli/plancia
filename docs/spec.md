@@ -91,6 +91,7 @@ Versions are the latest stable releases on crates.io on 19 December 2026.
 - Several clusters can be open at once, each in its own tab with its own watchers. Closing a tab stops them.
 - The sidebar follows the OpenLens grouping: Cluster, Nodes, Workloads, Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Access Control, Custom Resources, Automations.
 - A namespace filter and a text filter apply to every list. A command palette jumps to any kind, resource or action from the keyboard.
+- **Zoom** (added after M8, for large screens). View has Zoom in, Zoom out and Reset zoom; the keys are Ctrl+= (or Ctrl++), Ctrl+- and Ctrl+0, and the wheel with Ctrl held, one step a notch, which then does not scroll. Everything in the window is drawn larger or smaller together, through the levels 75, 80, 90, 100, 110, 125, 150, 175 and 200% (`plancia_ui::zoom`): the level multiplies the window's scale factor, so widgets keep their sizes and the window keeps its size on screen. It is written to the settings file (`zoom`, in percent) at every change and the next start opens at it; a value out of range is brought within it. While typing in a shell the three keys stay the shell's, as its other Ctrl keys do: the menu and the wheel still zoom.
 
 ### Resource views
 

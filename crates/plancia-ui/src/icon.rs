@@ -158,6 +158,9 @@ icons! {
     Star => "lucide" / "star",
     StarFilled => "plancia" / "star-filled",
     WindowRestore => "plancia" / "window-restore",
+    ZoomIn => "lucide" / "zoom-in",
+    ZoomOut => "lucide" / "zoom-out",
+    ZoomReset => "plancia" / "zoom-reset",
 }
 
 impl Icon {

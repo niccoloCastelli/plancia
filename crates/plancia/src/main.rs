@@ -34,6 +34,8 @@ mod view;
 mod shell_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod zoom_tests;
 
 use std::process::ExitCode;
 
@@ -76,16 +78,21 @@ fn gui(open_context: Option<String>) -> iced::Result {
     let settings_path = plancia_core::settings::default_path();
     let loaded = settings_path.as_deref().map(plancia_core::Settings::load).unwrap_or_default();
     let custom_title_bar = loaded.settings.title_bar.is_custom();
+    // iced opens a window at its size times the scale factor. The zoom is
+    // not to make the window larger on screen, only what is in it.
+    let zoom = plancia_ui::zoom::factor(loaded.settings.zoom);
+    let size = devtools::window_size().unwrap_or(iced::Size::new(1200.0, 800.0));
     let boot = move || {
         App::with_settings(open_context.clone(), loaded.settings.clone(), settings_path.clone(), loaded.warning.clone())
     };
     let app = iced::application(boot, App::update, App::view)
         .title(App::window_title)
         .theme(App::iced_theme)
+        .scale_factor(App::scale_factor)
         .subscription(App::subscription)
         .default_font(plancia_ui::font::UI)
         .window(iced::window::Settings {
-            size: devtools::window_size().unwrap_or(iced::Size::new(1200.0, 800.0)),
+            size: iced::Size::new(size.width / zoom, size.height / zoom),
             min_size: Some(iced::Size::new(720.0, 480.0)),
             decorations: !custom_title_bar,
             icon: window_icon(),

@@ -84,6 +84,9 @@ pub mod action {
     pub const ABOUT: &str = "info";
     /// The Clusters entry of the View menu.
     pub const CATALOG: &str = "boxes";
+    pub const ZOOM_IN: &str = "zoom-in";
+    pub const ZOOM_OUT: &str = "zoom-out";
+    pub const ZOOM_RESET: &str = "zoom-reset";
 }
 
 /// The icon with this file name, if it is bundled.

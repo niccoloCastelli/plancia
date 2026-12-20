@@ -15,7 +15,7 @@ use plancia_ui::space::*;
 use plancia_ui::style::Btn;
 use plancia_ui::typography::*;
 use plancia_ui::widget::{self, Field};
-use plancia_ui::{ColorToken as T, Icon, detail, font, input};
+use plancia_ui::{ColorToken as T, Icon, detail, font, input, zoom};
 
 use crate::app::{Active, App, Appearance, Dialog, Message, REPOSITORY, WindowCmd};
 use crate::clusters::{ClusterDialog, ClusterMsg};
@@ -68,6 +68,16 @@ impl App {
                 )
                 .with_icon(named("panel-left"))
                 .with_shortcut(keys::keys_of(Command::ToggleSidebar)),
+                MenuItem::Separator,
+                self.zoom_item("Zoom in".to_string(), Zoom::In)
+                    .with_icon(named(action::ZOOM_IN))
+                    .with_shortcut(keys::keys_of(Command::ZoomIn)),
+                self.zoom_item("Zoom out".to_string(), Zoom::Out)
+                    .with_icon(named(action::ZOOM_OUT))
+                    .with_shortcut(keys::keys_of(Command::ZoomOut)),
+                self.zoom_item(self.reset_zoom_label(), Zoom::Reset)
+                    .with_icon(named(action::ZOOM_RESET))
+                    .with_shortcut(keys::keys_of(Command::ZoomReset)),
                 MenuItem::Separator,
                 MenuItem::checked(
                     "Theme: follow the system",
@@ -125,6 +135,42 @@ impl App {
                 MenuItem::action("About Plancia", Message::ShowDialog(Some(Dialog::About)))
                     .with_icon(named(action::ABOUT)),
             ],
+        }
+    }
+
+    /// The zoom level in use, in percent.
+    pub fn zoom(&self) -> u16 {
+        zoom::level(self.settings.zoom)
+    }
+
+    /// What the window's scale is multiplied by: the zoom.
+    pub fn scale_factor(&self) -> f32 {
+        zoom::factor(self.settings.zoom)
+    }
+
+    /// The level a step of zoom leads to; `None` when it leads nowhere.
+    fn zoom_after(&self, step: Zoom) -> Option<u16> {
+        let now = self.zoom();
+        match step {
+            Zoom::In => zoom::larger(now),
+            Zoom::Out => zoom::smaller(now),
+            Zoom::Reset => (now != zoom::DEFAULT).then_some(zoom::DEFAULT),
+        }
+    }
+
+    /// A zoom command of the View menu, disabled when it leads nowhere.
+    fn zoom_item(&self, label: String, step: Zoom) -> MenuItem<Message> {
+        match self.zoom_after(step) {
+            Some(_) => MenuItem::action(label, Message::Shell(Msg::Zoom(step))),
+            None => MenuItem::disabled(label),
+        }
+    }
+
+    /// "Reset zoom", with the level in brackets when it is not 100%.
+    fn reset_zoom_label(&self) -> String {
+        match self.zoom() {
+            zoom::DEFAULT => "Reset zoom".to_string(),
+            level => format!("Reset zoom ({level}%)"),
         }
     }
 
@@ -534,6 +580,14 @@ impl App {
     }
 }
 
+/// A step of zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    In,
+    Out,
+    Reset,
+}
+
 /// What the shell's own controls and the keyboard report.
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -555,6 +609,8 @@ pub enum Msg {
     Shortcuts(bool),
     /// The window is this tall now (for placing menus).
     WindowHeight(f32),
+    /// Draw everything larger or smaller, or at the normal size again.
+    Zoom(Zoom),
     /// A cluster's own dialogs and its place in the cluster bar.
     Cluster(ClusterMsg),
 }
@@ -597,6 +653,13 @@ impl State {
     /// The height of the window, as last reported.
     pub(crate) fn window_height(&self) -> f32 {
         self.window_height
+    }
+
+    /// The zoom went from one level to another. The window is as large on
+    /// screen as before, so it is taller or shorter in the app's own
+    /// pixels, and no resize is reported for that.
+    pub(crate) fn zoomed(&mut self, from: u16, to: u16) {
+        self.window_height *= zoom::factor(from) / zoom::factor(to);
     }
 }
 
@@ -807,7 +870,9 @@ impl App {
     pub(crate) fn update_shell(&mut self, message: Msg) -> Task<Message> {
         // A command of the shell's own closes the menu it was chosen from.
         let closes_menus = match &message {
-            Msg::ToggleSidebar | Msg::Shortcuts(_) | Msg::GroupMenu(Some(_)) | Msg::SidebarHandle(_) => true,
+            Msg::ToggleSidebar | Msg::Shortcuts(_) | Msg::GroupMenu(Some(_)) | Msg::SidebarHandle(_) | Msg::Zoom(_) => {
+                true
+            }
             // The list of tiles also reports a scroll while a menu is open.
             Msg::Cluster(message) => !matches!(message, ClusterMsg::Scrolled(_)),
             _ => false,
@@ -873,6 +938,15 @@ impl App {
                 self.shell.window_height = height;
                 Task::none()
             }
+            Msg::Zoom(step) => match self.zoom_after(step) {
+                Some(level) => {
+                    self.shell.zoomed(self.zoom(), level);
+                    self.shell.group_menu = None;
+                    self.settings.zoom = level;
+                    self.save_shell_settings()
+                }
+                None => Task::none(),
+            },
             Msg::Cluster(message) => self.update_cluster(message),
         };
         self.sync_focus();
@@ -1004,6 +1078,9 @@ impl App {
                 self.run_dock(id, effect)
             }
             Command::ToggleSidebar => self.update_shell(Msg::ToggleSidebar),
+            Command::ZoomIn => self.update_shell(Msg::Zoom(Zoom::In)),
+            Command::ZoomOut => self.update_shell(Msg::Zoom(Zoom::Out)),
+            Command::ZoomReset => self.update_shell(Msg::Zoom(Zoom::Reset)),
             Command::ShortcutsHelp => {
                 self.shell.shortcuts = true;
                 Task::none()

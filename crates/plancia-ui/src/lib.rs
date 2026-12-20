@@ -59,6 +59,7 @@ pub mod tip;
 pub mod toast;
 pub mod typography;
 pub mod widget;
+pub mod zoom;
 
 pub use icon::Icon;
 pub use status::Status;
