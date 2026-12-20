@@ -4369,13 +4369,23 @@ fn argo_sync_all_and_refresh_all_follow_every_application_shown() {
     let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
     pump(&runtime, &mut app, id, "the applications", |app| argo(app).status == WatchStatus::Live);
     let _ = app.update(Message::Argo(id, Event::Group(Grouping::None)));
-    shows(&app, &["Sync all\u{2026}", "Refresh all", "All 3 applications."]);
+    shows(&app, &["Sync all\u{2026}", "Refresh all\u{2026}", "All 3 applications."]);
 
-    // Refresh all: every Application, one toast.
-    let tasks = press(&mut app, "Refresh all");
+    // Refresh all: after a question, every Application, one toast.
+    let _ = press(&mut app, "Refresh all\u{2026}");
+    assert!(matches!(argo(&app).ask, Some(Ask::RefreshAll(_))));
+    assert!(toasts(&app).is_empty() && pending(&app, "shop") == 0, "nothing is asked before the answer");
+    shows(
+        &app,
+        &["Refresh 3 applications?", "Argo CD compares each of them with its source again. Nothing is deployed."],
+    );
+    let _ = app.update(Message::Argo(id, Event::Cancel));
+    assert!(argo(&app).ask.is_none() && toasts(&app).is_empty());
+    let _ = press(&mut app, "Refresh all\u{2026}");
+    let tasks = vec![app.update(Message::Argo(id, Event::Confirm))];
     assert_eq!(toasts(&app), [(Kind::Running, "Refreshing 3 applications".to_string())]);
     assert!(argo(&app).all_pending(|act| matches!(act, Act::Refresh { .. })));
-    assert!(press(&mut app, "Refresh all").is_empty(), "the button waits");
+    assert!(press(&mut app, "Refresh all\u{2026}").is_empty(), "the button waits");
     hides(&app, &["Synced"]);
     for task in tasks {
         run_task(&runtime, &mut app, task);
@@ -4413,21 +4423,19 @@ fn argo_sync_all_and_refresh_all_follow_every_application_shown() {
     shows(&app, &["The 2 of 3 applications the filter shows."]);
     // A question first.
     let _ = press(&mut app, "Sync all\u{2026}");
-    assert!(matches!(argo(&app).ask, Some(Ask::SyncAll(_))));
-    shows(&app, &["Sync 1 application?", "shop", "Sync all"]);
-    shows(
-        &app,
-        &[
-            "Argo CD syncs each of them to the revision it follows, without pruning. 1 with an operation running are left out.",
-        ],
-    );
+    assert!(matches!(argo(&app).ask, Some(Ask::SyncAll { prune: false, dry_run: false, left_out: 1, .. })));
+    shows(&app, &["Sync 1 application", "shop", "Sync all"]);
+    shows(&app, &["In fake. Each is synced to the revision it follows. 1 with an operation running are left out."]);
+    // With pruning, as a dry run: the same choices as the sync of one.
+    shows(&app, &["Prune: delete what is no longer in the source", "Dry run: go through the motions, change nothing"]);
+    drive(&mut app, |ui| ui.click("Prune: delete what is no longer in the source").map(drop));
+    drive(&mut app, |ui| ui.click("Dry run: go through the motions, change nothing").map(drop));
+    assert!(matches!(argo(&app).ask, Some(Ask::SyncAll { prune: true, dry_run: true, .. })));
+    picture(&app, "argo-sync-all");
     let task = app.update(Message::Argo(id, Event::Confirm));
-    assert_eq!(toasts(&app).last().unwrap(), &(Kind::Running, "Syncing 1 application".to_string()));
+    assert_eq!(toasts(&app).last().unwrap(), &(Kind::Running, "Dry run of the sync of 1 application".to_string()));
     run_task(&runtime, &mut app, task);
-    assert_eq!(
-        held("shop")["operation"]["sync"],
-        json!({"prune": false, "dryRun": false, "syncStrategy": {"hook": {}}})
-    );
+    assert_eq!(held("shop")["operation"]["sync"], json!({"prune": true, "dryRun": true, "syncStrategy": {"hook": {}}}));
     assert!(held("billing").get("operation").is_none() && held("monitoring").get("operation").is_none());
     controller("shop", &|object| {
         object.as_object_mut().unwrap().remove("operation");
@@ -4435,7 +4443,8 @@ fn argo_sync_all_and_refresh_all_follow_every_application_shown() {
             "startedAt": "2026-12-20T10:05:00Z", "finishedAt": "2026-12-20T10:05:20Z"});
     });
     pump(&runtime, &mut app, id, "the sync to end", |app| pending(app, "shop") == 0);
-    assert_eq!(toasts(&app).last().unwrap(), &(Kind::Success, "Synced 1 application".to_string()));
+    let said = "The dry run of the sync succeeded for 1 application";
+    assert_eq!(toasts(&app).last().unwrap(), &(Kind::Success, said.to_string()));
 
     // Nothing that can take it: said, and nothing is sent.
     let _ = app.update(Message::Argo(id, Event::Filter("billing".into())));

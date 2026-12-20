@@ -181,7 +181,7 @@ impl App {
         };
         let all = row![
             action(t, "Sync all\u{2026}", Btn::Secondary, syncing, (shown > 0).then(|| send(Event::SyncAll))),
-            action(t, "Refresh all", Btn::Secondary, refreshing, (shown > 0).then(|| send(Event::RefreshAll))),
+            action(t, "Refresh all\u{2026}", Btn::Secondary, refreshing, (shown > 0).then(|| send(Event::RefreshAll))),
             widget::muted(t, scope),
         ]
         .spacing(SPACE_2)
@@ -592,7 +592,7 @@ impl App {
         let ring = |position| self.dialog_ring(position).then_some(position);
         let argo = tab.argo.as_ref()?;
         Some(match argo.ask.as_ref()? {
-            Ask::Confirm { ask, .. } | Ask::SyncAll(ask) => plancia_ui::confirm::confirm(
+            Ask::Confirm { ask, .. } | Ask::RefreshAll(ask) => plancia_ui::confirm::confirm(
                 t,
                 ask,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
@@ -622,45 +622,90 @@ impl App {
                 } else {
                     body = body.push(widget::muted(t, format!("All {} resources.", app.resources.len())));
                 }
-                body = body
-                    .push(widget::checkbox(
-                        t,
-                        "Prune: delete what is no longer in the source",
-                        *prune,
-                        Some(send(Event::SyncPrune(!prune))),
-                    ))
-                    .push(widget::checkbox(
-                        t,
-                        "Dry run: go through the motions, change nothing",
-                        *dry_run,
-                        Some(send(Event::SyncDryRun(!dry_run))),
-                    ))
-                    .push(
-                        row![
-                            Space::new().width(Length::Fill),
-                            plancia_ui::chrome::dialog_button(
-                                t,
-                                "Cancel",
-                                Btn::Secondary,
-                                self.dialog_ring(0),
-                                Some(send(Event::Cancel))
-                            ),
-                            plancia_ui::chrome::dialog_button(
-                                t,
-                                "Sync",
-                                Btn::Primary,
-                                self.dialog_ring(1),
-                                Some(send(Event::Confirm))
-                            ),
-                        ]
-                        .spacing(SPACE_2),
-                    );
+                let body = body.push(self.argo_sync_options(id, *prune, *dry_run, "Sync"));
                 plancia_ui::chrome::modal(
                     t,
                     plancia_ui::chrome::dialog(t, "Sync Application", 460.0, body, send(Event::Cancel)),
                     send(Event::Cancel),
                 )
             }
+            Ask::SyncAll { names, left_out, prune, dry_run } => {
+                // The first few by name, the rest counted.
+                let listed = plancia_ui::confirm::MAX_LISTED;
+                let mut list = column(
+                    names
+                        .iter()
+                        .take(listed)
+                        .map(|name| text(name.as_str()).size(MONO).font(font::MONO).color(t.color(T::Text)).into()),
+                )
+                .spacing(2);
+                if names.len() > listed {
+                    list = list.push(widget::muted(t, format!("and {} more", names.len() - listed)));
+                }
+                let mut said = format!("In {}. Each is synced to the revision it follows.", tab.context);
+                if *left_out > 0 {
+                    said.push_str(&format!(" {left_out} with an operation running are left out."));
+                }
+                let body = column![list, text(said).size(UI).color(t.color(T::TextSecondary))]
+                    .spacing(SPACE_3)
+                    .push(self.argo_sync_options(id, *prune, *dry_run, "Sync all"));
+                let title = match names.len() {
+                    1 => "Sync 1 application".to_string(),
+                    count => format!("Sync {count} applications"),
+                };
+                plancia_ui::chrome::modal(
+                    t,
+                    plancia_ui::chrome::dialog(t, &title, 460.0, body, send(Event::Cancel)),
+                    send(Event::Cancel),
+                )
+            }
         })
+    }
+
+    /// What a sync can do beyond applying, and the buttons of its
+    /// question: the same for one Application and for all.
+    fn argo_sync_options<'a>(
+        &'a self,
+        id: TabId,
+        prune: bool,
+        dry_run: bool,
+        action: &'static str,
+    ) -> Element<'a, Message> {
+        let t = self.theme();
+        let send = move |event| Message::Argo(id, event);
+        column![
+            widget::checkbox(
+                t,
+                "Prune: delete what is no longer in the source",
+                prune,
+                Some(send(Event::SyncPrune(!prune))),
+            ),
+            widget::checkbox(
+                t,
+                "Dry run: go through the motions, change nothing",
+                dry_run,
+                Some(send(Event::SyncDryRun(!dry_run))),
+            ),
+            row![
+                Space::new().width(Length::Fill),
+                plancia_ui::chrome::dialog_button(
+                    t,
+                    "Cancel",
+                    Btn::Secondary,
+                    self.dialog_ring(0),
+                    Some(send(Event::Cancel))
+                ),
+                plancia_ui::chrome::dialog_button(
+                    t,
+                    action,
+                    Btn::Primary,
+                    self.dialog_ring(1),
+                    Some(send(Event::Confirm))
+                ),
+            ]
+            .spacing(SPACE_2),
+        ]
+        .spacing(SPACE_3)
+        .into()
     }
 }

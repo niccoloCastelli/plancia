@@ -405,7 +405,7 @@ mod enabled {
                                 "hard" => vec![Event::Refresh { hard: true }],
                                 "sync" => vec![Event::Sync, Event::Confirm],
                                 "sync-all" => vec![Event::Close, Event::SyncAll, Event::Confirm],
-                                "refresh-all" => vec![Event::Close, Event::RefreshAll],
+                                "refresh-all" => vec![Event::Close, Event::RefreshAll, Event::Confirm],
                                 _ => Vec::new(),
                             });
                             steps = open_section(tab, section)

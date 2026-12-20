@@ -70,8 +70,16 @@ pub enum Ask {
         patch: Value,
         act: Act,
     },
-    /// Sync every Application the list shows.
-    SyncAll(Box<Confirm>),
+    /// Sync every Application the list shows that can take it, by name:
+    /// with pruning, as a dry run. `left_out` have an operation running.
+    SyncAll {
+        names: Vec<String>,
+        left_out: usize,
+        prune: bool,
+        dry_run: bool,
+    },
+    /// Refresh every Application the list shows.
+    RefreshAll(Box<Confirm>),
 }
 
 /// What Argo CD is asked to do with an Application.
@@ -129,18 +137,22 @@ impl Act {
         }
     }
 
-    /// For all the Applications of the list at once: "Syncing", "Synced".
-    fn doing(self) -> &'static str {
+    /// For all the Applications of the list at once, while it goes on:
+    /// "Syncing 3 applications".
+    fn doing(self, count: usize) -> String {
         match self {
-            Act::Refresh { .. } => "Refreshing",
-            _ => "Syncing",
+            Act::Refresh { .. } => format!("Refreshing {}", applications(count)),
+            Act::Sync { dry_run: true } => format!("Dry run of the sync of {}", applications(count)),
+            _ => format!("Syncing {}", applications(count)),
         }
     }
 
-    fn did(self) -> &'static str {
+    /// And when all are through: "Synced 3 applications".
+    fn did(self, count: usize) -> String {
         match self {
-            Act::Refresh { .. } => "Refreshed",
-            _ => "Synced",
+            Act::Refresh { .. } => format!("Refreshed {}", applications(count)),
+            Act::Sync { dry_run: true } => format!("The dry run of the sync succeeded for {}", applications(count)),
+            _ => format!("Synced {}", applications(count)),
         }
     }
 
@@ -502,7 +514,7 @@ impl Argo {
 
     /// Ask the same of every Application the list shows that can take it:
     /// one toast follows them all.
-    fn ask_all(&mut self, act: Act, now: i64) -> Effect {
+    fn ask_all(&mut self, act: Act, prune: bool, now: i64) -> Effect {
         let targets: Vec<ObjKey> = self.targets(act);
         if targets.is_empty() {
             let said = format!("Nothing to {}: no Application of the list can take it now", act.noun());
@@ -511,7 +523,7 @@ impl Argo {
         }
         let id = self.next_pending;
         self.next_pending += 1;
-        let said = format!("{} {}", act.doing(), applications(targets.len()));
+        let said = act.doing(targets.len());
         let toast = self.toasts.push(toast::Kind::Running, said, now);
         self.batches.push(Batch { id, act, total: targets.len(), ended: 0, failed: Vec::new(), toast });
         let effects = targets
@@ -519,7 +531,11 @@ impl Argo {
             .map(|key| {
                 let (patch, verb) = match act {
                     Act::Refresh { hard } => (plancia_argocd::refresh_patch(hard), "refresh"),
-                    _ => (plancia_argocd::sync_patch(&SyncOptions::default()), "sync"),
+                    Act::Sync { dry_run } => {
+                        let options = SyncOptions { prune, dry_run, resources: Vec::new() };
+                        (plancia_argocd::sync_patch(&options), "sync")
+                    }
+                    _ => unreachable!("only a sync or a refresh is asked of all"),
                 };
                 self.ask_for(key, patch, verb, act, Some(id), now)
             })
@@ -565,7 +581,7 @@ impl Argo {
         batch.ended += 1;
         batch.failed.extend(failed);
         if batch.ended < batch.total {
-            let said = format!("{} {}: {} done", batch.act.doing(), applications(batch.total), batch.ended);
+            let said = format!("{}: {} done", batch.act.doing(batch.total), batch.ended);
             let (toast, kind) = (batch.toast, toast::Kind::Running);
             self.toasts.update(toast, kind, said, now);
             return;
@@ -573,7 +589,7 @@ impl Argo {
         let batch = self.batches.remove(at);
         self.toasts.dismiss(batch.toast);
         if batch.failed.is_empty() {
-            let said = format!("{} {}", batch.act.did(), applications(batch.total));
+            let said = batch.act.did(batch.total);
             self.toasts.push(toast::Kind::Success, said, now);
         } else {
             // Each one says why in its side panel.
@@ -817,12 +833,12 @@ impl Argo {
                 }
             }
             Event::SyncPrune(on) => {
-                if let Some(Ask::Sync { prune, .. }) = &mut self.ask {
+                if let Some(Ask::Sync { prune, .. } | Ask::SyncAll { prune, .. }) = &mut self.ask {
                     *prune = on;
                 }
             }
             Event::SyncDryRun(on) => {
-                if let Some(Ask::Sync { dry_run, .. }) = &mut self.ask {
+                if let Some(Ask::Sync { dry_run, .. } | Ask::SyncAll { dry_run, .. }) = &mut self.ask {
                     *dry_run = on;
                 }
             }
@@ -878,26 +894,32 @@ impl Argo {
             Event::SyncAll => {
                 let targets = self.targets(Act::Sync { dry_run: false });
                 if targets.is_empty() {
-                    return self.ask_all(Act::Sync { dry_run: false }, now);
+                    return self.ask_all(Act::Sync { dry_run: false }, false, now);
                 }
-                let left_out = self.shown.len() - targets.len();
-                let mut sentence =
-                    "Argo CD syncs each of them to the revision it follows, without pruning.".to_string();
-                if left_out > 0 {
-                    sentence.push_str(&format!(" {left_out} with an operation running are left out."));
+                self.ask = Some(Ask::SyncAll {
+                    left_out: self.shown.len() - targets.len(),
+                    names: targets.into_iter().map(|key| key.name).collect(),
+                    prune: false,
+                    dry_run: false,
+                });
+            }
+            Event::RefreshAll => {
+                let act = Act::Refresh { hard: false };
+                let targets = self.targets(act);
+                if targets.is_empty() {
+                    return self.ask_all(act, false, now);
                 }
                 let ask = Confirm {
-                    title: format!("Sync {}?", applications(targets.len())),
+                    title: format!("Refresh {}?", applications(targets.len())),
                     namespace: None,
                     cluster: cluster.to_string(),
-                    sentence,
+                    sentence: "Argo CD compares each of them with its source again. Nothing is deployed.".to_string(),
                     objects: targets.into_iter().map(|key| key.name).collect(),
-                    action: "Sync all".to_string(),
+                    action: "Refresh all".to_string(),
                     destructive: false,
                 };
-                self.ask = Some(Ask::SyncAll(Box::new(ask)));
+                self.ask = Some(Ask::RefreshAll(Box::new(ask)));
             }
-            Event::RefreshAll => return self.ask_all(Act::Refresh { hard: false }, now),
             Event::Cancel => self.ask = None,
             Event::Confirm => match self.ask.take() {
                 Some(Ask::Sync { prune, dry_run, only_picked }) => {
@@ -913,7 +935,10 @@ impl Argo {
                     };
                     return self.patch(patch, verb, act, now);
                 }
-                Some(Ask::SyncAll(_)) => return self.ask_all(Act::Sync { dry_run: false }, now),
+                Some(Ask::SyncAll { prune, dry_run, .. }) => {
+                    return self.ask_all(Act::Sync { dry_run }, prune, now);
+                }
+                Some(Ask::RefreshAll(_)) => return self.ask_all(Act::Refresh { hard: false }, false, now),
                 None => {}
             },
             Event::Done(id, result) => match result {
