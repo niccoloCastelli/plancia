@@ -310,7 +310,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 9, "M1 builds the cluster page and the eight resource sections");
+    assert_eq!(built.len(), 10, "the cluster page, the eight resource sections of M1 and, since M3, Events");
 }
 
 #[test]
@@ -871,7 +871,16 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::ScrollTable(_)
         | Effect::FocusPicker
         | Effect::FocusScale
+        | Effect::FocusEditor
         | Effect::FocusFilter => {}
+        Effect::FetchForEdit(kind, key) => {
+            let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
+            let _ = app.update(Message::EditLoaded(id, connection, kind, key, object));
+        }
+        Effect::ApplyYaml(kind, key, text, dry_run) => {
+            let applied = runtime.block_on(session.apply_yaml(&kind, &key, &text, dry_run)).map(Arc::new);
+            let _ = app.update(Message::Applied(id, connection, kind, key, dry_run, applied));
+        }
         Effect::Operate(targets, operation) => {
             let outcomes = targets
                 .into_iter()
@@ -2845,4 +2854,141 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
     let toasts = app.tab(id).unwrap().browser.toasts.shown();
     assert!(toasts[0].text.starts_with("The server answered 405 while trying to cordon Node node-00"), "{toasts:?}");
+}
+
+/// The YAML of an object is edited in the side panel: the server checks it
+/// without storing it, then it is applied; and a Secret shows its values
+/// only when asked.
+#[test]
+fn yaml_is_edited_checked_and_applied_and_secrets_are_revealed() {
+    use crate::browser::{EditEvent, EditState};
+    use iced::widget::text_editor::{Action as Text, Edit as Change};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster().writable()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    select_row(&runtime, &mut app, id, 0);
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+    let state =
+        |app: &App| app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().map(|e| e.state.clone());
+    let held = || server.object("configmaps", Some("shop"), "settings").unwrap()["data"]["a"].clone();
+
+    // The data of a ConfigMap shows in the summary.
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Summary));
+    shows(&app, &["Data", "a"]);
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+
+    // Editing starts from the latest version, read whole.
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+    assert_eq!(state(&app), Some(EditState::Editing));
+    shows(&app, &["Cancel", "Validate", "Apply"]);
+    let text = app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().unwrap().content.text();
+    assert!(text.contains("resourceVersion") && text.contains("name: settings"), "{text}");
+    let changed = text.replace("a: '1'", "a: '2'").replace("a: \"1\"", "a: \"2\"");
+    assert_ne!(changed, text, "{text}");
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::SelectAll)));
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::Edit(Change::Paste(Arc::new(changed))))));
+
+    // While it is edited the panel stays: Escape and other rows do not take it away.
+    let escape = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(escape, Default::default(), false)));
+    assert_eq!(state(&app), Some(EditState::Editing));
+
+    // A dry run: the server accepts it and stores nothing.
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Validate));
+    assert_eq!(state(&app), Some(EditState::Checked));
+    assert_eq!(held(), "1");
+    shows(&app, &["The server accepts this. Nothing was changed yet."]);
+    // Text that is not YAML is refused before it is sent, and says why.
+    act_on(
+        &runtime,
+        &mut app,
+        id,
+        Action::Edit(EditEvent::Text(Text::Edit(Change::Paste(Arc::new("data: [".into()))))),
+    );
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Apply));
+    assert!(matches!(state(&app), Some(EditState::Failed(reason)) if reason.contains("the YAML is not valid")));
+    assert_eq!(held(), "1");
+
+    // Start over and apply: the cluster has it, and the panel shows it.
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Cancel));
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+    let text = app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().unwrap().content.text();
+    let changed = text.replace("a: '1'", "a: '2'").replace("a: \"1\"", "a: \"2\"");
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::SelectAll)));
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::Edit(Change::Paste(Arc::new(changed))))));
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Apply));
+    assert_eq!(state(&app), None);
+    assert_eq!(held(), "2");
+    shows(&app, &["Applied settings"]);
+
+    // A Secret: its keys show, its values only when revealed.
+    open_kind(&runtime, &mut app, id, Section::Config, "secrets");
+    select_row(&runtime, &mut app, id, 0);
+    shows(&app, &["Data", "password", "Reveal values"]);
+    let entry = |app: &App| app.tab(id).unwrap().browser.detail.as_ref().unwrap().data[0].value.text();
+    assert_eq!(entry(&app).trim_end(), "secret", "decoded from base64");
+    hides(&app, &["Hide values"]);
+    let _ = app.update(Message::Browse(id, Action::Reveal(true)));
+    shows(&app, &["Hide values"]);
+    let section = app.tab(id).unwrap().section;
+    let copied = app.tabs[0].browser.act(section, Action::CopyData(0), Vec::new(), 0);
+    assert_eq!(copied, Effect::Copy("secret".into()));
+}
+
+/// Events are a list like any other, newest first, and the side panel
+/// shows the events about the selected object.
+#[test]
+fn events_are_listed_and_shown_for_the_selected_object() {
+    let runtime = Runtime::new().unwrap();
+    let event = |name: &str, kind: &str, object: &str, reason: &str, warning: bool, count: u64, at: &str| {
+        json!({"metadata": {"name": name, "namespace": "shop"}, "type": if warning { "Warning" } else { "Normal" },
+            "reason": reason, "message": format!("{reason} happened to {object}"), "count": count,
+            "lastTimestamp": at, "involvedObject": {"kind": kind, "name": object, "namespace": "shop"}})
+    };
+    let behaviour = shop_cluster()
+        .with_object("events", event("e1", "Pod", "web-new-b", "BackOff", true, 12, "2026-12-19T10:00:00Z"))
+        .with_object("events", event("e2", "Pod", "web-new-b", "Pulled", false, 1, "2026-12-19T09:00:00Z"))
+        .with_object("events", event("e3", "Deployment", "web", "ScalingReplicaSet", false, 1, "2026-12-19T11:00:00Z"));
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    let events_of_panel = |runtime: &Runtime, app: &mut App| {
+        // The app asked when the row was selected, in a task these tests
+        // drop; a while later the events are due again.
+        let now = app.now + 10;
+        let due = app.tabs.iter_mut().find(|tab| tab.id == id).unwrap().browser.events_due(now);
+        if let Some((kind, key)) = due {
+            let session = app.tab(id).unwrap().session.clone().unwrap();
+            let events = runtime.block_on(session.events_for(&kind, &key));
+            let _ = app.update(Message::EventsLoaded(id, app.connection(id), kind, key, events));
+        }
+    };
+
+    // The Events section lists them, the last one seen first.
+    let _ = app.update(Message::SelectSection(id, Section::Events));
+    pump_live(&runtime, &mut app, id);
+    let titles: Vec<&str> = list(&app, id).view.columns.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, ["Name", "Namespace", "Type", "Reason", "Object", "Message", "Count", "Last seen"]);
+    assert_eq!(names(&app, id, 3), ["e3", "e1", "e2"]);
+    assert_eq!((cell(&app, id, 1, "Type"), cell(&app, id, 1, "Count")), ("Warning".into(), "12".into()));
+    assert_eq!(cell(&app, id, 1, "Object"), "Pod/web-new-b");
+    shows(&app, &["BackOff", "Warning"]);
+
+    // The side panel of a pod shows the events about that pod only.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let position = (0..3).find(|&at| list(&app, id).row(at).unwrap().key.name == "web-new-b").unwrap();
+    select_row(&runtime, &mut app, id, position);
+    shows(&app, &["Events", "Reading the events..."]);
+    events_of_panel(&runtime, &mut app);
+    let events = app.tab(id).unwrap().browser.detail.as_ref().unwrap().events.clone().unwrap().unwrap();
+    let reasons: Vec<&str> = events.iter().map(|event| event.reason.as_str()).collect();
+    assert_eq!(reasons, ["BackOff", "Pulled"], "newest first, and not the Deployment's");
+    assert!(events[0].warning && events[0].count == 12);
+    shows(&app, &["BackOff", "\u{d7}12", "BackOff happened to web-new-b", "Pulled"]);
+    // They are not asked for again while nothing changed.
+    assert_eq!(app.tabs[0].browser.events_due(app.now + 60), None);
+    // An object without events says so.
+    select_row(&runtime, &mut app, id, (position + 1) % 3);
+    events_of_panel(&runtime, &mut app);
+    shows(&app, &["No events."]);
 }

@@ -148,6 +148,12 @@ pub enum Message {
     ShowDetailTab(TabId, DetailTab),
     /// The whole object the detail panel asked for.
     Fetched(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
+    /// The whole object the YAML editor asked for.
+    EditLoaded(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
+    /// What the server said to edited YAML: a dry run (`true`) or an apply.
+    Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
+    /// The events about the object in the side panel.
+    EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
     Operated(TabId, u64, plancia_core::Operation, Arc<Vec<crate::browser::Outcome>>),
     /// A second passed: ages on screen need refreshing.
@@ -402,6 +408,9 @@ impl App {
             | Message::ColumnsLoaded(..)
             | Message::Fetched(..)
             | Message::Operated(..)
+            | Message::EventsLoaded(..)
+            | Message::EditLoaded(..)
+            | Message::Applied(..)
             | Message::CatalogLoaded(_)
             | Message::SettingsSaved(_)
             | Message::WindowResized
@@ -558,6 +567,25 @@ impl App {
             Message::Fetched(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.fetched(&kind, &key, result.map_err(|err| err.to_string()), self.now);
+                }
+                Task::none()
+            }
+            Message::EventsLoaded(id, connection, kind, key, result) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
+                    tab.browser.events_loaded(&kind, &key, result.map_err(|err| err.to_string()));
+                }
+                Task::none()
+            }
+            Message::EditLoaded(id, connection, kind, key, result) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                let effect = tab.browser.edit_loaded(&kind, &key, result.map_err(|err| err.to_string()));
+                self.run(id, effect)
+            }
+            Message::Applied(id, connection, kind, key, dry_run, result) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
+                    tab.browser.applied(&kind, &key, dry_run, result.map_err(|err| err.to_string()), self.now);
                 }
                 Task::none()
             }
@@ -936,8 +964,30 @@ impl App {
         task
     }
 
-    /// Start what a change to a tab's browser asks for.
+    /// Start what a change to a tab's browser asks for, and read the
+    /// events of the object in its side panel when they are due.
     fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
+        let now = self.now;
+        let events = match self.tabs.iter_mut().find(|t| t.id == id) {
+            Some(tab) => match (tab.browser.events_due(now), tab.session.clone()) {
+                (Some((kind, key)), Some(session)) => {
+                    let connection = tab.connection;
+                    Task::perform(
+                        async move {
+                            let events = session.events_for(&kind, &key).await;
+                            (kind, key, events)
+                        },
+                        move |(kind, key, events)| Message::EventsLoaded(id, connection, kind, key, events),
+                    )
+                }
+                _ => Task::none(),
+            },
+            None => Task::none(),
+        };
+        Task::batch([self.run_effect(id, effect), events])
+    }
+
+    fn run_effect(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         // What needs no cluster first.
         let effect = match effect {
             Effect::None => return Task::none(),
@@ -947,6 +997,7 @@ impl App {
             }
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
+            Effect::FocusEditor => return operation::focus(plancia_ui::code::EDITOR_ID),
             Effect::FocusScale => {
                 return Task::batch([
                     operation::focus(crate::browser::SCALE_ID),
@@ -967,7 +1018,22 @@ impl App {
             | Effect::ScrollTable(_)
             | Effect::FocusPicker
             | Effect::FocusScale
+            | Effect::FocusEditor
             | Effect::FocusFilter => Task::none(),
+            Effect::FetchForEdit(kind, key) => Task::perform(
+                async move {
+                    let object = session.fetch(&kind, &key).await.map(Arc::new);
+                    (kind, key, object)
+                },
+                move |(kind, key, object)| Message::EditLoaded(id, connection, kind, key, object),
+            ),
+            Effect::ApplyYaml(kind, key, text, dry_run) => Task::perform(
+                async move {
+                    let applied = session.apply_yaml(&kind, &key, &text, dry_run).await.map(Arc::new);
+                    (kind, key, applied)
+                },
+                move |(kind, key, applied)| Message::Applied(id, connection, kind, key, dry_run, applied),
+            ),
             // One after the other: a failure on one object does not stop
             // the others, and each is reported.
             Effect::Operate(targets, operation) => Task::perform(

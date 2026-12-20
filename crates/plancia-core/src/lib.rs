@@ -39,7 +39,9 @@ pub mod yaml;
 
 pub use catalog::{Catalog, ClusterEntry, ConnectionState, display_path};
 pub use kubeconfig::{LoadWarning, LoadedKubeconfig};
-pub use session::{ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ServerVersion, SessionError};
+pub use session::{
+    ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ObjectEvent, ServerVersion, SessionError,
+};
 pub use settings::{ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Settings, ThemeChoice, TitleBar};
 
 pub use discovery::{ApiCatalog, ResourceKind};

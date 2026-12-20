@@ -21,7 +21,7 @@ use plancia_ui::widget;
 use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, empty, font, input, picker, toast};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id, yaml_id};
-use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, FocusWant, List};
+use crate::browser::{Action, Api, CREATED, Detail, DetailState, DetailTab, EditEvent, EditState, FocusWant, List};
 use crate::keys;
 use crate::section::Section;
 
@@ -629,23 +629,74 @@ impl App {
             .spacing(SPACE_2)
             .align_y(Alignment::Center)
             .height(PANEL_BAR_HEIGHT);
-        if panel.tab == DetailTab::Yaml {
-            let (label, fold) = if panel.yaml.has_folds() { ("Expand all", false) } else { ("Collapse all", true) };
-            bar = bar
-                .push(widget::text_button(t, label, Btn::Ghost, Some(Message::Browse(id, Action::FoldAll(fold)))))
-                .push(widget::icon_button(t, Icon::Copy, "Copy the YAML", Some(Message::Browse(id, Action::CopyYaml))));
+        let edit = |event| Message::Browse(id, Action::Edit(event));
+        match (&panel.edit, panel.tab) {
+            // While editing: leave, let the server check, or apply.
+            (Some(editing), _) => {
+                let busy = matches!(editing.state, EditState::Loading | EditState::Checking | EditState::Applying);
+                bar = bar
+                    .push(widget::text_button(t, "Cancel", Btn::Ghost, Some(edit(EditEvent::Cancel))))
+                    .push(widget::text_button(
+                        t,
+                        "Validate",
+                        Btn::Secondary,
+                        (!busy).then(|| edit(EditEvent::Validate)),
+                    ))
+                    .push(widget::text_button(t, "Apply", Btn::Primary, (!busy).then(|| edit(EditEvent::Apply))));
+            }
+            (None, DetailTab::Yaml) => {
+                let (label, fold) = if panel.yaml.has_folds() { ("Expand all", false) } else { ("Collapse all", true) };
+                bar = bar
+                    .push(widget::text_button(t, label, Btn::Ghost, Some(Message::Browse(id, Action::FoldAll(fold)))))
+                    .push(widget::icon_button(
+                        t,
+                        Icon::by_name("pencil").unwrap_or(Icon::Copy),
+                        "Edit the YAML",
+                        (!panel.deleted).then(|| edit(EditEvent::Begin)),
+                    ))
+                    .push(widget::icon_button(
+                        t,
+                        Icon::Copy,
+                        "Copy the YAML",
+                        Some(Message::Browse(id, Action::CopyYaml)),
+                    ));
+            }
+            (None, DetailTab::Summary) => {}
         }
         let mut head =
             column![bar].spacing(SPACE_2).padding(Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });
         if panel.deleted {
             head = head.push(widget::banner(t, Banner::Warning, "This object was deleted.", None));
         }
+        match panel.edit.as_ref().map(|editing| &editing.state) {
+            Some(EditState::Loading) => head = head.push(widget::muted(t, "Reading the latest version...")),
+            Some(EditState::Checking) => head = head.push(widget::muted(t, "Asking the server to check it...")),
+            Some(EditState::Applying) => head = head.push(widget::muted(t, "Applying...")),
+            Some(EditState::Checked) => {
+                let said = "The server accepts this. Nothing was changed yet.";
+                head = head.push(widget::banner(t, Banner::Success, said, None));
+            }
+            Some(EditState::Failed(error)) => {
+                head = head.push(widget::banner(t, Banner::Error, widget::sentence(error.clone()), None));
+            }
+            Some(EditState::Editing) | None => {}
+        }
         match &panel.state {
+            _ if panel.edit.is_some() => {}
             DetailState::Loading => head = head.push(widget::muted(t, "Reading the whole object...")),
             DetailState::Failed(error) => head = head.push(widget::banner(t, Banner::Error, error.clone(), None)),
             DetailState::Ready => {}
         }
         let content: Element<'a, Message> = match panel.tab {
+            _ if panel.edit.is_some() => {
+                let editing = panel.edit.as_ref().expect("an edit");
+                container(code::code_editor(t, &editing.content, move |action| {
+                    Message::Browse(id, Action::Edit(EditEvent::Text(action)))
+                }))
+                .padding(SPACE_4)
+                .height(Length::Fill)
+                .into()
+            }
             DetailTab::Summary => self.detail_summary(id, panel, width),
             DetailTab::Yaml => container(code::code_view(
                 t,
@@ -712,8 +763,66 @@ impl App {
             detail::section(t, "Labels", detail::pairs(t, summary.labels.clone(), room, Some(&copy))),
             detail::section(t, "Annotations", detail::pairs(t, summary.annotations.clone(), room, Some(&copy))),
         ];
+        if !panel.data.is_empty() {
+            // The values of a Secret stay hidden until they are asked for;
+            // a copy takes the value either way.
+            let hidden = panel.is_secret() && !panel.revealed;
+            let entries = panel.data.iter().enumerate().map(|(index, entry)| {
+                let value: Element<'a, Message> = if hidden {
+                    text("\u{2022}".repeat(8)).size(UI).color(t.color(T::TextMuted)).into()
+                } else {
+                    detail::selectable(t, &entry.value, true, move |action| {
+                        Message::Browse(id, Action::Data(index, action))
+                    })
+                };
+                (entry.key.clone(), value, Some(Message::Browse(id, Action::CopyData(index))))
+            });
+            let mut body = column![detail::fields(t, entries)].spacing(SPACE_2);
+            if panel.is_secret() {
+                let (label, icon) = if hidden { ("Reveal values", "eye") } else { ("Hide values", "eye-off") };
+                let _ = icon;
+                body = body.push(widget::text_button(
+                    t,
+                    label,
+                    Btn::Secondary,
+                    Some(Message::Browse(id, Action::Reveal(hidden))),
+                ));
+            }
+            sections.insert(1, detail::section(t, "Data", body));
+        }
         if panel.state == DetailState::Ready {
             sections.push(detail::section(t, "Conditions", detail::conditions(t, conditions)));
+        }
+        if panel.kind.kind != "Event" {
+            let events: Element<'a, Message> = match &panel.events {
+                None => widget::muted(t, "Reading the events..."),
+                Some(Err(error)) => widget::muted(t, widget::sentence(error.clone())),
+                Some(Ok(events)) if events.is_empty() => widget::muted(t, "No events."),
+                Some(Ok(events)) => column(events.iter().map(|event| {
+                    let state = if event.warning { Status::Warning } else { Status::Inactive };
+                    let times = match event.count {
+                        i32::MIN..=1 => String::new(),
+                        count => format!("\u{d7}{count}"),
+                    };
+                    let seen = event.last_seen.map(ago).unwrap_or_default();
+                    column![
+                        row![
+                            plancia_ui::status::status(t, state, event.reason.clone()),
+                            text(times).size(MONO).font(font::MONO).color(t.color(T::TextSecondary)),
+                            Space::new().width(Length::Fill),
+                            text(seen).size(UI_SMALL).color(t.color(T::TextSecondary)),
+                        ]
+                        .spacing(SPACE_2)
+                        .align_y(Alignment::Center),
+                        text(event.message.clone()).size(UI_SMALL).color(t.color(T::TextSecondary)),
+                    ]
+                    .spacing(2)
+                    .into()
+                }))
+                .spacing(SPACE_2)
+                .into(),
+            };
+            sections.push(detail::section(t, "Events", events));
         }
         detail::sections(t, sections)
     }

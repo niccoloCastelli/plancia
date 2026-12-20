@@ -96,6 +96,19 @@ impl NamespacePhase {
     }
 }
 
+/// An event about an object, as the side panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectEvent {
+    /// Type `Warning`; anything else is normal.
+    pub warning: bool,
+    pub reason: String,
+    pub message: String,
+    /// How many times it happened.
+    pub count: i32,
+    /// When it last happened, in Unix seconds.
+    pub last_seen: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceInfo {
     pub name: String,
@@ -227,6 +240,42 @@ impl ClusterSession {
             .map_err(|err| classify(err, &self.server, &action))?;
         object.metadata.managed_fields = None;
         Ok(object)
+    }
+
+    /// The events about one object, newest first. They live in the object's
+    /// namespace, or for a cluster-scoped object wherever they were written.
+    pub async fn events_for(&self, kind: &ResourceKind, key: &ObjKey) -> Result<Vec<ObjectEvent>, SessionError> {
+        use k8s_openapi::api::core::v1::Event;
+        let api: Api<Event> = match &key.namespace {
+            Some(namespace) => Api::namespaced(self.client.clone(), namespace),
+            None => Api::all(self.client.clone()),
+        };
+        let selector = format!("involvedObject.kind={},involvedObject.name={}", kind.kind, key.name);
+        let action = format!("read the events of {} {key}", kind.kind);
+        let list =
+            bounded(&self.server, self.options.request_timeout, api.list(&ListParams::default().fields(&selector)))
+                .await?
+                .map_err(|err| classify(err, &self.server, &action))?;
+        let seconds = |time: &k8s_openapi::apimachinery::pkg::apis::meta::v1::Time| time.0.as_second();
+        let mut events: Vec<ObjectEvent> = list
+            .items
+            .into_iter()
+            .map(|event| ObjectEvent {
+                warning: event.type_.as_deref() == Some("Warning"),
+                reason: event.reason.unwrap_or_default(),
+                message: event.message.unwrap_or_default(),
+                count: event.series.as_ref().and_then(|series| series.count).or(event.count).unwrap_or(1),
+                last_seen: event
+                    .series
+                    .as_ref()
+                    .and_then(|series| series.last_observed_time.as_ref().map(|time| time.0.as_second()))
+                    .or(event.last_timestamp.as_ref().map(seconds))
+                    .or(event.event_time.as_ref().map(|time| time.0.as_second()))
+                    .or(event.metadata.creation_timestamp.as_ref().map(seconds)),
+            })
+            .collect();
+        events.sort_by_key(|event| std::cmp::Reverse(event.last_seen));
+        Ok(events)
     }
 
     /// The printer columns the CustomResourceDefinition of `kind` declares

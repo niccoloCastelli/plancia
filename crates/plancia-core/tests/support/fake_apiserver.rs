@@ -33,6 +33,7 @@ pub const KINDS: &[(&str, &str, &str, &str, bool)] = &[
     ("", "v1", "Secret", "secrets", true),
     ("", "v1", "Node", "nodes", false),
     ("", "v1", "Service", "services", true),
+    ("", "v1", "Event", "events", true),
     ("apps", "v1", "Deployment", "deployments", true),
     ("apps", "v1", "ReplicaSet", "replicasets", true),
     ("batch", "v1", "Job", "jobs", true),
@@ -586,7 +587,17 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
             let state = cluster.state.lock().unwrap();
             let empty = Vec::new();
             let objects = state.objects.iter().find(|(p, _)| p == target.plural).map(|(_, o)| o).unwrap_or(&empty);
-            let in_scope = |o: &&Value| target.namespace.is_none() || key(o).0 == target.namespace;
+            // A field selector of equalities: `spec.nodeName=node-1,involvedObject.name=web`.
+            let selector = param("fieldSelector").unwrap_or_default().replace("%3D", "=").replace("%2C", ",");
+            let fields: Vec<(String, String)> = selector
+                .split(',')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(path, value)| (format!("/{}", path.replace('.', "/")), value.to_string()))
+                .collect();
+            let selected = |o: &Value| {
+                fields.iter().all(|(path, value)| o.pointer(path).and_then(Value::as_str) == Some(value.as_str()))
+            };
+            let in_scope = |o: &&Value| (target.namespace.is_none() || key(o).0 == target.namespace) && selected(o);
             match target.name {
                 None => {
                     let items: Vec<&Value> = objects.iter().filter(in_scope).collect();

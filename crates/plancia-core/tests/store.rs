@@ -99,6 +99,7 @@ async fn discovery_finds_built_in_and_custom_kinds() {
         ids,
         [
             "configmaps",
+            "events",
             "namespaces",
             "nodes",
             "pods",

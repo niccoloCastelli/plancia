@@ -92,7 +92,6 @@ impl Section {
     /// brings it (docs/spec.md, "Development steps"). `None` once it exists.
     pub fn planned(self) -> Option<&'static str> {
         match self {
-            Section::Events => Some("M3, operations"),
             Section::Helm => Some("M5, Helm"),
             Section::ArgoCd => Some("M6, Argo CD"),
             Section::Automations => Some("M7, automations"),
@@ -148,6 +147,7 @@ impl Section {
                 ("storage.k8s.io", "StorageClass", "Storage classes"),
             ],
             Section::Namespaces => &[("", "Namespace", "Namespaces")],
+            Section::Events => &[("", "Event", "Events")],
             Section::AccessControl => &[
                 ("", "ServiceAccount", "Service accounts"),
                 (RBAC, "Role", "Roles"),

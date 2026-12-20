@@ -70,6 +70,46 @@ pub struct Property {
     pub mono: bool,
 }
 
+/// Where an edit of an object's YAML stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditState {
+    /// The object is being read whole, to edit its latest version.
+    Loading,
+    Editing,
+    /// The server is asked whether it would accept the text.
+    Checking,
+    /// It would: nothing was changed yet.
+    Checked,
+    Applying,
+    /// The text is not valid YAML, or the server refused it.
+    Failed(String),
+}
+
+/// The YAML of the selected object while it is being edited.
+#[derive(Debug)]
+pub struct Edit {
+    pub content: text_editor::Content,
+    pub state: EditState,
+}
+
+/// What the user does with the YAML editor.
+#[derive(Debug, Clone)]
+pub enum EditEvent {
+    Begin,
+    Cancel,
+    Text(text_editor::Action),
+    /// Ask the server to check the text without storing it.
+    Validate,
+    Apply,
+}
+
+/// One entry of the data of a ConfigMap or a Secret.
+#[derive(Debug)]
+pub struct DataEntry {
+    pub key: String,
+    pub value: text_editor::Content,
+}
+
 /// The selected object, as the detail panel shows it.
 #[derive(Debug)]
 pub struct Detail {
@@ -95,9 +135,26 @@ pub struct Detail {
     version: Option<String>,
     /// The object was deleted while the panel was open.
     pub deleted: bool,
+    /// The YAML being edited, while it is.
+    pub edit: Option<Edit>,
+    /// The events about the object: not asked yet, or what came back.
+    pub events: Option<Result<Vec<plancia_core::ObjectEvent>, String>>,
+    /// When the events were last asked for, in Unix seconds.
+    events_asked: i64,
+    /// The version of the object they were asked for.
+    events_version: Option<String>,
+    /// The data of a ConfigMap or a Secret, and whether a Secret's values
+    /// show: they are hidden until asked for.
+    pub data: Vec<DataEntry>,
+    pub revealed: bool,
 }
 
 impl Detail {
+    /// Whether the object is a Secret: its values are not shown in passing.
+    pub fn is_secret(&self) -> bool {
+        self.kind.is("", "Secret")
+    }
+
     fn new(kind: ResourceKind, key: ObjKey, tab: DetailTab) -> Self {
         Self {
             kind,
@@ -112,6 +169,12 @@ impl Detail {
             yaml_offset: 0.0,
             version: None,
             deleted: false,
+            edit: None,
+            events: None,
+            events_asked: 0,
+            events_version: None,
+            data: Vec::new(),
+            revealed: false,
         }
     }
 
@@ -128,6 +191,12 @@ impl Detail {
         self.version = object.metadata.resource_version.clone();
         self.summarise(kind, object, now);
         self.yaml.set_source(&yaml::to_yaml(object));
+        if kind.is("", "Secret") || kind.is("", "ConfigMap") {
+            self.data = yaml::data_entries(object, kind.is("", "Secret"))
+                .into_iter()
+                .map(|(key, value)| DataEntry { key, value: text_editor::Content::with_text(&value) })
+                .collect();
+        }
     }
 
     /// The summary and its properties, from whatever of the object is known.
@@ -164,6 +233,9 @@ impl Detail {
         self.summary = summary;
     }
 }
+
+/// The shortest time between two readings of an object's events, in seconds.
+const EVENTS_EVERY: i64 = 5;
 
 /// How long a list loads before it shows as loading: a quick list should
 /// not flash a skeleton.
@@ -401,9 +473,9 @@ impl List {
             resizing: None,
             drag: None,
             kind,
+            sort: view.default_sort.map(|column| Sort { column, descending: false }),
             view,
             status: WatchStatus::Loading,
-            sort: None,
             offset: 0.0,
             viewport: 600.0,
             selection: BTreeSet::new(),
@@ -895,6 +967,12 @@ pub enum Effect {
     FocusFilter,
     /// Give the keyboard to the field of the scale dialog.
     FocusScale,
+    /// Read this object whole, to edit its YAML.
+    FetchForEdit(ResourceKind, ObjKey),
+    /// Send this YAML for the object: as a dry run, or to apply it.
+    ApplyYaml(ResourceKind, ObjKey, String, bool),
+    /// Give the keyboard to the YAML editor.
+    FocusEditor,
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
 }
@@ -961,6 +1039,14 @@ pub enum Action {
     ClearFilter,
     /// Copy the whole YAML.
     CopyYaml,
+    /// The YAML editor of the side panel.
+    Edit(EditEvent),
+    /// Show or hide the values of the Secret in the side panel.
+    Reveal(bool),
+    /// A cursor or selection action in a value of the data section.
+    Data(usize, text_editor::Action),
+    /// Copy a value of the data section.
+    CopyData(usize),
     /// Copy the value of a property of the selected object.
     CopyProperty(usize),
     /// A toast was dismissed.
@@ -1350,6 +1436,26 @@ impl Browser {
                 self.set_filter(String::new());
                 Effect::None
             }
+            Action::Edit(event) => self.edit(event),
+            Action::Reveal(revealed) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.revealed = revealed;
+                }
+                Effect::None
+            }
+            Action::Data(index, action) => {
+                if let Some(entry) = self.detail.as_mut().and_then(|d| d.data.get_mut(index)) {
+                    plancia_ui::detail::apply_read_only(&mut entry.value, action);
+                }
+                Effect::None
+            }
+            Action::CopyData(index) => match self.detail.as_ref().and_then(|d| d.data.get(index)) {
+                Some(entry) => {
+                    let value = entry.value.text().trim_end_matches('\n').to_string();
+                    self.copy(&entry.key.clone(), value, now)
+                }
+                None => Effect::None,
+            },
             Action::CopyYaml => match self.detail.as_ref().map(|d| d.yaml.source()) {
                 Some(yaml) => self.copy("the YAML", yaml, now),
                 None => Effect::None,
@@ -1515,6 +1621,10 @@ impl Browser {
             self.detail = None;
             return Effect::None;
         };
+        // While its YAML is being edited the panel stays on its object.
+        if self.detail.as_ref().is_some_and(|detail| detail.edit.is_some()) {
+            return Effect::None;
+        }
         let Some(line) = list.only_selected().filter(|_| self.panel_open) else {
             if let Some(detail) = self.detail.take() {
                 self.detail_tab = detail.tab;
@@ -1682,6 +1792,91 @@ impl Browser {
                 Effect::None
             }
             (AskEvent::Cancel, _) | (AskEvent::Confirm, None) => Effect::None,
+        }
+    }
+
+    /// The YAML editor of the side panel.
+    fn edit(&mut self, event: EditEvent) -> Effect {
+        let Some(detail) = &mut self.detail else { return Effect::None };
+        let target = (detail.kind.clone(), detail.key.clone());
+        match (event, &mut detail.edit) {
+            (EditEvent::Begin, None) if !detail.deleted => {
+                // The latest version is read whole: what the list holds may
+                // be a part, and a Secret's values are hidden in the view.
+                detail.edit = Some(Edit { content: text_editor::Content::new(), state: EditState::Loading });
+                detail.tab = DetailTab::Yaml;
+                Effect::FetchForEdit(target.0, target.1)
+            }
+            (EditEvent::Cancel, _) => {
+                detail.edit = None;
+                Effect::None
+            }
+            (EditEvent::Text(action), Some(edit)) if edit.state != EditState::Loading => {
+                // A change makes an earlier answer of the server stale.
+                if action.is_edit() && edit.state != EditState::Applying {
+                    edit.state = EditState::Editing;
+                }
+                if !(action.is_edit() && edit.state == EditState::Applying) {
+                    edit.content.perform(action);
+                }
+                Effect::None
+            }
+            (event @ (EditEvent::Validate | EditEvent::Apply), Some(edit))
+                if !matches!(edit.state, EditState::Loading | EditState::Checking | EditState::Applying) =>
+            {
+                let dry_run = matches!(event, EditEvent::Validate);
+                edit.state = if dry_run { EditState::Checking } else { EditState::Applying };
+                Effect::ApplyYaml(target.0, target.1, edit.content.text(), dry_run)
+            }
+            _ => Effect::None,
+        }
+    }
+
+    /// The whole object arrived for editing.
+    pub fn edit_loaded(
+        &mut self,
+        kind: &ResourceKind,
+        key: &ObjKey,
+        result: Result<Arc<DynamicObject>, String>,
+    ) -> Effect {
+        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else {
+            return Effect::None;
+        };
+        let Some(edit) = detail.edit.as_mut().filter(|edit| edit.state == EditState::Loading) else {
+            return Effect::None;
+        };
+        match result {
+            Ok(object) => {
+                edit.content = text_editor::Content::with_text(&yaml::to_yaml_whole(&object));
+                edit.state = EditState::Editing;
+                Effect::FocusEditor
+            }
+            Err(error) => {
+                edit.state = EditState::Failed(error);
+                Effect::None
+            }
+        }
+    }
+
+    /// The server answered a dry run or an apply of the edited YAML.
+    pub fn applied(
+        &mut self,
+        kind: &ResourceKind,
+        key: &ObjKey,
+        dry_run: bool,
+        result: Result<Arc<DynamicObject>, String>,
+        now: i64,
+    ) {
+        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else { return };
+        let Some(edit) = &mut detail.edit else { return };
+        match result {
+            Ok(_) if dry_run => edit.state = EditState::Checked,
+            Ok(object) => {
+                detail.edit = None;
+                detail.show(&object, now);
+                self.toasts.push(toast::Kind::Success, format!("Applied {}", key.name), now);
+            }
+            Err(error) => edit.state = EditState::Failed(error),
         }
     }
 
@@ -1871,6 +2066,12 @@ impl Browser {
                 _ => {}
             }
         }
+        // Escape does not throw an edit away: Cancel does.
+        if matches!(key.as_ref(), Key::Named(Named::Escape))
+            && self.detail.as_ref().is_some_and(|detail| detail.edit.is_some())
+        {
+            return Effect::None;
+        }
         if matches!(key.as_ref(), Key::Named(Named::Escape)) {
             // Escape closes the side panel and the row has the keyboard
             // again; with no panel it clears the selection.
@@ -2016,6 +2217,9 @@ impl Browser {
     /// Close the side panel. The selection stays, and the table has the
     /// keyboard again.
     pub fn close_detail(&mut self) {
+        if self.detail.as_ref().is_some_and(|detail| detail.edit.is_some()) {
+            return;
+        }
         if let Some(detail) = self.detail.take() {
             self.detail_tab = detail.tab;
         }
@@ -2031,6 +2235,34 @@ impl Browser {
         let held = list.find(&detail.kind, &detail.key)?;
         let stale = detail.partial && !detail.deleted && detail.version != held.metadata.resource_version;
         stale.then(|| (detail.kind.clone(), detail.key.clone()))
+    }
+
+    /// The object whose events the side panel should read now, if any: a
+    /// panel that just opened, or whose object changed, but not more often
+    /// than every few seconds. Events are not kept for an Event itself.
+    pub fn events_due(&mut self, now: i64) -> Option<(ResourceKind, ObjKey)> {
+        let detail = self.detail.as_mut()?;
+        if detail.kind.kind == "Event" || now - detail.events_asked < EVENTS_EVERY {
+            return None;
+        }
+        if detail.events.is_some() && detail.events_version == detail.version {
+            return None;
+        }
+        detail.events_asked = now;
+        detail.events_version.clone_from(&detail.version);
+        Some((detail.kind.clone(), detail.key.clone()))
+    }
+
+    /// The events of the object in the side panel arrived.
+    pub fn events_loaded(
+        &mut self,
+        kind: &ResourceKind,
+        key: &ObjKey,
+        result: Result<Vec<plancia_core::ObjectEvent>, String>,
+    ) {
+        if let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) {
+            detail.events = Some(result);
+        }
     }
 
     /// The whole object the detail panel asked for arrived.

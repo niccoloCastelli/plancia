@@ -137,7 +137,9 @@ pub struct ColumnDef {
 }
 
 /// The built-in columns that hold a plain number.
-const NUMERIC_TITLES: [&str; 12] = [
+const NUMERIC_TITLES: [&str; 14] = [
+    "Count",
+    "Last seen",
     "Restarts",
     "Up to date",
     "Available",
@@ -210,6 +212,9 @@ pub struct ListView {
     /// a row, for the kinds whose status is about their pods anyway (a
     /// Deployment): they need no column of their own for the roll-up.
     pub problems_in: Option<usize>,
+    /// The column a list of this kind is sorted by until the user sorts
+    /// it: events, by when they were last seen.
+    pub default_sort: Option<usize>,
 }
 
 impl ListView {
@@ -258,7 +263,9 @@ impl ListView {
         if crate::relation::rolls_up(kind) && problems_in.is_none() {
             columns.push(ColumnDef::new(ROLLUP_TITLE, Size::Medium, Source::Rollup));
         }
-        if !has_age {
+        // An event is as old as its last occurrence, which it has a column for.
+        let is_event = kind.kind == "Event" && matches!(kind.group.as_str(), "" | "events.k8s.io");
+        if !has_age && !is_event {
             columns.push(ColumnDef::new("Age", Size::Small, Source::Age));
         }
         // Finding the children of a row may read its spec too.
@@ -266,7 +273,8 @@ impl ListView {
             && columns.iter().all(|c| {
                 matches!(c.source, Source::Name | Source::Namespace | Source::Age | Source::Meta(..) | Source::Rollup)
             });
-        Self { columns, metadata_only, problems_in }
+        let default_sort = columns.iter().position(|c| c.title == "Last seen");
+        Self { columns, metadata_only, problems_in, default_sort }
     }
 
     /// The index of the column that rolls up the pods under a row.
@@ -405,10 +413,12 @@ fn builtin(kind: &ResourceKind) -> Option<Vec<ColumnDef>> {
             field("Storage class", Medium, &["spec", "storageClassName"]),
         ],
         ("", "Event") | ("events.k8s.io", "Event") => vec![
-            field("Type", Small, &["type"]),
+            computed("Type", Small, event_type),
             field("Reason", Medium, &["reason"]),
             computed("Object", Large, event_object),
             computed("Message", Fill, event_message),
+            computed("Count", Small, |event| CellValue::Number(event_count(event))),
+            computed("Last seen", Small, |event| event_last_seen(event).map_or(CellValue::Empty, CellValue::Time)),
         ],
         ("apps", "Deployment") => vec![
             computed("Ready", Small, |o| ratio(int(o, "/status/readyReplicas"), int(o, "/spec/replicas"))),
@@ -686,6 +696,29 @@ fn job_status(job: &DynamicObject) -> CellValue {
     } else {
         status("Running", Level::Progress)
     }
+}
+
+/// The type of an event as a status: a warning stands out.
+fn event_type(event: &DynamicObject) -> CellValue {
+    match string(event, "/type") {
+        "" => CellValue::Empty,
+        "Warning" => status("Warning", Level::Warning),
+        other => status(other, Level::Inactive),
+    }
+}
+
+/// How many times an event happened.
+pub fn event_count(event: &DynamicObject) -> i64 {
+    let count = |pointer| event.data.pointer(pointer).and_then(Value::as_i64);
+    count("/series/count").or(count("/count")).or(count("/deprecatedCount")).unwrap_or(1)
+}
+
+/// When an event last happened, in Unix seconds: its newest timestamp.
+pub fn event_last_seen(event: &DynamicObject) -> Option<i64> {
+    ["/series/lastObservedTime", "/lastTimestamp", "/deprecatedLastTimestamp", "/eventTime"]
+        .iter()
+        .find_map(|pointer| event.data.pointer(pointer).and_then(Value::as_str).and_then(parse_time))
+        .or_else(|| created(event))
 }
 
 fn event_object(event: &DynamicObject) -> CellValue {
