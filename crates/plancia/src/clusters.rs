@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use iced::widget::{Space, column, operation, row, text, text_input};
 use iced::{Alignment, Element, Length, Padding, Task};
+use plancia_core::prometheus::{Login, Secret, Source};
 use plancia_core::{Favourite, display_path};
 use plancia_ui::chrome;
 use plancia_ui::space::*;
@@ -22,14 +23,67 @@ use crate::shell::Msg;
 pub const NAME_ID: &str = "cluster-name";
 pub const SHORT_ID: &str = "cluster-short";
 pub const PROMETHEUS_ID: &str = "cluster-prometheus";
+pub const USERNAME_ID: &str = "cluster-prometheus-username";
+pub const PASSWORD_ID: &str = "cluster-prometheus-password";
+pub const TOKEN_ID: &str = "cluster-prometheus-token";
+
+/// The way a Prometheus is logged in to, as chosen in the dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoginKind {
+    #[default]
+    None,
+    Basic,
+    Bearer,
+}
+
+/// The login of a cluster's Prometheus while it is typed. What was typed
+/// for a kind stays when another is chosen, until the dialog is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoginDraft {
+    pub kind: LoginKind,
+    pub username: String,
+    pub password: Secret,
+    pub token: Secret,
+}
+
+impl LoginDraft {
+    fn of(login: Login) -> Self {
+        match login {
+            Login::None => Self::default(),
+            Login::Basic { username, password } => {
+                Self { kind: LoginKind::Basic, username, password, ..Self::default() }
+            }
+            Login::Bearer { token } => Self { kind: LoginKind::Bearer, token, ..Self::default() },
+        }
+    }
+
+    /// The login that is kept: that of the kind chosen.
+    fn login(self) -> Login {
+        match self.kind {
+            LoginKind::None => Login::None,
+            LoginKind::Basic => Login::Basic { username: self.username, password: self.password },
+            LoginKind::Bearer => Login::Bearer { token: self.token },
+        }
+        .typed()
+    }
+}
 
 /// The dialog of a cluster that is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClusterDialog {
     /// Rename, or the cluster's settings when `full`: the same fields,
     /// with the favourite flag and the facts about the cluster.
-    /// `prometheus` is where the cluster's Prometheus is, as typed.
-    Edit { context: String, name: String, short: String, favourite: bool, full: bool, prometheus: String },
+    /// `prometheus` is where the cluster's Prometheus is, as typed, and
+    /// `login` how it is logged in to.
+    Edit {
+        context: String,
+        name: String,
+        short: String,
+        favourite: bool,
+        full: bool,
+        prometheus: String,
+        login: LoginDraft,
+    },
     /// Asking before the cluster leaves the bar and the catalog.
     Remove { context: String },
 }
@@ -53,6 +107,13 @@ pub enum ClusterMsg {
     Favourite(bool),
     /// Where the cluster's Prometheus is, as typed.
     Prometheus(String),
+    /// How the cluster's Prometheus is logged in to, and what is typed
+    /// for it. The password and the token are not printed with the
+    /// message.
+    LoginKind(LoginKind),
+    Username(String),
+    Password(Secret),
+    Token(Secret),
     Save,
     /// Ask before removing a context.
     AskRemove(String),
@@ -130,6 +191,9 @@ impl App {
                     prometheus: entry
                         .map(|e| self.settings.prometheus_of(&e.source, &context).to_string())
                         .unwrap_or_default(),
+                    login: entry
+                        .map(|e| LoginDraft::of(self.logins.prometheus_of(&e.source, &context)))
+                        .unwrap_or_default(),
                     context,
                     full,
                 });
@@ -153,6 +217,34 @@ impl App {
                 }
                 Task::none()
             }
+            ClusterMsg::LoginKind(kind) => {
+                if let Some(ClusterDialog::Edit { login, .. }) = &mut self.shell.cluster_dialog {
+                    login.kind = kind;
+                }
+                match kind {
+                    LoginKind::None => Task::none(),
+                    LoginKind::Basic => operation::focus(USERNAME_ID),
+                    LoginKind::Bearer => operation::focus(TOKEN_ID),
+                }
+            }
+            ClusterMsg::Username(value) => {
+                if let Some(ClusterDialog::Edit { login, .. }) = &mut self.shell.cluster_dialog {
+                    login.username = value;
+                }
+                Task::none()
+            }
+            ClusterMsg::Password(value) => {
+                if let Some(ClusterDialog::Edit { login, .. }) = &mut self.shell.cluster_dialog {
+                    login.password = value;
+                }
+                Task::none()
+            }
+            ClusterMsg::Token(value) => {
+                if let Some(ClusterDialog::Edit { login, .. }) = &mut self.shell.cluster_dialog {
+                    login.token = value;
+                }
+                Task::none()
+            }
             ClusterMsg::Favourite(value) => {
                 if let Some(ClusterDialog::Edit { favourite, .. }) = &mut self.shell.cluster_dialog {
                     *favourite = value;
@@ -160,7 +252,7 @@ impl App {
                 Task::none()
             }
             ClusterMsg::Save => {
-                let Some(ClusterDialog::Edit { context, name, short, favourite, full, prometheus }) =
+                let Some(ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login }) =
                     self.shell.cluster_dialog.take()
                 else {
                     return Task::none();
@@ -173,16 +265,22 @@ impl App {
                     self.settings.toggle_favourite(&source, &context);
                     changed = true;
                 }
-                // Where Prometheus is changed: an open tab looks again.
+                // Where Prometheus is changed, or its login: an open tab
+                // looks again, and reads what it shows again.
+                let moved = full && self.settings.set_prometheus(&source, &context, &prometheus);
+                let logged = full && self.logins.set_prometheus(&source, &context, login.login());
+                changed |= moved;
                 let mut looked = Task::none();
-                if full && self.settings.set_prometheus(&source, &context, &prometheus) {
-                    changed = true;
-                    if let Some(id) = self.tabs.iter().find(|tab| tab.context == context).map(|tab| tab.id) {
-                        looked = self.find_prometheus(id);
-                    }
+                if (moved || logged)
+                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.context == context)
+                {
+                    let id = tab.id;
+                    tab.browser.usage_again();
+                    looked = self.find_prometheus(id);
                 }
                 let saved = if changed { self.save_shell_settings() } else { Task::none() };
-                Task::batch([saved, looked])
+                let kept = if logged { self.save_logins() } else { Task::none() };
+                Task::batch([saved, kept, looked])
             }
             ClusterMsg::AskRemove(context) => {
                 if self.removal(&context).is_some() {
@@ -263,8 +361,8 @@ impl App {
     /// The open dialog of a cluster.
     pub(crate) fn cluster_dialog(&self) -> Option<Element<'_, Message>> {
         match self.shell.cluster_dialog.as_ref()? {
-            ClusterDialog::Edit { context, name, short, favourite, full, prometheus } => {
-                Some(self.cluster_edit_dialog(context, name, short, *favourite, *full, prometheus))
+            ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login } => {
+                Some(self.cluster_edit_dialog(context, name, short, *favourite, *full, (prometheus, login)))
             }
             ClusterDialog::Remove { context } => self.cluster_remove_dialog(context),
         }
@@ -277,7 +375,7 @@ impl App {
         short: &'a str,
         favourite: bool,
         full: bool,
-        prometheus: &'a str,
+        (prometheus, login): (&'a str, &'a LoginDraft),
     ) -> Element<'a, Message> {
         let t = self.theme();
         let close = msg(ClusterMsg::Close);
@@ -341,6 +439,47 @@ impl App {
             .spacing(SPACE_1);
             if !found.is_empty() {
                 block = block.push(text(found).size(UI).color(t.color(T::Text)));
+            }
+            body = body.push(block);
+            // The login, for a Prometheus that wants one.
+            let kind =
+                |label: &'static str, kind: LoginKind| (label, login.kind == kind, msg(ClusterMsg::LoginKind(kind)));
+            let kinds = detail::segmented(
+                t,
+                [kind("None", LoginKind::None), kind("Password", LoginKind::Basic), kind("Token", LoginKind::Bearer)],
+            );
+            let mut block = column![labelled("Login", kinds)].spacing(SPACE_2);
+            match login.kind {
+                LoginKind::None => {}
+                LoginKind::Basic => {
+                    let password = |value: String| ClusterMsg::Password(Secret::new(value));
+                    block = block.push(labelled(
+                        "User name",
+                        field(USERNAME_ID, "", &login.username, ClusterMsg::Username).width(Length::Fill).into(),
+                    ));
+                    block = block.push(labelled(
+                        "Password",
+                        field(PASSWORD_ID, "", login.password.expose(), password)
+                            .secure(true)
+                            .width(Length::Fill)
+                            .into(),
+                    ));
+                }
+                LoginKind::Bearer => {
+                    let token = |value: String| ClusterMsg::Token(Secret::new(value));
+                    block = block.push(labelled(
+                        "Token",
+                        field(TOKEN_ID, "", login.token.expose(), token).secure(true).width(Length::Fill).into(),
+                    ));
+                }
+            }
+            if login.kind != LoginKind::None {
+                block = block.push(widget::muted(t, login_note(prometheus)));
+                block = block.push(widget::muted(
+                    t,
+                    "The login is kept in logins.toml beside Plancia's settings, as typed, in a file only you can \
+                     read.",
+                ));
             }
             body = body.push(block);
             if let Some(entry) = self.catalog.get(context) {
@@ -435,5 +574,57 @@ impl App {
             .into()
         });
         Some(column(rows).spacing(SPACE_2).into())
+    }
+}
+
+/// What the dialog says about a login, by where Prometheus is as typed:
+/// a login goes only to an address.
+pub(crate) fn login_note(prometheus: &str) -> &'static str {
+    match Source::parse(prometheus) {
+        Some(Source::Url(url)) if url.starts_with("http://") => {
+            "The login is sent with every question to this address. The address is not https, so the login \
+             travels unprotected."
+        }
+        Some(Source::Url(_)) => "The login is sent with every question to this address.",
+        _ => {
+            "Not sent now. A login goes only to a Prometheus at an address (https://...): one inside the cluster \
+             is asked through the API server, which reads the login header for itself and does not pass it on."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_login_kept_is_that_of_the_kind_chosen() {
+        let mut draft = LoginDraft {
+            kind: LoginKind::Basic,
+            username: " ada ".into(),
+            password: Secret::new("pw-9f3"),
+            token: Secret::new("tk-77x"),
+        };
+        let basic = Login::Basic { username: "ada".into(), password: Secret::new("pw-9f3") };
+        assert_eq!(draft.clone().login(), basic);
+        assert_eq!(LoginDraft::of(basic).username, "ada");
+        draft.kind = LoginKind::Bearer;
+        assert_eq!(draft.clone().login(), Login::Bearer { token: Secret::new("tk-77x") });
+        draft.kind = LoginKind::None;
+        assert_eq!(draft.clone().login(), Login::None);
+        // Chosen but left empty: no login.
+        assert_eq!(LoginDraft { kind: LoginKind::Basic, ..LoginDraft::default() }.login(), Login::None);
+        // What is typed never shows in what is printed of the dialog or its messages.
+        let printed = format!("{draft:?} {:?}", ClusterMsg::Password(Secret::new("hunter2")));
+        assert!(!printed.contains("9f3") && !printed.contains("77x") && !printed.contains("hunter2"), "{printed}");
+    }
+
+    #[test]
+    fn the_dialog_says_where_a_login_goes() {
+        assert!(login_note("https://prometheus.example").starts_with("The login is sent"));
+        assert!(login_note("http://prometheus.example").contains("unprotected"));
+        assert!(login_note("").starts_with("Not sent now"));
+        assert!(login_note("monitoring/prometheus:9090").starts_with("Not sent now"));
+        assert!(login_note("off").starts_with("Not sent now"));
     }
 }

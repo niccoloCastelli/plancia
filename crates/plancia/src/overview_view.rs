@@ -6,6 +6,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::object::age;
+use plancia_core::prometheus::{self, Range, Series};
 use plancia_core::quantity::{cpu_text, memory_text};
 use plancia_core::status::{Capacity, Consumer, Problem, Trouble};
 use plancia_ui::chart::{self, Gauge, Mark};
@@ -58,13 +59,43 @@ fn pods_gauge(capacity: &Capacity) -> Gauge {
     }
 }
 
-/// A stretch of history in words: hours once it is hours long, as "24
-/// hours" says more than "1d".
+/// A stretch of history in words, after "the last": "hour", "6 hours",
+/// "24 hours" (which says more than "1d"), "7 days"; a shorter one as
+/// an age.
 pub(crate) fn span_text(seconds: i64) -> String {
     match (seconds + 1800) / 3600 {
+        hours if hours >= 48 => format!("{} days", (hours + 12) / 24),
         hours if hours >= 2 => format!("{hours} hours"),
+        _ if (3300..5400).contains(&seconds) => "hour".to_string(),
         _ => age(seconds),
     }
+}
+
+/// The control that chooses how far back the charts of Prometheus go.
+pub(crate) fn range_choice<'a>(t: &'a plancia_ui::Theme, chosen: Range) -> Element<'a, Message> {
+    detail::segmented(t, Range::ALL.map(|range| (range.label(), range == chosen, Message::UsageRange(range))))
+}
+
+/// The chart of one series of a history: its line, its smallest and
+/// largest reading in the words of `say`, and the times it spans on
+/// this computer's clock.
+pub(crate) fn usage_chart<'a>(
+    t: &'a plancia_ui::Theme,
+    usage: &prometheus::Usage,
+    series: &Series,
+    say: fn(f64) -> String,
+    height: f32,
+) -> Element<'a, Message> {
+    let (least, most) = prometheus::least_and_most(series).unwrap_or_default();
+    let history = chart::History {
+        readings: series.clone(),
+        start: usage.start,
+        end: usage.end,
+        low: say(least),
+        high: say(most),
+        times: prometheus::local_time_labels(usage.start, usage.end),
+    };
+    chart::history(t, history, height)
 }
 
 impl App {
@@ -77,7 +108,7 @@ impl App {
         }
         vec![
             self.health_card(overview),
-            self.capacity_card(overview),
+            self.capacity_card(tab, overview),
             widget::card(t, self.pod_comb_header(&overview.comb), self.pod_comb(tab.id, &overview.comb)),
             self.nodes_card(overview),
             self.problems_card(tab.id, overview),
@@ -148,11 +179,11 @@ impl App {
         widget::card(t, widget::heading(t, "Health"), body)
     }
 
-    fn capacity_card<'a>(&'a self, overview: &'a Overview) -> Element<'a, Message> {
+    fn capacity_card<'a>(&'a self, tab: &'a ClusterTab, overview: &'a Overview) -> Element<'a, Message> {
         let t = self.theme();
         let cluster = &overview.cluster;
-        // A day from Prometheus where the cluster has one; else what was
-        // read from metrics-server while the page showed.
+        // The history from Prometheus where the cluster has one; else
+        // what was read from metrics-server while the page showed.
         let long = match &overview.long {
             Some(Ok(usage)) if usage.cpu.len() > 1 || usage.memory.len() > 1 => Some(usage),
             _ => None,
@@ -169,44 +200,65 @@ impl App {
             Some(Ok(_)) => "Usage from metrics-server".to_string(),
             Some(Err(_)) => "Usage is not available: no answer from metrics-server".to_string(),
         };
-        let header = row![
+        let mut header = row![
             widget::heading(t, "Capacity"),
             Space::new().width(Length::Fill),
             text(note).size(UI_SMALL).color(t.color(T::TextSecondary)),
         ]
+        .spacing(SPACE_3)
         .align_y(Alignment::Center);
-        // A day is drawn to its own peak, so that its shape shows; the
-        // readings of the page against what the cluster can give.
-        let scaled = long.is_some();
-        let with_history = move |gauge: Gauge, values: Vec<f32>, ceiling: i64| -> Element<'a, Message> {
+        // With a Prometheus, how far back its history goes can be chosen.
+        if tab.prometheus.source().is_some() {
+            header = header.push(range_choice(t, self.usage_range));
+        }
+        // The history is drawn between its own least and most, so that
+        // its shape shows; the readings of the page against what the
+        // cluster can give.
+        let with_history = move |gauge: Gauge,
+                                 series: Option<&Series>,
+                                 say: fn(f64) -> String,
+                                 values: Vec<f32>,
+                                 ceiling: i64|
+              -> Element<'a, Message> {
             let mut instrument = column![chart::gauge(t, gauge)].spacing(SPACE_2).width(Length::Fill);
-            if values.len() > 1 {
-                let ceiling = (!scaled).then_some(ceiling as f32);
-                instrument = instrument.push(chart::sparkline(t, values, ceiling, 36.0));
+            match (long, series) {
+                (Some(usage), Some(series)) if series.len() > 1 => {
+                    instrument = instrument.push(usage_chart(t, usage, series, say, 44.0));
+                }
+                _ if values.len() > 1 => {
+                    instrument = instrument.push(chart::sparkline(t, values, Some(ceiling as f32), 36.0));
+                }
+                _ => {}
             }
             instrument.into()
         };
-        let body = row![
+        let (cpu, memory) = match long {
+            Some(_) => (Vec::new(), Vec::new()),
+            None => (overview.history.cpu(), overview.history.memory()),
+        };
+        let gauges = row![
             with_history(
                 resource_gauge("CPU", cluster, false, cpu_text, " cores"),
-                match long {
-                    // Cores to millicores, as the gauge counts.
-                    Some(usage) => usage.cpu.iter().map(|point| (point.1 * 1000.0) as f32).collect(),
-                    None => overview.history.cpu(),
-                },
+                long.map(|usage| &usage.cpu),
+                prometheus::cores_label,
+                cpu,
                 cluster.allocatable.cpu
             ),
             with_history(
                 resource_gauge("Memory", cluster, true, memory_text, ""),
-                match long {
-                    Some(usage) => usage.memory.iter().map(|point| point.1 as f32).collect(),
-                    None => overview.history.memory(),
-                },
+                long.map(|usage| &usage.memory),
+                prometheus::bytes_label,
+                memory,
                 cluster.allocatable.memory
             ),
             column![chart::gauge(t, pods_gauge(cluster))].width(Length::Fill),
         ]
         .spacing(SPACE_5);
+        let mut body = column![gauges].spacing(SPACE_3);
+        // Why there is no history from Prometheus, where it would be.
+        if let Some(Err(error)) = &overview.long {
+            body = body.push(widget::muted(t, widget::sentence(format!("{error}."))));
+        }
         widget::card(t, header, body)
     }
 
@@ -388,5 +440,21 @@ impl App {
         let body =
             row![list("Pods", pods), list("Workloads", workloads), list("Namespaces", namespaces)].spacing(SPACE_5);
         widget::card(t, header, body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stretch_of_history_is_said_in_hours_or_days() {
+        let said = |seconds| span_text(seconds);
+        assert_eq!(said(3600), "hour");
+        assert_eq!(said(6 * 3600), "6 hours");
+        assert_eq!(said(24 * 3600), "24 hours");
+        assert_eq!(said(7 * 24 * 3600), "7 days");
+        // A Prometheus that has only just started: what it has.
+        assert_eq!(said(12 * 60), "12m");
     }
 }

@@ -969,25 +969,17 @@ impl App {
             };
             sections.push(detail::section(t, "Events", events));
         }
-        // What it used over the last day, where the cluster has a
-        // Prometheus: after the properties, before the rest.
+        // What it used, where the cluster has a Prometheus: after the
+        // properties, before the rest.
         if panel.usage_asked {
             let usage: Element<'a, Message> = match &panel.usage {
                 None => widget::muted(t, "Asking Prometheus..."),
                 Some(Err(error)) => widget::muted(t, widget::sentence(format!("{error}."))),
                 Some(Ok(usage)) if usage.is_empty() => widget::muted(t, "Prometheus has no readings of it."),
                 Some(Ok(usage)) => {
-                    // Below a core in millicores, as requests are written.
-                    let cores = |value: f64| match (value * 1000.0).round() as i64 {
-                        millicores if millicores < 1000 => format!("{millicores}m"),
-                        1000 => "1 core".to_string(),
-                        millicores => format!("{} cores", plancia_core::quantity::cpu_text(millicores)),
-                    };
-                    let bytes = |value: f64| plancia_core::quantity::memory_text(value as i64);
-                    let line = |label: &'static str,
-                                series: &plancia_core::prometheus::Series,
-                                say: &dyn Fn(f64) -> String| {
-                        let (latest, peak) = plancia_core::prometheus::latest_and_peak(series).unwrap_or_default();
+                    use plancia_core::prometheus::{self, Series};
+                    let line = |label: &'static str, series: &Series, say: fn(f64) -> String| {
+                        let (latest, peak) = prometheus::latest_and_peak(series).unwrap_or_default();
                         column![
                             row![
                                 text(label).size(UI).color(t.color(T::TextSecondary)).width(72),
@@ -997,25 +989,25 @@ impl App {
                             ]
                             .spacing(SPACE_2)
                             .align_y(Alignment::Center),
-                            plancia_ui::chart::sparkline(
-                                t,
-                                series.iter().map(|point| point.1 as f32).collect(),
-                                None,
-                                32.0
-                            ),
+                            crate::overview_view::usage_chart(t, usage, series, say, 40.0),
                         ]
                         .spacing(SPACE_1)
                     };
-                    column![line("CPU", &usage.cpu, &cores), line("Memory", &usage.memory, &bytes)]
-                        .spacing(SPACE_3)
-                        .into()
+                    column![
+                        line("CPU", &usage.cpu, prometheus::cores_label),
+                        line("Memory", &usage.memory, prometheus::bytes_label)
+                    ]
+                    .spacing(SPACE_3)
+                    .into()
                 }
             };
             let span = match &panel.usage {
                 Some(Ok(usage)) if !usage.is_empty() => crate::overview_view::span_text(usage.span()),
-                _ => format!("{} hours", crate::app::HISTORY_HOURS),
+                _ => self.usage_range.words().to_string(),
             };
-            sections.insert(1, detail::section(t, &format!("Usage, the last {span}"), usage));
+            let choice = crate::overview_view::range_choice(t, self.usage_range);
+            let body = column![row![choice], usage].spacing(SPACE_3);
+            sections.insert(1, detail::section(t, &format!("Usage, the last {span}"), body));
         }
         detail::sections(t, sections)
     }

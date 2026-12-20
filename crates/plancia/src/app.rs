@@ -114,9 +114,6 @@ impl Prometheus {
     }
 }
 
-/// How many hours of history Prometheus is asked for.
-pub const HISTORY_HOURS: i64 = 24;
-
 /// How often the cluster page asks Prometheus again, in seconds.
 const HISTORY_EVERY: i64 = 300;
 
@@ -215,8 +212,10 @@ pub enum Message {
     Automations(TabId, crate::automations::Event),
     /// The Services were searched for Prometheus.
     PrometheusFound(TabId, u64, Result<Option<plancia_core::prometheus::Source>, String>),
-    /// A day of history arrived from Prometheus: the cluster's (`None`)
-    /// or that of the object in the side panel.
+    /// How far back the charts of Prometheus go was chosen.
+    UsageRange(plancia_core::prometheus::Range),
+    /// A history arrived from Prometheus: the cluster's (`None`) or
+    /// that of the object in the side panel.
     UsageLoaded(TabId, u64, Option<(ResourceKind, ObjKey)>, Result<plancia_core::prometheus::Usage, String>),
     /// The list of Applications scrolled to this offset.
     ArgoScrolled(TabId, f32),
@@ -299,6 +298,12 @@ pub struct App {
     pub settings: Settings,
     /// Where the settings are saved; `None` keeps them in memory only.
     settings_path: Option<PathBuf>,
+    /// The logins of the clusters' Prometheus, kept in a file of their
+    /// own beside the settings.
+    pub logins: plancia_core::Logins,
+    /// How far back the charts of Prometheus go: one choice for every
+    /// chart, kept while the app runs.
+    pub usage_range: plancia_core::prometheus::Range,
     /// A problem with the settings file, shown on the catalog page.
     pub notice: Option<String>,
     /// The open title-bar menu.
@@ -410,6 +415,14 @@ impl App {
         notice: Option<String>,
     ) -> (Self, Task<Message>) {
         let dock = plancia_ui::dock::State::with_height(f32::from(settings.dock_height));
+        let (logins, unread) = match &settings_path {
+            Some(path) => plancia_core::Logins::load(&plancia_core::Logins::path_beside(path)),
+            None => Default::default(),
+        };
+        let notice = match (notice, unread) {
+            (Some(notice), Some(unread)) => Some(format!("{notice}; {unread}")),
+            (notice, unread) => notice.or(unread),
+        };
         let mut app = Self {
             catalog: Catalog::default(),
             catalog_loaded: false,
@@ -419,6 +432,8 @@ impl App {
             custom_title_bar: settings.title_bar.is_custom(),
             settings,
             settings_path,
+            logins,
+            usage_range: Default::default(),
             notice,
             menu: None,
             rail_menu: None,
@@ -705,10 +720,24 @@ impl App {
                 let history = self.cluster_history(id);
                 Task::batch([self.run(id, Effect::None), history])
             }
+            Message::UsageRange(range) => {
+                if self.usage_range == range {
+                    return Task::none();
+                }
+                self.usage_range = range;
+                // Every chart on screen is read again; what it shows
+                // stays until the new range arrives.
+                let ids: Vec<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
+                Task::batch(ids.into_iter().map(|id| self.ask_usage_again(id)))
+            }
             Message::UsageLoaded(id, connection, of, usage) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
                     return Task::none();
                 };
+                // One asked for before the range changed is not shown.
+                if usage.as_ref().is_ok_and(|usage| usage.range != self.usage_range) {
+                    return Task::none();
+                }
                 match of {
                     None => {
                         if let Some(overview) = &mut tab.overview {
@@ -1519,10 +1548,49 @@ impl App {
         }
     }
 
-    /// Ask Prometheus for the cluster's last day, while the cluster page
+    /// The login of the Prometheus of a tab's cluster.
+    fn prometheus_login(&self, context: &str) -> plancia_core::prometheus::Login {
+        match self.catalog.get(context) {
+            Some(entry) => self.logins.prometheus_of(&entry.source, context),
+            None => Default::default(),
+        }
+    }
+
+    /// Read the histories a tab shows again: the cluster page's, and
+    /// that of the object in its side panel.
+    pub(crate) fn ask_usage_again(&mut self, id: TabId) -> Task<Message> {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            tab.browser.usage_again();
+        }
+        Task::batch([self.cluster_history(id), self.run(id, Effect::None)])
+    }
+
+    /// Write the logins file after a login changed.
+    pub(crate) fn save_logins(&mut self) -> Task<Message> {
+        let Some(path) = self.settings_path().map(|path| plancia_core::Logins::path_beside(&path)) else {
+            return Task::none();
+        };
+        let logins = self.logins.clone();
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || logins.save(&path)).await {
+                    Ok(result) => result.map_err(|err| err.to_string()),
+                    Err(err) => Err(err.to_string()),
+                }
+            },
+            Message::SettingsSaved,
+        )
+    }
+
+    /// Ask Prometheus for the cluster's history, while the cluster page
     /// shows and there is a Prometheus.
     fn cluster_history(&mut self, id: TabId) -> Task<Message> {
         let now = object::now();
+        let range = self.usage_range;
+        let login = match self.tabs.iter().find(|t| t.id == id) {
+            Some(tab) => self.prometheus_login(&tab.context),
+            None => return Task::none(),
+        };
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.overview.is_some()) else {
             return Task::none();
         };
@@ -1534,7 +1602,7 @@ impl App {
         Task::perform(
             async move {
                 let subject = plancia_core::prometheus::Subject::Cluster;
-                session.usage_history(&source, &subject, HISTORY_HOURS, now).await
+                session.usage_history(&source, &login, &subject, range, now).await
             },
             move |usage| Message::UsageLoaded(id, connection, None, usage),
         )
@@ -1545,13 +1613,18 @@ impl App {
     /// history when the cluster has a Prometheus.
     fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         let now = self.now;
+        let range = self.usage_range;
+        let login = match self.tabs.iter().find(|t| t.id == id) {
+            Some(tab) => self.prometheus_login(&tab.context),
+            None => Default::default(),
+        };
         let usage = match self.tabs.iter_mut().find(|t| t.id == id) {
             Some(tab) => match (tab.prometheus.source().cloned(), tab.session.clone()) {
                 (Some(source), Some(session)) => match tab.browser.usage_due() {
                     Some((kind, key, subject)) => {
                         let (connection, at) = (tab.connection, object::now());
                         Task::perform(
-                            async move { session.usage_history(&source, &subject, HISTORY_HOURS, at).await },
+                            async move { session.usage_history(&source, &login, &subject, range, at).await },
                             move |usage| Message::UsageLoaded(id, connection, Some((kind.clone(), key.clone())), usage),
                         )
                     }

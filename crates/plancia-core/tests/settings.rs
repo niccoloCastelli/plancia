@@ -375,3 +375,55 @@ fn where_prometheus_is_is_kept_for_each_cluster() {
     settings.save(&path).unwrap();
     assert!(!std::fs::read_to_string(&path).unwrap().contains("prometheus"));
 }
+
+#[test]
+fn the_login_of_a_prometheus_is_kept_apart_for_its_owner_alone() {
+    use plancia_core::Logins;
+    use plancia_core::prometheus::{Login, Secret};
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("plancia/settings.toml");
+    let path = Logins::path_beside(&settings_path);
+    assert_eq!(path, dir.path().join("plancia/logins.toml"));
+    let file = Path::new("/home/ada/.kube/config");
+
+    // Nothing kept, nothing written.
+    let (mut logins, warning) = Logins::load(&path);
+    assert_eq!((logins.clone(), warning), (Logins::default(), None));
+    assert_eq!(logins.prometheus_of(file, "lab"), Login::None);
+    assert!(!logins.set_prometheus(file, "lab", Login::None));
+    logins.save(&path).unwrap();
+    assert!(!path.exists());
+
+    let basic = Login::Basic { username: "ada".into(), password: Secret::new("s3cret \"quoted\"") };
+    let bearer = Login::Bearer { token: Secret::new("tok-123") };
+    assert!(logins.set_prometheus(file, "lab", basic.clone()));
+    assert!(!logins.set_prometheus(file, "lab", basic.clone()));
+    assert!(logins.set_prometheus(file, "prod", bearer.clone()));
+    logins.save(&path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let (read, warning) = Logins::load(&path);
+    assert_eq!((read.prometheus_of(file, "lab"), read.prometheus_of(file, "prod"), warning), (basic, bearer, None));
+
+    // The settings file never holds them.
+    let mut settings = Settings::default();
+    settings.set_prometheus(file, "lab", "https://prometheus.example");
+    settings.save(&settings_path).unwrap();
+    let text = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(!text.contains("s3cret") && !text.contains("ada\""), "{text}");
+
+    // A file that is not valid: no login, and a warning that quotes nothing of it.
+    std::fs::write(&path, "[[prometheus]]\npassword = \"hunter2\nkind = ").unwrap();
+    let (read, warning) = Logins::load(&path);
+    assert_eq!(read, Logins::default());
+    assert!(warning.as_deref().is_some_and(|said| said.contains("not valid") && !said.contains("hunter2")));
+
+    // The last login gone, the file goes too.
+    assert!(logins.set_prometheus(file, "lab", Login::None));
+    assert!(logins.set_prometheus(file, "prod", Login::Bearer { token: Secret::new(" ") }));
+    logins.save(&path).unwrap();
+    assert!(!path.exists());
+}

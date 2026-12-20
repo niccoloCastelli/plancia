@@ -9,11 +9,17 @@
 //!
 //! An imported kubeconfig is remembered by its path only. Credentials stay
 //! in the kubeconfig file and are never copied here.
+//!
+//! The one secret Plancia keeps itself, the login of a Prometheus that
+//! wants one, is not in the settings file either: it is in `logins.toml`
+//! beside it ([`Logins`]), a file only its owner can read.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::prometheus::Login;
 
 /// Light, dark, or whatever the desktop uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -88,6 +94,99 @@ pub struct ClusterPrometheus {
     pub kubeconfig: PathBuf,
     pub context: String,
     pub source: String,
+}
+
+/// The login of a cluster's Prometheus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterLogin {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    #[serde(flatten)]
+    pub login: Login,
+}
+
+/// The logins file: the logins of the Prometheus of the clusters that
+/// have one. It lives beside the settings file as `logins.toml`, apart
+/// from it so that the settings can be shown, copied or kept in a
+/// repository without a password in them. The passwords and tokens are
+/// in it as they were typed, not encrypted: what protects them is that
+/// the file is written for its owner alone (mode 0600 on Unix). It is
+/// removed when the last login is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Logins {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prometheus: Vec<ClusterLogin>,
+}
+
+impl Logins {
+    /// The logins file that goes with the settings file at `settings`.
+    pub fn path_beside(settings: &Path) -> PathBuf {
+        settings.with_file_name("logins.toml")
+    }
+
+    /// Read the logins at `path`. A missing file is no logins; one that
+    /// cannot be used is no logins either, with a message for the user
+    /// that says nothing of what is in it.
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(err) => {
+                let warning = format!("the logins file {} could not be read: {err}", path.display());
+                return (Self::default(), Some(warning));
+            }
+        };
+        match toml::from_str::<Logins>(&text) {
+            Ok(logins) => (logins, None),
+            // The parser's message can quote the line it stopped at,
+            // which may hold a password: it is not passed on.
+            Err(_) => {
+                let warning =
+                    format!("the logins file {} is not valid, so no login is used for Prometheus", path.display());
+                (Self::default(), Some(warning))
+            }
+        }
+    }
+
+    /// Write the logins to `path`, readable by its owner alone, or
+    /// remove the file when there are none.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if self.prometheus.is_empty() {
+            return match std::fs::remove_file(path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            };
+        }
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        write_atomic(path, dir, text.as_bytes(), true)
+    }
+
+    /// The login of a cluster's Prometheus; none when it has none.
+    pub fn prometheus_of(&self, kubeconfig: &Path, context: &str) -> Login {
+        let found = self.prometheus.iter().find(|l| l.kubeconfig == kubeconfig && l.context == context);
+        found.map(|l| l.login.clone()).unwrap_or_default()
+    }
+
+    /// Keep the login of a cluster's Prometheus; no login forgets it.
+    /// Returns `false` if nothing changed.
+    pub fn set_prometheus(&mut self, kubeconfig: &Path, context: &str, login: Login) -> bool {
+        let login = login.typed();
+        if self.prometheus_of(kubeconfig, context) == login {
+            return false;
+        }
+        self.prometheus.retain(|l| !(l.kubeconfig == kubeconfig && l.context == context));
+        if login != Login::None {
+            self.prometheus.push(ClusterLogin {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                login,
+            });
+        }
+        true
+    }
 }
 
 /// What the user made of the columns of a kind's list: the ones hidden
@@ -249,7 +348,7 @@ impl Settings {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir)?;
-        write_atomic(path, dir, text.as_bytes())
+        write_atomic(path, dir, text.as_bytes(), false)
     }
 
     /// Remember a kubeconfig file. Returns `false` if it was already there.
@@ -454,13 +553,28 @@ fn invalid_copy_path(path: &Path) -> PathBuf {
 }
 
 /// Temporary file in the same folder, flushed to disk, then renamed.
-fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// A `private` file is created for its owner alone.
+fn write_atomic(path: &Path, dir: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".tmp{}", std::process::id()));
     let temporary = dir.join(name);
     let result = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(0o600);
+            // One left behind by a run that was cut short keeps the
+            // mode it had: make sure of it before anything is written.
+            if temporary.exists() {
+                std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&temporary, path)

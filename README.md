@@ -114,10 +114,14 @@ Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
   is in [docs/automations.md](docs/automations.md).
 
 - Where a cluster runs Prometheus, the cluster page and the side panel of a
-  Node, a Pod or a workload show the last 24 hours of CPU and memory.
+  Node, a Pod or a workload show the last 24 hours of CPU and memory, or
+  the last hour, 6 hours or 7 days, with the range of each chart on its axes.
   Plancia finds Prometheus among the Services and asks it through the API
   server, so it needs no port-forward; the settings of a cluster can name
-  an address or a Service instead, or turn it off. Without Prometheus the
+  an address or a Service instead, or turn it off. A Prometheus at an
+  address that wants a login gets a password or a token, kept in
+  `logins.toml` beside the settings, readable by you alone. Without
+  Prometheus the
   page shows the readings of metrics-server it collected while open.
 
 Plancia changes a cluster only when you ask it to, through one of the
