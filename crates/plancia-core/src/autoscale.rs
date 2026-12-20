@@ -317,7 +317,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, now: i64, into:
     };
     if is_hpa(kind) {
         let mut scaler = Facts::new("Autoscaler");
-        scaler.cell("State", hpa_status(object));
         scaler.link("Target", target_link(object));
         let replicas = match (count("/status/currentReplicas"), count("/status/desiredReplicas")) {
             (Some(current), Some(desired)) if current != desired => format!("{current} now, {desired} wanted"),
@@ -364,7 +363,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, now: i64, into:
     match kind.kind.as_str() {
         "ScaledObject" | "ScaledJob" => {
             let mut scaler = Facts::new("Scaler");
-            scaler.cell("State", keda_status(object));
             if kind.kind == "ScaledObject" {
                 scaler.link("Target", target_link(object));
                 let hpa = generated_hpa(object).pop().unwrap_or_default();
@@ -567,7 +565,6 @@ mod tests {
             lines(&groups),
             [
                 "# Autoscaler",
-                "State: At maximum [Warning]",
                 "Target: web -> Deployment/shop/web",
                 "Replicas: 3 now, 5 wanted",
                 "Range: 2 to 10",
@@ -667,7 +664,6 @@ mod tests {
             lines(&groups),
             [
                 "# Scaler",
-                "State: Active [Ok]",
                 "Target: worker -> Deployment/shop/worker",
                 "Autoscaler: keda-hpa-worker -> HorizontalPodAutoscaler/shop/keda-hpa-worker",
                 "Range: 0 to 20",

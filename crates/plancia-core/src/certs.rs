@@ -242,7 +242,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, now: i64, into:
     match (kind.group.as_str(), kind.kind.as_str()) {
         (GROUP, "Certificate") => {
             let mut facts = Facts::new("Certificate");
-            facts.cell("State", certificate_status(object));
             if state(ready) != Some("True") {
                 facts.text("Message", message(ready));
             }
@@ -267,7 +266,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, now: i64, into:
         }
         (GROUP, "CertificateRequest") => {
             let mut facts = Facts::new("Request");
-            facts.cell("State", request_status(object));
             facts.text("Message", message(ready));
             facts.text("Asked by", text(object, "/spec/username"));
             facts.text("Duration", text(object, "/spec/duration"));
@@ -276,7 +274,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, now: i64, into:
         }
         (ACME, "Order" | "Challenge") => {
             let mut facts = Facts::new(if kind.kind == "Order" { "Order" } else { "Challenge" });
-            facts.cell("State", acme_status(object));
             facts.text("Reason", text(object, "/status/reason"));
             facts.text(
                 "DNS names",
@@ -297,7 +294,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, now: i64, into:
         }
         (GROUP, "Issuer" | "ClusterIssuer") => {
             let mut facts = Facts::new("Issuer");
-            facts.cell("State", issuer_status(object));
             facts.text("Message", message(ready));
             facts.text("Type", issuer_type(object));
             facts.text("Server", text(object, "/spec/acme/server"));
@@ -482,7 +478,6 @@ mod tests {
             said(&groups),
             [
                 "# Certificate",
-                "State: Ready [Ok]",
                 "Expires: in 60d [Ok]",
                 "Not after: 2027-02-18 10:00 UTC, in 60d",
                 "Renewal: 2027-01-19 10:00 UTC, in 30d",

@@ -133,8 +133,9 @@ resource. Shells and logs open in a **dock** under the page.
 
 The left menu follows the grouping of OpenLens: Overview, Nodes, Workloads,
 Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Autoscaling,
-Access Control, Custom Resources, Automations. Flux, cert-manager and
-Gateway API join them, after Argo CD, in a cluster that has them installed. Ctrl+B collapses it to icons; drag its edge
+Access Control, Custom Resources, Automations. In a cluster that has them
+installed, Gateway API joins them after Network, and Flux and cert-manager
+after Argo CD. Ctrl+B collapses it to icons; drag its edge
 to resize it.
 
 **Namespaces.** One choice for the whole cluster, at the foot of the left

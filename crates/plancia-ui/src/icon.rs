@@ -176,7 +176,6 @@ icons! {
     ClipboardList => "lucide" / "clipboard-list",
     Flag => "lucide" / "flag",
     Stamp => "lucide" / "stamp",
-    Ear => "lucide" / "ear",
     // The routes of the Gateway API use `split`; the file named `route`
     // is the icon of Endpoints and EndpointSlices.
     Split => "lucide" / "split",

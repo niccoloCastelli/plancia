@@ -119,7 +119,9 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
     }
     let (icon, kind) = match (look.container, look.kind) {
         _ if look.depth == 0 => (None, ""),
-        _ if look.part.is_some() => (Icon::by_name(crate::icons::PART), look.part.unwrap_or_default()),
+        // A part of the object above it (a listener) has no icon, like
+        // the rows of a list: its place says what it is.
+        _ if look.part.is_some() => (None, look.part.unwrap_or_default()),
         (Some(init), _) => (Icon::by_name("container"), if init { "Init container" } else { "Container" }),
         (None, Some(kind)) => (crate::icons::icon_of(&kind.kind, kind.custom), kind.kind.as_str()),
         (None, None) => (None, ""),

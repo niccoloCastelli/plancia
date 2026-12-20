@@ -703,6 +703,38 @@ impl List {
         Some(self.note_line(id, EVERYWHERE, note))
     }
 
+    /// The note at the head of what a line holds beyond its own
+    /// namespace, while the namespaces are narrowed: the routes of a
+    /// Gateway and what they lead to, what reads a Flux source, what a
+    /// Kustomization applied. They show wherever they live, and the note
+    /// says so in the words of the note under a node.
+    fn reach_note(&self, id: &LineId, slot: usize, object: &DynamicObject) -> Option<Child> {
+        if !self.narrowed() || id.slot() == PART {
+            return None;
+        }
+        let parent = &self.slots[slot];
+        let beyond: Vec<usize> = parent
+            .relations
+            .iter()
+            .zip(&parent.children)
+            .filter(|(relation, _)| !relation.reach.is_own() && relation.asks(object))
+            .filter_map(|(_, child)| *child)
+            .filter(|child| self.slots[*child].kind.namespaced)
+            .collect();
+        if beyond.is_empty() {
+            return None;
+        }
+        let statuses: Vec<WatchStatus> = beyond.iter().map(|child| self.slots[*child].status()).collect();
+        let note = match combined(&statuses) {
+            WatchStatus::Live => EVERYWHERE_NOTE.to_string(),
+            WatchStatus::Failed(error) => {
+                format!("Only what could be read shows. {}", plancia_ui::widget::sentence(error))
+            }
+            WatchStatus::Loading => "Reading every namespace\u{2026}".to_string(),
+        };
+        Some(self.note_line(id, EVERYWHERE, note))
+    }
+
     /// A line that only says something.
     fn note_line(&self, parent: &LineId, name: &str, note: String) -> Child {
         Child {
@@ -738,7 +770,9 @@ impl List {
             // An object with parts shows them, and its children under them.
             let parts = relation::parts(kind, object);
             if !parts.is_empty() {
-                return parts.iter().map(|part| self.part_line(id, part, kind, object, &found)).collect();
+                let mut lines: Vec<Child> = self.reach_note(id, slot, object).into_iter().collect();
+                lines.extend(parts.iter().map(|part| self.part_line(id, part, kind, object, &found)));
+                return lines;
             }
         }
         // A relation's children stay together; inside it they are sorted.
@@ -754,7 +788,7 @@ impl List {
             lines.extend(group);
             start = end;
         }
-        let everywhere = self.everywhere_note(id, slot);
+        let everywhere = self.everywhere_note(id, slot).or_else(|| self.reach_note(id, slot, object));
         if lines.is_empty() {
             // Nothing to show: say whether that is all, or not known yet.
             // A relation that names nothing here was not asked for.

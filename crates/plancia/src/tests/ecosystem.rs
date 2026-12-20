@@ -71,7 +71,7 @@ fn an_integration_is_in_the_menu_only_where_it_is_installed() {
     let labels = |section: Section| -> Vec<String> {
         section.kinds(&catalog).into_iter().flat_map(|group| group.kinds).map(|(label, _)| label).collect()
     };
-    assert_eq!(labels(Section::GatewayApi), ["Gateway classes", "Gateways", "HTTP routes"]);
+    assert_eq!(labels(Section::GatewayApi), ["GatewayClasses", "Gateways", "HTTPRoutes"]);
     assert_eq!(labels(Section::Autoscaling), ["HPAs"], "no KEDA here");
     assert!(labels(Section::Config).iter().all(|label| label != "HPAs"), "the autoscalers have their own section");
     // Opening one shows its first kind, and the palette knows the kinds.
@@ -159,9 +159,11 @@ fn a_certificate_opens_into_its_request_order_and_challenge_and_is_renewed() {
     select_row(&runtime, &mut app, id, 1);
     let (titles, facts) = panel_facts(&app, id);
     assert_eq!(titles, ["Certificate"]);
-    assert!(facts.contains(&"State: Ready".to_string()) && facts.contains(&"Secret: site-tls".to_string()));
+    assert!(facts.contains(&"Secret: site-tls".to_string()));
     assert!(facts.iter().any(|fact| fact.starts_with("Not after: 2099-01-01 00:00 UTC, in ")));
+    assert!(!facts.iter().any(|fact| fact.starts_with("State: ")), "the header says how it stands");
     shows(&app, &["Certificate", "Expires", "Renewal", "DNS names", "shop.example.com", "site-tls", "letsencrypt"]);
+    picture(&app, "ecosystem-certificates");
     // The challenge says what it waits for.
     select_row(&runtime, &mut app, id, 4);
     let (titles, facts) = panel_facts(&app, id);
@@ -264,24 +266,46 @@ fn a_gateway_opens_into_listeners_routes_and_services() {
     assert_eq!(cell(&app, id, 0, "Routes"), "3");
     toggle(&mut app, id, 0);
     assert!(list(&app, id).related_watches().contains(&("HTTPRoute", None)), "routes come from any namespace");
-    assert_eq!((cell(&app, id, 2, "Hostnames"), cell(&app, id, 2, "Routes")), ("*.example.com".into(), "2".into()));
-    open_line(&runtime, &mut app, id, "http \u{b7} HTTP 80", "site");
-    assert_eq!(tree(&app, id), ["edge", "  http \u{b7} HTTP 80", "    site", "  https \u{b7} HTTPS 443"]);
-    open_line(&runtime, &mut app, id, "https \u{b7} HTTPS 443", "secure");
+    // With namespaces chosen, the first line under the Gateway says that
+    // what shows here is not held to them, as under a node.
+    let note = format!("  ({})", crate::browser::EVERYWHERE_NOTE);
+    pump(&runtime, &mut app, id, "the note", |app| tree(app, id).get(1) == Some(&note));
+    let (http, https) = ("http \u{b7} HTTP 80", "https \u{b7} HTTPS 443");
+    assert_eq!(tree(&app, id), ["edge".to_string(), note.clone(), format!("  {http}"), format!("  {https}")]);
+    let line = at(&app, id, https);
     assert_eq!(
-        tree(&app, id),
-        ["edge", "  http \u{b7} HTTP 80", "    site", "  https \u{b7} HTTPS 443", "    secure", "    site"]
+        (cell(&app, id, line, "Hostnames"), cell(&app, id, line, "Routes")),
+        ("*.example.com".into(), "2".into())
     );
-    assert_eq!(cell(&app, id, 4, "Status"), "Accepted");
-    assert_eq!(cell(&app, id, 4, "Hostnames"), "secure.example.com");
+    // A listener has no icon of a kind, only its place and its name.
+    assert_eq!(list(&app, id).line_look(line).unwrap().part, Some("Listener"));
+    // The menu counts the routes of the chosen namespaces: none here.
+    let routes = app.tab(id).unwrap().browser.catalog().unwrap().lookup("httproutes").unwrap().clone();
+    assert_eq!(app.tab(id).unwrap().browser.count(&routes), Some(0));
+    open_line(&runtime, &mut app, id, http, "site");
+    open_line(&runtime, &mut app, id, https, "secure");
+    assert_eq!(
+        tree(&app, id)[2..],
+        [
+            format!("  {http}"),
+            "    site".to_string(),
+            format!("  {https}"),
+            "    secure".to_string(),
+            "    site".to_string()
+        ]
+    );
+    let secure = at(&app, id, "secure");
+    assert_eq!(cell(&app, id, secure, "Status"), "Accepted");
+    assert_eq!(cell(&app, id, secure, "Hostnames"), "secure.example.com");
     // A route opens into the Service it sends to, and that into its pods.
     open_line(&runtime, &mut app, id, "secure", "web");
     open_line(&runtime, &mut app, id, "web", "web-new-a");
-    assert_eq!(tree(&app, id)[4..6], ["    secure", "      web"]);
-    assert!(tree(&app, id)[6..].contains(&"        web-new-b".to_string()));
+    assert_eq!(tree(&app, id)[secure..secure + 2], ["    secure", "      web"]);
+    assert!(tree(&app, id)[secure..].contains(&"        web-new-b".to_string()));
 
     // A listener stands for its Gateway; the panel has every listener.
-    select_row(&runtime, &mut app, id, 1);
+    let listener = at(&app, id, http);
+    select_row(&runtime, &mut app, id, listener);
     let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
     assert_eq!((detail.kind.kind.as_str(), detail.key.name.as_str()), ("Gateway", "edge"));
     let (titles, facts) = panel_facts(&app, id);
@@ -304,7 +328,11 @@ fn a_gateway_opens_into_listeners_routes_and_services() {
     let (titles, facts) = panel_facts(&app, id);
     assert_eq!(titles, ["Route", "Parent edge/https", "Backends"]);
     assert!(facts.contains(&"Gateway: edge".to_string()) && facts.contains(&"Service: web:80".to_string()));
+    // A condition that holds says Yes: its label already names it.
+    assert!(facts.contains(&"Accepted: Yes".to_string()) && facts.contains(&"ResolvedRefs: Yes".to_string()));
     picture(&app, "ecosystem-gateway");
+    let _ = app.update(Message::SetAppearance(Appearance::Light));
+    picture(&app, "ecosystem-light-gateway");
 }
 
 /// The shop with Flux: a Git repository, a Kustomization that applied
@@ -498,6 +526,7 @@ fn a_scaled_object_opens_into_its_autoscaler_and_workload_and_is_paused() {
     select_row(&runtime, &mut app, id, 0);
     let (titles, _) = panel_facts(&app, id);
     assert_eq!(titles, ["Scaler", "Trigger kafka"]);
+    picture(&app, "ecosystem-autoscaling");
     assert!(menu_labels(&app, id).contains(&"Pause autoscaling".to_string()));
     let paused = || {
         let held = server.object("scaledobjects", Some("shop"), "web").unwrap();

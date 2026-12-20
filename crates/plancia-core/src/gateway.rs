@@ -293,7 +293,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, into: &mut Vec<
     match kind.kind.as_str() {
         "GatewayClass" => {
             let mut facts = Facts::new("Gateway class");
-            facts.cell("State", class_status(object));
             facts.text("Controller", text(object, "/spec/controllerName"));
             facts.text("Description", text(object, "/spec/description"));
             let parameters = [text(object, "/spec/parametersRef/kind"), text(object, "/spec/parametersRef/name")];
@@ -302,7 +301,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, into: &mut Vec<
         }
         "Gateway" => {
             let mut facts = Facts::new("Gateway");
-            facts.cell("State", gateway_status(object));
             facts.link("Class", Link::new(GROUP, "GatewayClass", None, text(object, "/spec/gatewayClassName")));
             facts.text("Addresses", addresses(object));
             condition_facts(&mut facts, object.data.pointer("/status/conditions"));
@@ -338,7 +336,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, into: &mut Vec<
         }
         _ if is_route(kind) => {
             let mut facts = Facts::new("Route");
-            facts.cell("State", route_status(object));
             facts.text("Hostnames", joined(object, "/spec/hostnames"));
             facts.done(into);
             for parent in items(&object.data, "/spec/parentRefs").filter(|parent| refers_to_gateway(parent)) {
@@ -556,12 +553,11 @@ mod tests {
             said(&groups),
             [
                 "# Route",
-                "State: BackendNotFound [Error]",
                 "Hostnames: shop.example.com",
                 "# Parent edge",
                 "Gateway: edge -> Gateway/infra/edge",
                 "Listener: Every listener",
-                "Accepted: Accepted [Ok]",
+                "Accepted: Yes [Ok]",
                 "ResolvedRefs: BackendNotFound: Service shop/canary not found [Error]",
                 "# Backends",
                 "Service: web:80, weight 90 -> Service/shop/web",
@@ -591,14 +587,13 @@ mod tests {
         facts(&kind("Gateway", true), &gateway(), &mut groups);
         let said = said(&groups);
         assert_eq!(
-            said[..6],
+            said[..5],
             [
                 "# Gateway",
-                "State: Programmed [Ok]",
                 "Class: envoy -> GatewayClass/envoy",
                 "Addresses: 203.0.113.7",
-                "Accepted: Accepted [Ok]",
-                "Programmed: Programmed [Ok]"
+                "Accepted: Yes [Ok]",
+                "Programmed: Yes [Ok]"
             ]
         );
         assert!(said.contains(&"# Listener https".to_string()));

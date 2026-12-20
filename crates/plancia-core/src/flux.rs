@@ -456,7 +456,6 @@ pub(crate) fn facts(kind: &ResourceKind, object: &DynamicObject, now: i64, into:
         return;
     }
     let mut flux = Facts::new("Flux");
-    flux.cell("State", status(object));
     flux.text("Message", said(object));
     flux.text("Revision", revision(object));
     let attempted = text(object, "/status/lastAttemptedRevision");
@@ -715,10 +714,9 @@ mod tests {
         facts(&kind(KUSTOMIZE, "Kustomization"), &kustomization(), now, &mut groups);
         let said = lines(&groups);
         assert_eq!(
-            said[..4],
+            said[..3],
             [
                 "# Flux",
-                "State: Ready [Ok]",
                 "Message: Applied revision: main@sha1:5a4b3c2d",
                 "Revision: main@sha1:5a4b3c2d1e0f5a4b3c2d1e0f5a4b3c2d1e0f5a4b"
             ]
