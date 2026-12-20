@@ -254,6 +254,8 @@ struct State {
     /// Every change so far, so a watch can start from a resource version.
     log: Vec<Arc<Change>>,
     requests: Vec<String>,
+    /// The `Authorization` header of every request that had one.
+    logins: Vec<String>,
 }
 
 struct Change {
@@ -364,6 +366,11 @@ impl FakeApiServer {
     /// Every request so far, as `METHOD target`.
     pub fn requests(&self) -> Vec<String> {
         self.cluster.state.lock().unwrap().requests.clone()
+    }
+
+    /// The `Authorization` header of every request that came with one.
+    pub fn logins(&self) -> Vec<String> {
+        self.cluster.state.lock().unwrap().logins.clone()
     }
 }
 
@@ -605,6 +612,10 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
     let param =
         |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v);
     cluster.state.lock().unwrap().requests.push(format!("{method} {uri}"));
+    let login = head.lines().find(|line| line.to_ascii_lowercase().starts_with("authorization:"));
+    if let Some(login) = login {
+        cluster.state.lock().unwrap().logins.push(login[14..].trim().to_string());
+    }
     let behaviour = &cluster.behaviour;
     // The body of a write, as long as the header says.
     let length: usize = head

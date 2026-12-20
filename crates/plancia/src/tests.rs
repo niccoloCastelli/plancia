@@ -4787,7 +4787,8 @@ fn load_usage(runtime: &Runtime, app: &mut App, id: TabId) {
         Some((kind, key)) => Subject::of(&kind.group, &kind.kind, key).expect("a kind with a history"),
         None => Subject::Cluster,
     };
-    let usage = runtime.block_on(session.usage_history(&source, &subject, crate::app::HISTORY_HOURS, app.now));
+    let login = plancia_core::prometheus::Login::None;
+    let usage = runtime.block_on(session.usage_history(&source, &login, &subject, app.usage_range, app.now));
     let _ = app.update(Message::UsageLoaded(id, app.connection(id), of, usage));
 }
 
@@ -4889,4 +4890,123 @@ fn where_prometheus_is_can_be_set_for_a_cluster_or_turned_off() {
     let _ = app.update(cluster(ClusterMsg::Save));
     assert_eq!(app.tab(id).unwrap().prometheus, Prometheus::Looking, "empty: it is looked for again");
     assert_eq!(app.settings.prometheus_of(&source, &context), "");
+}
+
+/// The charts of Prometheus go as far back as chosen: one choice for the
+/// cluster page and the side panel, with the least and the most of each
+/// chart named on its axis.
+#[test]
+fn the_range_of_the_history_can_be_chosen() {
+    use plancia_core::prometheus::Range;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(measured_shop().with_prometheus("monitoring", "prometheus")));
+    let (mut app, id) = connected(&runtime, &server);
+    read_cluster_page(&runtime, &mut app, id);
+    // Without a Prometheus there is nothing to choose.
+    hides(&app, &["1 h", "7 d"]);
+    find_prometheus(&runtime, &mut app, id);
+    load_usage(&runtime, &mut app, id);
+    assert_eq!(app.usage_range, Range::Day);
+    shows(&app, &["History from Prometheus, the last 24 hours", "1 h", "6 h", "24 h", "7 d"]);
+    // The axes: the least and the most of CPU and of memory.
+    shows(&app, &["500m", "1 core", "1 Gi", "1.3 Gi"]);
+
+    // An hour: the page is read again, and says so once it arrives.
+    let long = |app: &App| app.tabs[0].overview.as_ref().unwrap().long.clone().unwrap().unwrap();
+    let stale = long(&app);
+    let _ = app.update(Message::UsageRange(Range::Hour));
+    assert_eq!(app.usage_range, Range::Hour);
+    assert_eq!(long(&app).range, Range::Day, "what is shown stays until the hour arrives");
+    // A day that was on its way when the range changed is not shown.
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), None, Ok(stale)));
+    load_usage(&runtime, &mut app, id);
+    assert_eq!((long(&app).range, long(&app).span(), long(&app).cpu.len()), (Range::Hour, 3600, 241));
+    shows(&app, &["History from Prometheus, the last hour"]);
+
+    // The side panel has the same choice, and keeps it.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    select_row(&runtime, &mut app, id, 0);
+    shows(&app, &["Usage, the last hour", "Asking Prometheus...", "1 h", "7 d"]);
+    load_usage(&runtime, &mut app, id);
+    let detail = |app: &App| app.tabs[0].browser.detail.as_ref().unwrap().usage.clone().unwrap().unwrap();
+    assert_eq!(detail(&app).span(), 3600);
+    let _ = app.update(Message::UsageRange(Range::Week));
+    assert!(app.tabs[0].browser.detail.as_ref().unwrap().usage_asked, "asked again at once");
+    shows(&app, &["Usage, the last hour"]);
+    load_usage(&runtime, &mut app, id);
+    assert_eq!((detail(&app).span(), detail(&app).cpu.len()), (7 * 24 * 3600, 337));
+    shows(&app, &["Usage, the last 7 days", "peak 1 core"]);
+    // Choosing what is chosen asks nothing.
+    let before = server.requests().len();
+    let _ = app.update(Message::UsageRange(Range::Week));
+    assert_eq!(server.requests().len(), before);
+}
+
+/// A Prometheus that wants a login: the settings of the cluster take a
+/// password or a token, keep it apart from the settings, and a login
+/// that is refused is said where the chart would be.
+#[test]
+fn the_login_of_a_prometheus_is_set_for_a_cluster() {
+    use crate::clusters::{ClusterMsg, LoginKind};
+    use plancia_core::prometheus::{Login, Secret, Source};
+    let cluster = |message| Message::Shell(crate::shell::Msg::Cluster(message));
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(measured_shop()));
+    let (mut app, id) = connected(&runtime, &server);
+    let context = app.tab(id).unwrap().context.clone();
+    let source = app.catalog.get(&context).unwrap().source.clone();
+    read_cluster_page(&runtime, &mut app, id);
+
+    // No login to begin with; choosing one shows its fields and where it goes.
+    let _ = app.update(cluster(ClusterMsg::Edit(context.clone(), true)));
+    shows(&app, &["Login", "None", "Password", "Token"]);
+    hides(&app, &["User name"]);
+    let _ = app.update(cluster(ClusterMsg::LoginKind(LoginKind::Basic)));
+    let inside = crate::clusters::login_note("");
+    assert!(inside.starts_with("Not sent now. A login goes only to a Prometheus at an address"));
+    shows(&app, &["User name", inside]);
+    let _ = app.update(cluster(ClusterMsg::Prometheus("https://prometheus.example".into())));
+    shows(&app, &["The login is sent with every question to this address."]);
+    let _ = app.update(cluster(ClusterMsg::Username("ada".into())));
+    let _ = app.update(cluster(ClusterMsg::Password(Secret::new("s3cret-pw"))));
+    // The password is typed into a field that hides it.
+    hides(&app, &["s3cret-pw"]);
+    let _ = app.update(cluster(ClusterMsg::Save));
+    let basic = Login::Basic { username: "ada".into(), password: Secret::new("s3cret-pw") };
+    assert_eq!(app.logins.prometheus_of(&source, &context), basic);
+    // The settings hold where it is, never the login.
+    let settings = format!("{:?}", app.settings);
+    assert!(settings.contains("prometheus.example") && !settings.contains("s3cret") && !settings.contains("ada"));
+
+    // A login that is refused is said on the cluster page, where the history would be.
+    let found = Ok(Source::parse("https://prometheus.example"));
+    let _ = app.update(Message::PrometheusFound(id, app.connection(id), found));
+    let refused = || Err("Prometheus refused the login".to_string());
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), None, refused()));
+    shows(&app, &["Prometheus refused the login.", "Usage from metrics-server"]);
+    // And in the side panel of a pod.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    select_row(&runtime, &mut app, id, 0);
+    let detail = app.tabs[0].browser.detail.as_ref().unwrap();
+    let of = Some((detail.kind.clone(), detail.key.clone()));
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), of, refused()));
+    shows(&app, &["Usage, the last 24 hours", "Prometheus refused the login."]);
+
+    // The dialog opens with the login in it; a token takes its place,
+    // and the panel asks again with it.
+    let _ = app.update(cluster(ClusterMsg::Edit(context.clone(), true)));
+    shows(&app, &["User name", "ada"]);
+    let _ = app.update(cluster(ClusterMsg::LoginKind(LoginKind::Bearer)));
+    let _ = app.update(cluster(ClusterMsg::Token(Secret::new(" tok-123 "))));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    assert_eq!(app.logins.prometheus_of(&source, &context), Login::Bearer { token: Secret::new("tok-123") });
+    let _ =
+        app.update(Message::PrometheusFound(id, app.connection(id), Ok(Source::parse("https://prometheus.example"))));
+    assert!(app.tabs[0].browser.detail.as_ref().unwrap().usage_asked);
+
+    // None: the login is forgotten.
+    let _ = app.update(cluster(ClusterMsg::Edit(context.clone(), true)));
+    let _ = app.update(cluster(ClusterMsg::LoginKind(LoginKind::None)));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    assert_eq!(app.logins, plancia_core::Logins::default());
 }

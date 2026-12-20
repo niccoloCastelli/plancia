@@ -1,11 +1,15 @@
 //! Instruments: the gauge that shows usage against capacity with the
-//! request and the limit marked on its scale, and the sparkline that
-//! shows how a reading went over time. Both are drawn on a canvas.
+//! request and the limit marked on its scale, the sparkline that shows
+//! how a reading went over time, and the history chart, a sparkline
+//! with light axes. They are drawn on a canvas; the labels of the
+//! history chart's axes are texts around it.
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, column, row, text};
 use iced::{Alignment, Element, Length, Point, Rectangle, Renderer, Size, mouse};
+
+use crate::space::*;
 
 use crate::font;
 use crate::theme::{ColorToken as T, Theme};
@@ -183,6 +187,112 @@ pub fn sparkline<'a, M: 'a>(theme: &'a Theme, values: Vec<f32>, ceiling: Option<
     iced::widget::canvas(SparkProgram { theme, values, ceiling }).width(Length::Fill).height(height).into()
 }
 
+/// The size of the labels on the axes of a history chart.
+const AXIS_LABEL: f32 = 11.0;
+/// The room the labels of the y axis are given, so that charts one above
+/// the other start at the same place whatever their labels say: enough
+/// for "32.0 cores" or "999.9 Mi".
+const AXIS_GUTTER: f32 = 68.0;
+
+/// What a history chart shows: readings over a stretch of time, and the
+/// words on its axes, which the caller writes with their units.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct History {
+    /// `(seconds, value)`, the oldest first.
+    pub readings: Vec<(i64, f64)>,
+    /// The stretch the chart spans, in the seconds of the readings. A
+    /// reading stands where its time falls in it, so a history that
+    /// starts late starts late on the chart.
+    pub start: i64,
+    pub end: i64,
+    /// The y axis: the smallest reading, at the bottom, and the largest,
+    /// at the top ("250m", "1.5 Gi").
+    pub low: String,
+    pub high: String,
+    /// The x axis: the time at the start, the middle and the end.
+    pub times: [String; 3],
+}
+
+/// Where the readings of a history fall in a plot `width` by `height`:
+/// by their time between `start` and `end`, the smallest reading at the
+/// bottom and the largest at the top. Readings that are all the same
+/// run along the middle.
+pub fn history_points(readings: &[(i64, f64)], start: i64, end: i64, width: f32, height: f32) -> Vec<(f32, f32)> {
+    let (low, high) =
+        readings.iter().fold((f64::MAX, f64::MIN), |(low, high), reading| (low.min(reading.1), high.max(reading.1)));
+    let stretch = (end - start).max(1) as f64;
+    readings
+        .iter()
+        .map(|(at, value)| {
+            let along = ((at - start) as f64 / stretch).clamp(0.0, 1.0);
+            let up = if high > low { (value - low) / (high - low) } else { 0.5 };
+            (along as f32 * width, height - up as f32 * height)
+        })
+        .collect()
+}
+
+struct HistoryProgram<'a> {
+    theme: &'a Theme,
+    history: History,
+}
+
+impl<M> canvas::Program<M> for HistoryProgram<'_> {
+    type State = ();
+
+    fn draw(&self, _: &(), renderer: &Renderer, _: &iced::Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let (width, height) = (bounds.width, bounds.height);
+        let rule = Stroke::default().with_color(self.theme.color(T::Border)).with_width(1.0);
+        // The lines the labels of the y axis stand for, and a tick at
+        // each time named under the chart.
+        for y in [0.5, height - 0.5] {
+            frame.stroke(&Path::line(Point::new(0.0, y), Point::new(width, y)), rule);
+        }
+        for x in [0.5, (width / 2.0).floor() + 0.5, width - 0.5] {
+            frame.stroke(&Path::line(Point::new(x, height - 4.0), Point::new(x, height)), rule);
+        }
+        // The line keeps clear of the rules by its own thickness.
+        let history = &self.history;
+        let points = history_points(&history.readings, history.start, history.end, width, height - 4.0);
+        if let [first, rest @ ..] = points.as_slice()
+            && !rest.is_empty()
+        {
+            let line = Path::new(|path| {
+                path.move_to(Point::new(first.0, first.1 + 2.0));
+                for (x, y) in rest {
+                    path.line_to(Point::new(*x, *y + 2.0));
+                }
+            });
+            frame.stroke(&line, Stroke::default().with_color(self.theme.color(T::Info)).with_width(1.5));
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A history chart: the line of a sparkline, `height` pixels tall, with
+/// the smallest and the largest reading named on the left and the time
+/// at its start, middle and end named under it. The labels are muted
+/// and in the monospace face, as numbers are.
+pub fn history<'a, M: 'a>(theme: &'a Theme, history: History, height: f32) -> Element<'a, M> {
+    let label = |content: String| {
+        text(content).size(AXIS_LABEL).font(font::MONO).color(theme.color(T::TextMuted)).wrapping(Wrapping::None)
+    };
+    let values = column![label(history.high.clone()), Space::new().height(Length::Fill), label(history.low.clone())]
+        .align_x(Alignment::End)
+        .width(AXIS_GUTTER)
+        .height(height);
+    let [start, middle, end] = history.times.clone();
+    let times = row![
+        label(start),
+        Space::new().width(Length::Fill),
+        label(middle),
+        Space::new().width(Length::Fill),
+        label(end),
+    ];
+    let plot = iced::widget::canvas(HistoryProgram { theme, history }).width(Length::Fill).height(height);
+    row![values, column![plot, times].spacing(2).width(Length::Fill)].spacing(SPACE_2).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +324,19 @@ mod tests {
         assert_eq!(spark_points(&[50.0, 50.0], Some(200.0), 100.0, 40.0), [(0.0, 30.0), (100.0, 30.0)]);
         assert_eq!(spark_points(&[], None, 100.0, 40.0), []);
         assert_eq!(spark_points(&[0.0], None, 100.0, 40.0), [(0.0, 40.0)]);
+    }
+
+    #[test]
+    fn a_history_stands_by_its_time_between_its_least_and_its_most() {
+        // An hour from 1000: readings at the start, the middle and the end.
+        let readings = [(1000, 2.0), (2800, 4.0), (4600, 3.0)];
+        assert_eq!(history_points(&readings, 1000, 4600, 200.0, 40.0), [(0.0, 40.0), (100.0, 0.0), (200.0, 20.0)]);
+        // A history that starts late starts late on the chart.
+        assert_eq!(history_points(&[(3700, 1.0), (4600, 2.0)], 1000, 4600, 200.0, 40.0), [(150.0, 40.0), (200.0, 0.0)]);
+        // All the same: along the middle. None: nothing.
+        assert_eq!(history_points(&[(1000, 5.0), (4600, 5.0)], 1000, 4600, 200.0, 40.0), [(0.0, 20.0), (200.0, 20.0)]);
+        assert_eq!(history_points(&[], 1000, 4600, 200.0, 40.0), []);
+        // A reading outside the stretch stays on the chart's edge.
+        assert_eq!(history_points(&[(0, 1.0), (9000, 1.0)], 1000, 4600, 200.0, 40.0), [(0.0, 20.0), (200.0, 20.0)]);
     }
 }

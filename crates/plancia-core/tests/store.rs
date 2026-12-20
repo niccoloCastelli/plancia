@@ -374,17 +374,26 @@ async fn five_thousand_pods_load_and_stay_live() {
 /// server; an address the user gives is asked directly.
 #[tokio::test]
 async fn prometheus_is_found_and_gives_a_day_of_history() {
-    use plancia_core::prometheus::{Source, Subject, latest_and_peak};
+    use plancia_core::prometheus::{Login, Range, Source, Subject, latest_and_peak};
+    let open = Login::None;
     let server = FakeApiServer::start(Behaviour::default().with_prometheus("monitoring", "kps-prometheus")).await;
     let session = connect(&server).await;
     let source = session.find_prometheus().await.unwrap().expect("a Prometheus");
     assert_eq!(source.label(), "monitoring/kps-prometheus:9090");
 
     let now = 1_800_000_000;
-    let usage = session.usage_history(&source, &Subject::Cluster, 24, now).await.unwrap();
+    let usage = session.usage_history(&source, &open, &Subject::Cluster, Range::Day, now).await.unwrap();
     assert_eq!(usage.span(), 24 * 3600, "a whole day");
     assert_eq!(usage.cpu.len(), 289, "a reading every five minutes");
     assert_eq!(usage.cpu.last().unwrap().0, now);
+    assert_eq!((usage.range, usage.start, usage.end), (Range::Day, now - 24 * 3600, now));
+    // Every range comes back whole, in about as many readings.
+    for (range, readings) in [(Range::Hour, 241), (Range::SixHours, 361), (Range::Week, 337)] {
+        let usage = session.usage_history(&source, &open, &Subject::Cluster, range, now).await.unwrap();
+        assert_eq!((usage.span(), usage.cpu.len()), (range.seconds(), readings), "{range:?}");
+    }
+    // A week's CPU is a rate over the half hour between two readings.
+    assert!(server.requests().iter().any(|request| request.contains("step=1800") && request.contains("%5B1800s%5D")));
     let (latest, peak) = latest_and_peak(&usage.memory).unwrap();
     assert!(latest == peak && latest > 1e9, "memory grew to {latest}");
     assert!(server.requests().iter().any(|request| {
@@ -393,12 +402,12 @@ async fn prometheus_is_found_and_gives_a_day_of_history() {
 
     // Nothing matches: an empty history. A refusal: Prometheus's words.
     let nobody = Subject::Pod(ObjKey::new(Some("shop"), "nothing-here"));
-    assert!(session.usage_history(&source, &nobody, 24, now).await.unwrap().is_empty());
-    let refused = session.prometheus_range(&source, "refused(", now - 60, now, 15).await.unwrap_err();
+    assert!(session.usage_history(&source, &open, &nobody, Range::Day, now).await.unwrap().is_empty());
+    let refused = session.prometheus_range(&source, &open, "refused(", now - 60, now, 15).await.unwrap_err();
     assert_eq!(refused, "parse error");
     // Where it is not, that is said.
     let elsewhere = Source::parse("monitoring/other:9090").unwrap();
-    let missing = session.prometheus_range(&elsewhere, "up", now - 60, now, 15).await.unwrap_err();
+    let missing = session.prometheus_range(&elsewhere, &open, "up", now - 60, now, 15).await.unwrap_err();
     assert_eq!(missing, "Prometheus is not where it was looked for");
 
     // A cluster without one finds none.
@@ -426,4 +435,96 @@ async fn one_object_is_followed_by_its_name() {
         requests.iter().any(|r| r.contains("/api/v1/namespaces?") && r.contains("fieldSelector=metadata.name%3Dshop")),
         "{requests:?}"
     );
+}
+
+/// A Prometheus that answers on its own port and wants a login: the
+/// range queries it gets, the `Authorization` header of each, and what
+/// it answers (the history only to `wanted`).
+async fn guarded_prometheus(wanted: &'static str) -> (String, Arc<std::sync::Mutex<Vec<Option<String>>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let logins = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let logins = logins.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(read) if read > 0 => head.extend_from_slice(&chunk[..read]),
+                        _ => return,
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let login = head
+                    .lines()
+                    .find_map(|line| line.to_ascii_lowercase().starts_with("authorization:").then(|| line[14..].trim()))
+                    .map(str::to_string);
+                let (status, body) = match login.as_deref() == Some(wanted) {
+                    true => {
+                        let values = json!([[1_800_000_000, "0.5"], [1_800_000_015, "0.75"]]);
+                        let result = json!([{"metric": {}, "values": values}]);
+                        ("200 OK", json!({"status": "success", "data": {"result": result}}).to_string())
+                    }
+                    false => ("401 Unauthorized", "<html><h1>401 Authorization Required</h1></html>".to_string()),
+                };
+                logins.lock().unwrap().push(login);
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (address, seen)
+}
+
+/// A Prometheus at an address that wants a login gets it, and says so
+/// when it is wrong or missing. One inside the cluster, asked through the
+/// API server, is never sent it.
+#[tokio::test]
+async fn a_login_goes_to_a_prometheus_at_an_address_and_only_there() {
+    use plancia_core::prometheus::{Login, Range, Secret, Source, Subject};
+    let server = FakeApiServer::start(Behaviour::default().with_prometheus("monitoring", "prometheus")).await;
+    let session = connect(&server).await;
+    let now = 1_800_000_015;
+
+    // Basic: the example of RFC 7617.
+    let basic = Login::Basic { username: "Aladdin".into(), password: Secret::new("open sesame") };
+    let (address, seen) = guarded_prometheus("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==").await;
+    let source = Source::parse(&address).unwrap();
+    let series = session.prometheus_range(&source, &basic, "up", now - 15, now, 15).await.unwrap();
+    assert_eq!(series, vec![(1_800_000_000, 0.5), (1_800_000_015, 0.75)]);
+    let usage = session.usage_history(&source, &basic, &Subject::Cluster, Range::Hour, now).await.unwrap();
+    assert_eq!(usage.memory.len(), 2);
+    // A wrong password and no login at all are told apart.
+    let wrong = Login::Basic { username: "Aladdin".into(), password: Secret::new("open barley") };
+    let refused = session.prometheus_range(&source, &wrong, "up", now - 15, now, 15).await.unwrap_err();
+    assert_eq!(refused, "Prometheus refused the login");
+    let refused = session.usage_history(&source, &wrong, &Subject::Cluster, Range::Day, now).await.unwrap_err();
+    assert_eq!(refused, "Prometheus refused the login");
+    let asked = session.prometheus_range(&source, &Login::None, "up", now - 15, now, 15).await.unwrap_err();
+    assert!(asked.starts_with("Prometheus asks for a login"), "{asked}");
+    assert!(!refused.contains("barley") && !asked.contains("html"));
+    assert_eq!(seen.lock().unwrap().last(), Some(&None), "no login, no header");
+
+    // A token.
+    let (address, _) = guarded_prometheus("Bearer tok-123").await;
+    let source = Source::parse(&address).unwrap();
+    let bearer = Login::Bearer { token: Secret::new("tok-123") };
+    assert_eq!(session.prometheus_range(&source, &bearer, "up", now - 15, now, 15).await.unwrap().len(), 2);
+    let refused = session.prometheus_range(&source, &basic, "up", now - 15, now, 15).await.unwrap_err();
+    assert_eq!(refused, "Prometheus refused the login");
+
+    // Through the API server the login stays here: the request is made
+    // as the kubeconfig says, and answered.
+    let inside = session.find_prometheus().await.unwrap().expect("a Prometheus");
+    let usage = session.usage_history(&inside, &basic, &Subject::Cluster, Range::Hour, now).await.unwrap();
+    assert_eq!(usage.cpu.len(), 241);
+    assert!(!server.logins().iter().any(|login| login.contains("QWxhZGRpbjpvcGVuIHNlc2FtZQ")));
 }

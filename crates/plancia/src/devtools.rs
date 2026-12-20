@@ -38,6 +38,8 @@
 //!   list and shows that tab of its side panel, or asks Argo CD for that
 //!   as the buttons do (a sync is confirmed as the dialog offers it);
 //!   `PLANCIA_WAIT` then says when the picture is taken.
+//! - `PLANCIA_RANGE=1h|6h|24h|7d` starts with that range chosen for the
+//!   charts of Prometheus.
 //! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
 //!   all of that has happened (or, without `PLANCIA_SHOW`, once the first
 //!   cluster tab has connected), then exits.
@@ -64,6 +66,12 @@ pub fn settled() -> Task<Message> {
 /// chrome, so a screenshot can show it.
 pub fn boot(_app: &mut crate::app::App) {
     #[cfg(feature = "screenshot")]
+    if let Ok(range) = std::env::var("PLANCIA_RANGE") {
+        use plancia_core::prometheus::Range;
+        let chosen = Range::ALL.into_iter().find(|candidate| candidate.label().replace(' ', "") == range);
+        _app.usage_range = chosen.unwrap_or_default();
+    }
+    #[cfg(feature = "screenshot")]
     if let Ok(what) = std::env::var("PLANCIA_OPEN") {
         use crate::app::Dialog;
         match what.split_once(':') {
@@ -77,6 +85,7 @@ pub fn boot(_app: &mut crate::app::App) {
                     favourite: false,
                     full: kind == "cluster-settings",
                     prometheus: String::new(),
+                    login: Default::default(),
                 });
             }
             Some(("remove", context)) => {

@@ -2530,6 +2530,15 @@ impl Browser {
         Some((detail.kind.clone(), detail.key.clone(), subject))
     }
 
+    /// The history of the object in the side panel is to be read again:
+    /// the range changed, or where Prometheus is. What it shows stays
+    /// until the new one arrives.
+    pub fn usage_again(&mut self) {
+        if let Some(detail) = &mut self.detail {
+            detail.usage_asked = false;
+        }
+    }
+
     /// The history of the object in the side panel arrived.
     pub fn usage_loaded(
         &mut self,
