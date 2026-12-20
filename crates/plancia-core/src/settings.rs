@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::forward::SavedForward;
 use crate::logs::pattern::{Highlight, SavedSearch};
 use crate::prometheus::Login;
 
@@ -95,6 +96,15 @@ pub struct ClusterPrometheus {
     pub kubeconfig: PathBuf,
     pub context: String,
     pub source: String,
+}
+
+/// The port-forwards kept for a cluster, in the order they were saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterForwards {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    #[serde(default)]
+    pub forwards: Vec<SavedForward>,
 }
 
 /// How careful Plancia is with a cluster: the clusters the user marked
@@ -280,6 +290,9 @@ pub struct Settings {
     /// Where Prometheus is, for each cluster where the user said.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub prometheus: Vec<ClusterPrometheus>,
+    /// The port-forwards saved for each cluster that has some.
+    #[serde(rename = "port-forwards", skip_serializing_if = "Vec::is_empty")]
+    pub port_forwards: Vec<ClusterForwards>,
     /// The clusters that are protected or read-only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guards: Vec<ClusterGuard>,
@@ -318,6 +331,7 @@ impl Default for Settings {
             cluster_order: Vec::new(),
             namespaces: Vec::new(),
             prometheus: Vec::new(),
+            port_forwards: Vec::new(),
             guards: Vec::new(),
             columns: BTreeMap::new(),
             log_highlights: Vec::new(),
@@ -503,6 +517,32 @@ impl Settings {
                 context: context.to_string(),
                 source: source.to_string(),
             });
+        }
+        true
+    }
+
+    /// The port-forwards saved for a cluster.
+    pub fn forwards_of(&self, kubeconfig: &Path, context: &str) -> &[SavedForward] {
+        let found = self.port_forwards.iter().find(|f| f.kubeconfig == kubeconfig && f.context == context);
+        found.map(|f| f.forwards.as_slice()).unwrap_or_default()
+    }
+
+    /// Keep these port-forwards for a cluster; none forgets the cluster's
+    /// entry. Returns `false` if nothing changed.
+    pub fn set_forwards(&mut self, kubeconfig: &Path, context: &str, forwards: Vec<SavedForward>) -> bool {
+        if self.forwards_of(kubeconfig, context) == forwards {
+            return false;
+        }
+        let at = self.port_forwards.iter().position(|f| f.kubeconfig == kubeconfig && f.context == context);
+        match (at, forwards.is_empty()) {
+            (Some(at), true) => drop(self.port_forwards.remove(at)),
+            (Some(at), false) => self.port_forwards[at].forwards = forwards,
+            (None, true) => return false,
+            (None, false) => self.port_forwards.push(ClusterForwards {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                forwards,
+            }),
         }
         true
     }

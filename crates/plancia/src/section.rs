@@ -22,10 +22,13 @@ pub enum Section {
     AccessControl,
     CustomResources,
     Automations,
+    /// The port-forwards of the cluster. It is not an entry of its own in
+    /// the left menu: it shows inside the Network group, after its kinds.
+    PortForwards,
 }
 
 impl Section {
-    pub const ALL: [Section; 17] = [
+    pub const ALL: [Section; 18] = [
         Section::Cluster,
         Section::Nodes,
         Section::Workloads,
@@ -43,6 +46,7 @@ impl Section {
         Section::AccessControl,
         Section::CustomResources,
         Section::Automations,
+        Section::PortForwards,
     ];
 
     pub fn label(self) -> &'static str {
@@ -64,6 +68,22 @@ impl Section {
             Section::AccessControl => "Access Control",
             Section::CustomResources => "Custom Resources",
             Section::Automations => "Automations",
+            Section::PortForwards => "Port forwards",
+        }
+    }
+
+    /// The group of the left menu the section shows in, for a section
+    /// that is an entry of another one's group.
+    pub fn inside(self) -> Option<Section> {
+        (self == Section::PortForwards).then_some(Section::Network)
+    }
+
+    /// The sections that show as entries of this one's group, after its
+    /// kinds.
+    pub fn extras(self) -> &'static [Section] {
+        match self {
+            Section::Network => &[Section::PortForwards],
+            _ => &[],
         }
     }
 
@@ -87,6 +107,7 @@ impl Section {
             Section::AccessControl => "access-control",
             Section::CustomResources => "custom-resources",
             Section::Automations => "automations",
+            Section::PortForwards => "port-forwards",
         }
     }
 
@@ -139,7 +160,10 @@ impl Section {
     /// the list of the chosen one.
     pub fn browses(self) -> bool {
         self.planned().is_none()
-            && !matches!(self, Section::Cluster | Section::Helm | Section::ArgoCd | Section::Automations)
+            && !matches!(
+                self,
+                Section::Cluster | Section::Helm | Section::ArgoCd | Section::Automations | Section::PortForwards
+            )
     }
 
     /// The built-in kinds a section lists, as `(group, kind, label)`, in

@@ -215,8 +215,28 @@ cluster has Prometheus.
 - Both open as tabs of the dock under the page and stay open while you
   look at something else. Ctrl+W closes the tab on screen (Ctrl+Shift+W
   while typing in a shell), Ctrl+PageUp and Ctrl+PageDown move between tabs.
-- **Forward** in a pod's side panel forwards one of its ports to this
-  computer, and lists the forwards that are running.
+- **Forward** in the side panel of a pod or of a Service forwards one of
+  its ports to this computer, on a free local port that only this computer
+  can reach. While it runs, the port shows its local address with buttons
+  to open it in the browser, to stop it and to save it. A forward to a
+  Service goes to one of its ready pods.
+- **Port forwards**, under Network in the left menu, lists every forward
+  of the cluster, saved or running: its target, its local address, how it
+  stands (Active, Starting, Retrying, Failed with the reason, Stopped) and
+  whether it starts by itself. The buttons act on the selected row: Start
+  or Stop, Open in browser, Copy address, Save, Edit, Delete. With the
+  keyboard in the list: Up and Down move, Enter opens the forward in the
+  browser (or starts it), Space starts or stops it, Delete deletes it.
+- **A saved forward** starts by itself every time the cluster connects,
+  unless you turn that off in Edit. Edit also gives it a name, a fixed
+  local port, and says whether the browser opens it as http or https
+  (https is assumed for port 443, ports ending in 443 such as 8443, and
+  ports named https). A fixed local port is the only one tried: when
+  another program has it, the forward shows Failed and says so.
+- A forward whose pod goes away keeps its local port, waits (1 second,
+  then twice as long each time, 30 seconds at most) and looks for a pod
+  again; meanwhile it shows Retrying. Forwards stop when the cluster is
+  disconnected or its tab is closed.
 
 ### The log viewer
 
@@ -401,7 +421,7 @@ On this computer it keeps, under `~/.config/plancia/`:
 
 | File or folder | What |
 |---|---|
-| `settings.toml` | The settings, with the highlights and the saved searches of logs |
+| `settings.toml` | The settings, with the highlights and the saved searches of logs, and the saved port forwards of each cluster |
 | `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `runs/` | The records of the last 200 runs of automations |

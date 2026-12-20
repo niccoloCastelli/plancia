@@ -45,6 +45,10 @@ impl App {
     pub(crate) fn sidebar_nodes(&self, tab: &ClusterTab) -> Vec<NavNode<Message>> {
         Self::sections(tab)
             .into_iter()
+            // A section that shows inside another one's group has no
+            // entry of its own. Those come last, so the positions of the
+            // others are the positions of the entries.
+            .filter(|section| section.inside().is_none())
             .map(|section| {
                 if section.is_group() {
                     NavNode::Group(self.sidebar_group(tab, section))
@@ -93,12 +97,13 @@ impl App {
     fn sidebar_group(&self, tab: &ClusterTab, section: Section) -> NavGroup<Message> {
         let open = self.settings.is_sidebar_open(section.key());
         let current = (section == tab.section).then(|| tab.browser.current_kind()).flatten();
+        let holds = section == tab.section || tab.section.inside() == Some(section);
         let mut children = Vec::new();
         match &tab.browser.api {
             // A closed group only needs to know that it holds the selection.
             _ if !open => {
-                if section == tab.section {
-                    let on_press = Message::SelectSection(tab.id, section);
+                if holds {
+                    let on_press = Message::SelectSection(tab.id, tab.section);
                     children.push(NavChild::Item(NavLeaf::new(section.label(), None, true, on_press)));
                 }
             }
@@ -146,6 +151,22 @@ impl App {
                     // The same icons as when the cluster answers.
                     children.push(NavChild::Item(NavLeaf::new(*label, icon_of(kind, false), false, on_press)));
                 }
+            }
+        }
+        // The views that are not kinds, after the kinds: they are there
+        // whatever the cluster serves.
+        if open {
+            for extra in section.extras() {
+                let mut leaf = NavLeaf::new(
+                    extra.label(),
+                    section_icon(*extra),
+                    *extra == tab.section,
+                    Message::SelectSection(tab.id, *extra),
+                );
+                if *extra == Section::PortForwards {
+                    leaf.count = Some(tab.forwards.running().count()).filter(|count| *count > 0);
+                }
+                children.push(NavChild::Item(leaf));
             }
         }
         NavGroup {

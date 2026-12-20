@@ -322,6 +322,7 @@ impl App {
             || self.active_tab().is_some_and(|tab| {
                 tab.browser.popup_open()
                     || tab.browser.ask.is_some()
+                    || tab.forwards.ask.is_some()
                     || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
                     || tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())
                     || tab.automations.ask.is_some()
@@ -388,6 +389,12 @@ impl App {
                     MenuItem::action(label, Message::OpenKind(tab.id, section, kind)).with_icon(icon).check(checked),
                 );
             }
+        }
+        // The views of the group that are not kinds.
+        for extra in section.extras() {
+            let icon = crate::icons::section_icon(*extra);
+            let go = Message::SelectSection(tab.id, *extra);
+            items.push(MenuItem::action(extra.label(), go).with_icon(icon).check(*extra == tab.section));
         }
         items
     }
@@ -462,6 +469,9 @@ impl App {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.helm_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.forwards_dialog(tab)) {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.argo_dialog(tab)) {
@@ -813,6 +823,10 @@ impl App {
                         regions.push(SIDE_PANEL);
                     }
                 }
+                // The list of port-forwards, while it has rows.
+                if tab.section == Section::PortForwards && !tab.forwards.entries.is_empty() {
+                    regions.push(TABLE);
+                }
                 // The pod honeycomb, where one shows with pods in it.
                 if self.pod_comb_on_screen().is_some_and(|pods| !pods.is_empty()) {
                     regions.push(POD_COMB);
@@ -882,6 +896,8 @@ impl App {
             Some("shortcuts")
         } else if self.active_tab().is_some_and(|tab| tab.browser.ask.is_some()) {
             Some("ask")
+        } else if self.active_tab().is_some_and(|tab| tab.forwards.ask.is_some()) {
+            Some("forwards-ask")
         } else if self.active_tab().is_some_and(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
             Some("helm-ask")
         } else if self.active_tab().is_some_and(|tab| tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())) {
@@ -1298,6 +1314,11 @@ impl App {
             let answer = |event| Message::Browse(tab.id, Action::Ask(event));
             return Some((vec![answer(AskEvent::Cancel), answer(AskEvent::Confirm)], 0));
         }
+        // A dialog of the port-forwards: Cancel, then the action.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.forwards.ask.is_some()) {
+            let answer = |event| Message::Forwards(tab.id, event);
+            return Some((vec![answer(crate::forwards::Event::Cancel), answer(crate::forwards::Event::Confirm)], 0));
+        }
         // A question of the Helm section: Cancel, then the action.
         if let Some(tab) = self.active_tab().filter(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
             let answer = |event| Message::Helm(tab.id, event);
@@ -1382,6 +1403,7 @@ impl App {
                     && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
                 {
                     tab.browser.ask = None;
+                    tab.forwards.ask = None;
                     if let Some(helm) = &mut tab.helm {
                         helm.ask = None;
                     }
@@ -1477,6 +1499,9 @@ impl App {
     /// no text field took it; plain letters and the slash arrive untouched.
     fn key_in_region(&mut self, region: plancia_ui::focus::Region, key: &Key, modifiers: Modifiers) -> Task<Message> {
         match region {
+            _ if region == TABLE && self.active_tab().is_some_and(|tab| tab.section == Section::PortForwards) => {
+                self.key_in_forwards(key)
+            }
             _ if region == TABLE || region == SIDE_PANEL => self.key_in_browser_region(region, key, modifiers),
             _ if region == DOCK => self.key_in_dock(key),
             _ => Task::none(),

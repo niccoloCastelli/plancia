@@ -3,8 +3,9 @@
 //! the kubeconfig in use, and they change that cluster: point them at a
 //! throwaway one (k3s in a container, kind, minikube) that has a
 //! Deployment `web` in `default` whose pods serve HTTP on port 8080 from a
-//! container `main`, a ConfigMap `settings` with `mode: slow`, and a
-//! CronJob `tick`.
+//! container `main`, at least two of them, a Service `web` whose port 80
+//! leads to that port by its name, a ConfigMap `settings` with
+//! `mode: slow`, and a CronJob `tick`.
 
 use std::time::Duration;
 
@@ -136,4 +137,78 @@ async fn live_operations_and_yaml() {
     assert_eq!(session.fetch(&nodes, &node).await.unwrap().data["spec"]["unschedulable"], true);
     session.operate(&Operation::Cordon(false), &nodes, &node).await.expect("uncordon");
     web_pod(&session).await;
+}
+
+/// One HTTP request through a local port; what came back.
+async fn get(local: u16) -> String {
+    let Ok(mut connection) = tokio::net::TcpStream::connect(("127.0.0.1", local)).await else { return String::new() };
+    if connection.write_all(b"GET /index.html HTTP/1.0\r\n\r\n").await.is_err() {
+        return String::new();
+    }
+    let mut answer = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), connection.read_to_string(&mut answer)).await;
+    answer
+}
+
+/// A forward to the Service `web` (port 80, to the pods' port by name)
+/// finds a ready pod, refuses a local port that is taken, and when its
+/// pod is deleted says so, waits and carries to another pod on the same
+/// local port.
+#[tokio::test]
+async fn live_a_forward_to_a_service_follows_its_pods() {
+    use k8s_openapi::api::core::v1::Pod;
+    use kube::api::{Api, DeleteParams};
+    use plancia_core::forward::{Status, Target};
+    let Some(session) = session().await else { return };
+    web_pod(&session).await;
+    let target = Target::service("default", "web");
+    let forward = session.forward_to(&target, 80, 0).await.expect("a forward");
+    let mut updates = Box::pin(forward.updates());
+    let first = eventually("the forward to find a pod", async || match forward.status() {
+        Status::Active { pod } => Some(pod),
+        _ => None,
+    })
+    .await;
+    assert!(get(forward.local()).await.contains("hello-from-plancia"), "the Service answers through {first}");
+
+    // The local port is taken now: a second forward on it fails, with the
+    // reason, and takes no other port.
+    let taken = session.forward_to(&target, 80, forward.local()).await.unwrap_err().to_string();
+    assert!(taken.contains(&format!("the local port {} is already in use", forward.local())), "{taken}");
+
+    // Its pod goes away: the forward notices on the next connection, or
+    // at its next look at the pod, and comes back through another pod.
+    let pods: Api<Pod> = Api::namespaced(session.client().clone(), "default");
+    pods.delete(&first, &DeleteParams::default().grace_period(0)).await.expect("delete the pod");
+    let mut waited = false;
+    let second = eventually("the forward to find another pod", async || {
+        let _ = get(forward.local()).await;
+        match forward.status() {
+            Status::Retrying { .. } => {
+                waited = true;
+                None
+            }
+            Status::Active { pod } if pod != first => Some(pod),
+            _ => None,
+        }
+    })
+    .await;
+    assert!(get(forward.local()).await.contains("hello-from-plancia"), "the Service answers through {second}");
+    // The changes were reported in order: it waited, then it was active.
+    let mut seen = Vec::new();
+    while let Ok(Some(status)) = tokio::time::timeout(Duration::from_millis(200), updates.next()).await {
+        seen.push(status);
+    }
+    assert!(waited || seen.iter().any(|status| matches!(status, Status::Retrying { .. })), "{seen:?}");
+    assert_eq!(seen.last(), Some(&Status::Active { pod: second }), "{seen:?}");
+
+    // A pod that is not there: the forward holds its port and keeps trying.
+    let missing = session.forward_to(&Target::pod("default", "no-such-pod"), 8080, 0).await.expect("the port");
+    let reason = eventually("the forward to say why it waits", async || match missing.status() {
+        Status::Retrying { reason, .. } => Some(reason),
+        _ => None,
+    })
+    .await;
+    assert_eq!(reason, "the pod no-such-pod is not there");
+    assert_eq!(get(missing.local()).await, "", "a connection is closed at once");
 }

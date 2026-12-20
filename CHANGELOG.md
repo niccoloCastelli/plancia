@@ -45,6 +45,15 @@
   the whole cluster, and a pending pod is not a failing one. From the
   cluster bar, View > Fleet, the command palette or Ctrl+Shift+F; the
   name and each figure lead into the cluster.
+- Port forwards can be saved for a cluster and start by themselves every
+  time it connects. The new Port forwards view, under Network, lists the
+  saved and the running ones with their state, and starts, stops, edits
+  and deletes them.
+- A port can be forwarded from a Service as well as from a pod; a forward
+  to a Service finds a ready pod, and a forward whose pod goes away waits
+  and finds another, on the same local port.
+- A forward can have a fixed local port and a name, and opens in the
+  browser as http or https.
 
 ## 1.0.2
 
