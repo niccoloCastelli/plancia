@@ -2311,7 +2311,8 @@ impl App {
                 let Some(open) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.dock.tab(dock)) else {
                     return Task::none();
                 };
-                let name = plancia_core::logs::export::file_name(&open.title, plancia_core::logs::now());
+                let zone = plancia_core::logs::Zone::local();
+                let name = plancia_core::logs::export::file_name(&open.title, plancia_core::logs::now(), &zone);
                 Task::perform(
                     async move {
                         let mut dialog = rfd::AsyncFileDialog::new()

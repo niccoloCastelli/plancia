@@ -77,7 +77,7 @@ fn a_log_is_read_for_the_range_chosen_in_its_column() {
     // by its look, and the status line under the log says it.
     drive(&mut app, |ui| ui.click("Range").map(drop));
     assert_eq!(front_log(&app, id).panel, Some(Panel::Range));
-    shows(&app, &["Last 5 minutes", "Last 15 minutes", "Last hour", "Last 24 hours", "Everything", "Between, in UTC"]);
+    shows(&app, &["Last 5 minutes", "Last 15 minutes", "Last hour", "Last 24 hours", "Everything", "Between"]);
     drive(&mut app, |ui| ui.click("Last 15 minutes").map(drop));
     assert_eq!((front_log(&app, id).range.clone(), front_log(&app, id).total()), (LogRange::Last(900), 0));
     read_front_log(&runtime, &mut app, id);
@@ -109,7 +109,7 @@ fn a_log_is_read_for_the_range_chosen_in_its_column() {
     shows(&app, &["main, ended \u{b7} 2 lines \u{b7} From 2026-12-01 10:01:00 to 10:02:30"]);
     // The column closes on its button.
     log(&runtime, &mut app, id, Event::ClosePanel);
-    hides(&app, &["Between, in UTC"]);
+    hides(&app, &["Between"]);
 }
 
 /// Lines that are JSON objects show as their fields; the column lists

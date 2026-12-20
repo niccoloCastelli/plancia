@@ -1495,7 +1495,7 @@ fn marks_and_grounds_change_how_a_line_looks_not_what_it_is() -> Result<(), Erro
             Mark { range: 4..400, color: Some(T::SyntaxKey), ground: Some(T::InfoSoft) },
         ];
         Line {
-            clock: Some("10:00:00"),
+            clock: Some("10:00:00".into()),
             source: None,
             text: text.into(),
             marks: if at == 1 { Vec::new() } else { marks },

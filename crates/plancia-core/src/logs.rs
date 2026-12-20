@@ -76,9 +76,13 @@ impl Range {
     ];
 
     /// The range in words: "Last 500 lines", "Last 15 minutes",
-    /// "From 2026-12-01 10:00:00 to 10:05:00".
-    pub fn label(&self) -> String {
-        let said = |moment: &str| moment.trim_end_matches('Z').replace('T', " ");
+    /// "From 2026-12-01 10:00:00 to 10:05:00", its moments as the
+    /// clocks of `zone` show them.
+    pub fn label(&self, zone: &Zone) -> String {
+        let said = |moment: &str| match moment.parse::<jiff::Timestamp>() {
+            Ok(at) => at.to_zoned(zone.0.clone()).strftime("%Y-%m-%d %H:%M:%S").to_string(),
+            Err(_) => moment.trim_end_matches('Z').replace('T', " "),
+        };
         match self {
             Range::Tail(lines) => format!("Last {lines} lines"),
             Range::Last(seconds) => match seconds {
@@ -117,42 +121,85 @@ impl Range {
     }
 }
 
-/// A moment as a person types it, in UTC, as the times of a log are:
-/// `10:05` or `10:05:30` of the day `today` (`2026-12-01`), a day alone
-/// for its midnight, or a day and a time with a space or a `T` between
-/// them. The answer is `2026-12-01T10:05:00Z`; the error says what is
-/// accepted.
-pub fn moment(typed: &str, today: &str) -> Result<String, String> {
+/// The time zone the times of a log are shown and typed in: the one of
+/// this computer, unless a test says another.
+#[derive(Debug, Clone)]
+pub struct Zone(jiff::tz::TimeZone);
+
+impl Zone {
+    /// The time zone of this computer.
+    pub fn local() -> Self {
+        Self(jiff::tz::TimeZone::system())
+    }
+
+    pub fn utc() -> Self {
+        Self(jiff::tz::TimeZone::UTC)
+    }
+
+    /// A zone so many hours east of UTC all year.
+    pub fn fixed(hours: i8) -> Self {
+        Self(jiff::tz::TimeZone::fixed(jiff::tz::offset(hours)))
+    }
+
+    /// The zone of this name in the time zone database, `Europe/Rome`.
+    pub fn named(name: &str) -> Option<Self> {
+        jiff::tz::TimeZone::get(name).ok().map(Self)
+    }
+}
+
+/// A moment in time, as the clock of this computer gives it.
+pub type Moment = jiff::Timestamp;
+
+/// A moment as a person types it, by the clocks of `zone`: `10:05` or
+/// `10:05:30` of the day it is at `now`, a day alone for its midnight,
+/// or a day and a time with a space or a `T` between them. A moment
+/// written whole with its offset, `2026-12-01T10:05:00+01:00` or with a
+/// `Z`, is taken as it says. The answer is in UTC, as the API server is
+/// asked: `2026-12-01T09:05:00Z`; the error says what is accepted.
+///
+/// Where the clocks go back, an hour comes twice: a start is then the
+/// first time it came and an end (`end`) the second, so a range covers
+/// both. Where they go forward, an hour does not come at all, and a
+/// time in it is refused.
+pub fn moment(typed: &str, now: Moment, zone: &Zone, end: bool) -> Result<String, String> {
     const HELP: &str =
         "Write a time as 10:05 or 10:05:30, with the day before it if it is not today: 2026-12-01 10:05.";
-    let typed = typed.trim().trim_end_matches(['Z', 'z']);
+    let utc = |at: jiff::Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let typed = typed.trim();
+    // Whole, with its offset: it says itself where it is.
+    if let Ok(at) = typed.parse::<jiff::Timestamp>() {
+        return Ok(utc(at));
+    }
+    let today = now.to_zoned(zone.0.clone()).strftime("%Y-%m-%d").to_string();
     let (day, time) = match typed.split_once([' ', 'T', 't']) {
         Some((day, time)) => (day.trim(), time.trim()),
-        None if typed.contains(':') => (today, typed),
+        None if typed.contains(':') => (today.as_str(), typed),
         None => (typed, "00:00:00"),
     };
     let time = match time.split(':').count() {
         2 => format!("{time}:00"),
         _ => time.to_string(),
     };
-    let whole = format!("{day}T{time}Z");
+    let whole = format!("{day}T{time}");
     // Fractions of a second are not asked of anybody.
-    let exact =
-        whole.len() == 20 && whole.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'T' | b'Z'));
-    match whole.parse::<jiff::Timestamp>() {
-        Ok(_) if exact => Ok(whole),
-        _ => Err(HELP.to_string()),
+    let exact = whole.len() == 19 && whole.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'T'));
+    let Some(civil) = whole.parse::<jiff::civil::DateTime>().ok().filter(|_| exact) else {
+        return Err(HELP.to_string());
+    };
+    let placed = zone.0.to_ambiguous_zoned(civil);
+    if matches!(placed.offset(), jiff::tz::AmbiguousOffset::Gap { .. }) {
+        return Err(format!(
+            "There was no {} on {day}: the clocks went forward over it.",
+            time.strip_suffix(":00").unwrap_or(&time)
+        ));
     }
+    let placed = if end { placed.later() } else { placed.earlier() };
+    placed.map(|at| utc(at.timestamp())).map_err(|_| HELP.to_string())
 }
 
 /// The moment it is now.
-pub fn now() -> jiff::Timestamp {
+pub fn now() -> Moment {
     jiff::Timestamp::now()
-}
-
-/// The day it is now in UTC, as `2026-12-01`.
-pub fn today() -> String {
-    jiff::Timestamp::now().strftime("%Y-%m-%d").to_string()
 }
 
 /// A line of a log: when the container runtime received it, and its text.
@@ -176,9 +223,22 @@ impl LogLine {
         }
     }
 
-    /// The time of day, to the second: `10:00:00`.
+    /// The time of day in UTC, to the second: `10:00:00`.
     pub fn clock(&self) -> &str {
         self.time.get(11..19).unwrap_or_default()
+    }
+
+    /// The time of day by the clocks of `zone`, to the second; none for
+    /// a line without a time. A time that cannot be read shows as the
+    /// server wrote it.
+    pub fn clock_in(&self, zone: &Zone) -> Option<String> {
+        if self.time.is_empty() {
+            return None;
+        }
+        Some(match self.time.parse::<jiff::Timestamp>() {
+            Ok(at) => at.to_zoned(zone.0.clone()).strftime("%H:%M:%S").to_string(),
+            Err(_) => self.clock().to_string(),
+        })
     }
 
     /// The moment to the second, `2026-12-01T10:00:00`: two of them
@@ -268,24 +328,69 @@ mod tests {
         assert_eq!(LogLine::parse("2026-12-01T10:00:00Z").text, "2026-12-01T10:00:00Z");
         assert_eq!(LogLine::parse("2026-12-01T10:00:00Z ").text, "");
         assert_eq!(line.second(), "2026-12-01T10:00:00");
+        // By the clocks of a zone; a line without a time has none.
+        assert_eq!(line.clock_in(&Zone::utc()).as_deref(), Some("10:00:00"));
+        assert_eq!(line.clock_in(&Zone::fixed(1)).as_deref(), Some("11:00:00"));
+        assert_eq!(LogLine::parse("2026-12-01T23:30:00Z late").clock_in(&Zone::fixed(1)).as_deref(), Some("00:30:00"));
+        assert_eq!(plain.clock_in(&Zone::utc()), None);
     }
 
     #[test]
-    fn a_moment_is_read_as_it_is_typed() {
-        let today = "2026-12-01";
-        assert_eq!(moment("10:05", today).as_deref(), Ok("2026-12-01T10:05:00Z"));
-        assert_eq!(moment(" 10:05:30 ", today).as_deref(), Ok("2026-12-01T10:05:30Z"));
-        assert_eq!(moment("2026-11-30 23:59", today).as_deref(), Ok("2026-11-30T23:59:00Z"));
-        assert_eq!(moment("2026-11-30T23:59:10Z", today).as_deref(), Ok("2026-11-30T23:59:10Z"));
-        assert_eq!(moment("2026-11-30", today).as_deref(), Ok("2026-11-30T00:00:00Z"));
+    fn a_moment_is_read_as_it_is_typed_by_the_clocks_of_the_zone() {
+        let now: Moment = "2026-12-01T12:00:00Z".parse().unwrap();
+        let utc = Zone::utc();
+        assert_eq!(moment("10:05", now, &utc, false).as_deref(), Ok("2026-12-01T10:05:00Z"));
+        assert_eq!(moment(" 10:05:30 ", now, &utc, false).as_deref(), Ok("2026-12-01T10:05:30Z"));
+        assert_eq!(moment("2026-11-30 23:59", now, &utc, false).as_deref(), Ok("2026-11-30T23:59:00Z"));
+        assert_eq!(moment("2026-11-30", now, &utc, false).as_deref(), Ok("2026-11-30T00:00:00Z"));
         for wrong in ["", "soon", "25:00", "10:61", "2026-13-01 10:00", "2026-02-30", "10", "10:05:30.5", "1:5"] {
-            assert!(moment(wrong, today).is_err(), "{wrong}");
+            assert!(moment(wrong, now, &utc, false).is_err(), "{wrong}");
         }
+
+        // An hour east of UTC the same words are an hour earlier there.
+        let east = Zone::fixed(1);
+        assert_eq!(moment("10:05", now, &east, false).as_deref(), Ok("2026-12-01T09:05:00Z"));
+        assert_eq!(moment("2026-11-30 00:30", now, &east, false).as_deref(), Ok("2026-11-29T23:30:00Z"));
+        // Today is the day it is there: at 23:30 UTC it is already tomorrow.
+        let late: Moment = "2026-12-01T23:30:00Z".parse().unwrap();
+        assert_eq!(moment("00:15", late, &east, false).as_deref(), Ok("2026-12-01T23:15:00Z"));
+        assert_eq!(moment("00:15", late, &utc, false).as_deref(), Ok("2026-12-01T00:15:00Z"));
+        // Written whole with its offset, a moment is taken as it says.
+        assert_eq!(moment("2026-11-30T23:59:10Z", now, &east, false).as_deref(), Ok("2026-11-30T23:59:10Z"));
+        assert_eq!(moment("2026-12-01T10:05:00+05:00", now, &east, false).as_deref(), Ok("2026-12-01T05:05:00Z"));
+        assert_eq!(moment("2026-12-01T10:05:00.75-02:00", now, &east, true).as_deref(), Ok("2026-12-01T12:05:00Z"));
+    }
+
+    #[test]
+    fn a_moment_where_the_clocks_change_is_the_wider_one_or_refused() {
+        // Without the time zone database there is nothing to try.
+        let Some(rome) = Zone::named("Europe/Rome") else { return };
+        let now: Moment = "2026-12-01T12:00:00Z".parse().unwrap();
+        // Summer: two hours east.
+        assert_eq!(moment("2026-07-01 10:00", now, &rome, false).as_deref(), Ok("2026-07-01T08:00:00Z"));
+        // 25 October 2026, 03:00 goes back to 02:00: 02:30 comes twice.
+        // A start is the first time, an end the second.
+        assert_eq!(moment("2026-10-25 02:30", now, &rome, false).as_deref(), Ok("2026-10-25T00:30:00Z"));
+        assert_eq!(moment("2026-10-25 02:30", now, &rome, true).as_deref(), Ok("2026-10-25T01:30:00Z"));
+        assert_eq!(moment("2026-10-25 03:00", now, &rome, false).as_deref(), Ok("2026-10-25T02:00:00Z"));
+        // 29 March 2026, 02:00 goes forward to 03:00: 02:30 never comes.
+        let refused = moment("2026-03-29 02:30", now, &rome, false).unwrap_err();
+        assert_eq!(refused, "There was no 02:30 on 2026-03-29: the clocks went forward over it.");
+        assert_eq!(moment("2026-03-29 03:00", now, &rome, true).as_deref(), Ok("2026-03-29T01:00:00Z"));
+        assert_eq!(moment("2026-03-29 01:59:59", now, &rome, false).as_deref(), Ok("2026-03-29T00:59:59Z"));
+
+        // The times of a line and of a range follow the same clocks.
+        let line = LogLine::parse("2026-07-01T08:00:00.5Z summer");
+        assert_eq!(line.clock_in(&rome).as_deref(), Some("10:00:00"));
+        let range =
+            Range::Between { from: Some("2026-10-25T00:30:00Z".into()), to: Some("2026-10-25T01:30:00Z".into()) };
+        assert_eq!(range.label(&rome), "From 2026-10-25 02:30:00 to 02:30:00");
     }
 
     #[test]
     fn a_range_says_what_it_is_and_whether_it_ends() {
-        let labels: Vec<String> = Range::PRESETS.iter().map(Range::label).collect();
+        let (utc, east) = (Zone::utc(), Zone::fixed(1));
+        let labels: Vec<String> = Range::PRESETS.iter().map(|range| range.label(&utc)).collect();
         assert_eq!(
             labels,
             [
@@ -300,14 +405,20 @@ mod tests {
         );
         let at = |text: &str| Some(text.to_string());
         let between = Range::Between { from: at("2026-12-01T10:00:00Z"), to: at("2026-12-01T10:05:00Z") };
-        assert_eq!(between.label(), "From 2026-12-01 10:00:00 to 10:05:00");
+        assert_eq!(between.label(&utc), "From 2026-12-01 10:00:00 to 10:05:00");
+        assert_eq!(between.label(&east), "From 2026-12-01 11:00:00 to 11:05:00");
         assert!(between.is_closed() && between.until() == Some("2026-12-01T10:05:00"));
         let days = Range::Between { from: at("2026-11-30T23:00:00Z"), to: at("2026-12-01T01:00:00Z") };
-        assert_eq!(days.label(), "From 2026-11-30 23:00:00 to 2026-12-01 01:00:00");
+        assert_eq!(days.label(&utc), "From 2026-11-30 23:00:00 to 2026-12-01 01:00:00");
+        // An hour east both moments are in the same day.
+        assert_eq!(days.label(&east), "From 2026-12-01 00:00:00 to 02:00:00");
         let open = Range::Between { from: at("2026-12-01T10:00:00Z"), to: None };
-        assert_eq!(open.label(), "Since 2026-12-01 10:00:00");
+        assert_eq!(open.label(&east), "Since 2026-12-01 11:00:00");
         assert!(!open.is_closed() && !Range::Everything.is_closed());
-        assert_eq!(Range::Between { from: None, to: at("2026-12-01T10:05:00Z") }.label(), "Until 2026-12-01 10:05:00");
+        assert_eq!(
+            Range::Between { from: None, to: at("2026-12-01T10:05:00Z") }.label(&utc),
+            "Until 2026-12-01 10:05:00"
+        );
         assert_eq!(LogOptions::default().range, Range::Tail(TAIL));
     }
 }

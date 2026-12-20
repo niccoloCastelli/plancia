@@ -1,5 +1,10 @@
 //! A log written to a file: as text, the way `kubectl logs --timestamps`
 //! prints it, or as JSON Lines, one object a line, for a program to read.
+//!
+//! The times in the file are the server's own, whole and in UTC
+//! (`2026-12-01T10:00:00.123456789Z`), whatever zone the window shows
+//! them in: a file is read elsewhere, by other programs, and a time
+//! with its `Z` means the same everywhere.
 
 use std::io::Write;
 use std::path::Path;
@@ -74,14 +79,14 @@ pub fn write<'a>(out: &mut impl Write, format: Format, rows: impl Iterator<Item 
 }
 
 /// The name offered for the file of a log called `title` and saved at
-/// `now`: `web-7d9f-20261201-100000.log`. What a file name cannot hold
-/// becomes a dash.
-pub fn file_name(title: &str, now: jiff::Timestamp) -> String {
+/// `now`, by the clocks of `zone`: `web-7d9f-20261201-100000.log`. What
+/// a file name cannot hold becomes a dash.
+pub fn file_name(title: &str, now: jiff::Timestamp, zone: &super::Zone) -> String {
     let safe: String =
         title.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
     let safe = safe.trim_matches(['-', '.']);
     let name = if safe.is_empty() { "log" } else { safe };
-    format!("{name}-{}.log", now.strftime("%Y%m%d-%H%M%S"))
+    format!("{name}-{}.log", now.to_zoned(zone.0.clone()).strftime("%Y%m%d-%H%M%S"))
 }
 
 #[cfg(test)]
@@ -141,9 +146,10 @@ mod tests {
         assert_eq!(Format::of(Path::new("web.json")), Format::JsonLines);
 
         let now: jiff::Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
-        assert_eq!(file_name("web-7d9f", now), "web-7d9f-20261201-100000.log");
-        assert_eq!(file_name("web-a/proxy", now), "web-a-proxy-20261201-100000.log");
-        assert_eq!(file_name("../..", now), "log-20261201-100000.log");
-        assert_eq!(file_name("", now), "log-20261201-100000.log");
+        let utc = crate::logs::Zone::utc();
+        assert_eq!(file_name("web-7d9f", now, &utc), "web-7d9f-20261201-100000.log");
+        assert_eq!(file_name("web-a/proxy", now, &crate::logs::Zone::fixed(1)), "web-a-proxy-20261201-110000.log");
+        assert_eq!(file_name("../..", now, &utc), "log-20261201-100000.log");
+        assert_eq!(file_name("", now, &utc), "log-20261201-100000.log");
     }
 }
