@@ -21,11 +21,9 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::Events => "activity",
         Section::Helm => "ship-wheel",
         Section::ArgoCd => "refresh-ccw-dot",
-        // Stand-ins until the design system has icons for the three
-        // integrations (docs/icons.md, "Gaps").
-        Section::Flux => "refresh-cw",
-        Section::CertManager => "shield-check",
-        Section::GatewayApi => "door-open",
+        Section::Flux => "waves",
+        Section::CertManager => "award",
+        Section::GatewayApi => "gateway",
         Section::Autoscaling => "scaling",
         Section::AccessControl => "lock",
         Section::CustomResources => "puzzle",
@@ -71,27 +69,29 @@ pub fn kind_icon_name(kind: &str) -> Option<&'static str> {
         "Lease" => "timer",
         "MutatingWebhookConfiguration" | "ValidatingWebhookConfiguration" => "webhook",
         "IngressClass" => "signpost",
-        // The kinds of the integrations. All but the autoscalers' are
-        // stand-ins from the set, until theirs are designed
-        // (docs/icons.md, "Gaps").
+        // The kinds of the integrations (docs/icons.md).
         "ScaledObject" | "ScaledJob" => "scaling",
-        "TriggerAuthentication" | "ClusterTriggerAuthentication" => "key-round",
-        "Kustomization" => "layers",
+        "TriggerAuthentication" | "ClusterTriggerAuthentication" => "key-square",
+        "Kustomization" => "blocks",
         "HelmRelease" => "ship-wheel",
-        "GitRepository" | "OCIRepository" | "HelmRepository" | "HelmChart" | "Bucket" => "package",
-        "ImageRepository" | "ImagePolicy" | "ImageUpdateAutomation" => "package",
-        "Alert" => "triangle-alert",
-        "Provider" => "plug",
+        "GitRepository" => "git-branch",
+        "OCIRepository" => "package",
+        "HelmRepository" => "library",
+        "HelmChart" => "file-stack",
+        "Bucket" => "archive",
+        "ImageRepository" | "ImagePolicy" | "ImageUpdateAutomation" => "package-search",
+        "Alert" => "bell",
+        "Provider" => "send",
         "Receiver" => "webhook",
-        "Certificate" => "shield-check",
-        "CertificateRequest" => "id-card",
-        "Order" => "list-ordered",
-        "Challenge" => "circle-help",
-        "Issuer" | "ClusterIssuer" => "key-round",
+        "Certificate" => "award",
+        "CertificateRequest" => "file-badge",
+        "Order" => "clipboard-list",
+        "Challenge" => "flag",
+        "Issuer" | "ClusterIssuer" => "stamp",
         "GatewayClass" => "signpost",
-        "Gateway" => "door-open",
-        "HTTPRoute" | "GRPCRoute" | "TCPRoute" | "TLSRoute" | "UDPRoute" => "route",
-        "ReferenceGrant" => "link",
+        "Gateway" => "gateway",
+        "HTTPRoute" | "GRPCRoute" | "TCPRoute" | "TLSRoute" | "UDPRoute" => "split",
+        "ReferenceGrant" => "ticket",
         _ => return None,
     })
 }
@@ -127,8 +127,8 @@ pub fn kind_icon(kind: &str) -> Option<Icon> {
 }
 
 /// The file name of the icon of a part of an object: a listener of a
-/// Gateway. A stand-in until the design system has one.
-pub const PART: &str = "plug";
+/// Gateway.
+pub const PART: &str = "ear";
 
 /// The icon of any kind: its own, or the generic one for a custom
 /// resource kind or for a built-in kind without one.
@@ -174,5 +174,14 @@ mod tests {
             assert!(named(name).is_some(), "{name}");
         }
         assert_eq!(section_icon(Section::AccessControl), Some(Icon::Lock));
+        // The integrations have icons of their own.
+        assert_eq!(section_icon(Section::Flux), Some(Icon::Waves));
+        assert_eq!(section_icon(Section::CertManager), Some(Icon::Award));
+        assert_eq!(section_icon(Section::GatewayApi), Some(Icon::Gateway));
+        assert_eq!(kind_icon("Gateway"), Some(Icon::Gateway));
+        assert_eq!(kind_icon("HTTPRoute"), Some(Icon::Split));
+        assert_eq!(kind_icon("Kustomization"), Some(Icon::Blocks));
+        assert_eq!(kind_icon("ClusterIssuer"), Some(Icon::Stamp));
+        assert_eq!(named(PART), Some(Icon::Ear));
     }
 }

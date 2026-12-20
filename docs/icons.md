@@ -28,15 +28,16 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (107): the icons of the design system's set, all from the
+Lucide (126): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
 
-Plancia (12): pod, deployment, replica-set, stateful-set, daemon-set, job,
+Plancia (13): pod, deployment, replica-set, stateful-set, daemon-set, job,
 cron-job, oom-killed, drain, window-restore, zoom-reset (the magnifier of
-Lucide's zoom icons with a 1 in the lens), and star-filled (Lucide's star path
-with a fill).
+Lucide's zoom icons with a 1 in the lens), star-filled (Lucide's star path
+with a fill), and gateway (an archway on two feet with an arrow passing
+through).
 
 The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
 `plancia-mark-16-on-light.svg` for light ones, the application icons
@@ -231,47 +232,43 @@ carrying its contents out.
 
 ### Flux, cert-manager, Gateway API and autoscalers
 
-These sections came after 1.0. Autoscaling and KEDA's scalers use
-`scaling`, which fits. Everything else below is a **stand-in**: an icon of
-the set that is already used for something else, until the design system
-has one (see Gaps).
+These sections came after 1.0, and their icons with them: nineteen from
+Lucide and `gateway`, drawn for Plancia.
 
-| Use | Stand-in |
+| Use | Icon |
 |---|---|
-| Autoscaling section, ScaledObject, ScaledJob | scaling (not a stand-in) |
-| TriggerAuthentication, ClusterTriggerAuthentication | key-round |
-| Flux section; Reconcile, Reconcile with source | refresh-cw |
-| Kustomization | layers |
+| Flux section | waves |
+| Kustomization | blocks |
 | HelmRelease | ship-wheel |
-| GitRepository, OCIRepository, HelmRepository, HelmChart, Bucket | package |
-| ImageRepository, ImagePolicy, ImageUpdateAutomation | package |
-| Alert | triangle-alert |
-| Provider | plug |
+| GitRepository | git-branch |
+| OCIRepository | package |
+| HelmRepository | library |
+| HelmChart | file-stack |
+| Bucket | archive |
+| ImageRepository, ImagePolicy, ImageUpdateAutomation | package-search |
+| Alert | bell |
+| Provider | send |
 | Receiver | webhook |
-| cert-manager section, Certificate | shield-check |
-| CertificateRequest | id-card |
-| Order | list-ordered |
-| Challenge | circle-help |
-| Issuer, ClusterIssuer | key-round |
-| Renew a certificate | rotate-cw |
-| Gateway API section, Gateway | door-open |
+| Reconcile, Reconcile with source | refresh-cw |
+| cert-manager section, Certificate | award |
+| CertificateRequest | file-badge |
+| Order | clipboard-list |
+| Challenge | flag |
+| Issuer, ClusterIssuer | stamp |
+| Renew a certificate | calendar-sync |
+| Gateway API section, Gateway | gateway |
 | GatewayClass | signpost |
-| HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute | route |
-| ReferenceGrant | link |
-| Listener of a Gateway (a line of the tree) | plug |
+| HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute | split |
+| ReferenceGrant | ticket |
+| Listener of a Gateway (a line of the tree) | ear |
+| Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
+| TriggerAuthentication, ClusterTriggerAuthentication | key-square |
 
 ## Gaps
 
-The uses of the table above marked as stand-ins have no icon of their own
-yet. To design, in the design system, before they are bundled: a mark for
-each of the three sections (Flux, cert-manager, Gateway API); Kustomization,
-a Flux source (one, or one each for Git, OCI, Helm repository, Helm chart
-and bucket), HelmRelease if it should differ from Helm, image automation,
-Alert, Provider; Certificate, CertificateRequest, ACME Order, ACME
-Challenge, Issuer; Gateway, GatewayClass, a route, ReferenceGrant, a
-listener; trigger authentication; and the actions Reconcile, Reconcile with
-source and Renew. The mapping is by name in `crates/plancia/src/icons.rs`
-and in the row menu (`Browser::context_items`).
+No use in the app is without an icon in the set: the stand-ins the
+integrations started with, and the earlier ones (`minimize-2`, the
+hand-drawn `clusters` and outline star), are gone.
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

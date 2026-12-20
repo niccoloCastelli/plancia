@@ -1967,7 +1967,8 @@ impl Browser {
         }
         for operation in self.operations() {
             let icon = match operation {
-                Operation::Restart | Operation::Renew => "rotate-cw",
+                Operation::Restart => "rotate-cw",
+                Operation::Renew => "calendar-sync",
                 Operation::Reconcile(_) => "refresh-cw",
                 Operation::Pause(true) | Operation::Suspend(true) | Operation::HoldScaling(true) => "pause",
                 Operation::Pause(false)
