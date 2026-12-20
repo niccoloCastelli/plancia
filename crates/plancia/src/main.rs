@@ -127,10 +127,10 @@ fn view(app: &App, _window: iced::window::Id) -> iced::Element<'_, app::Message>
     app.view()
 }
 
-/// The application icon as straight RGBA at `side` pixels, rasterised
-/// from its SVG. `None` if that fails.
-pub(crate) fn app_icon_rgba(side: u32) -> Option<Vec<u8>> {
-    let tree = resvg::usvg::Tree::from_data(plancia_ui::icon::APP_ICON_SVG, &resvg::usvg::Options::default()).ok()?;
+/// An icon as straight RGBA at `side` pixels, rasterised from its SVG.
+/// `None` if that fails.
+pub(crate) fn icon_rgba(svg: &[u8], side: u32) -> Option<Vec<u8>> {
+    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side)?;
     let scale = side as f32 / tree.size().width();
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
@@ -146,7 +146,7 @@ pub(crate) fn app_icon_rgba(side: u32) -> Option<Vec<u8>> {
 /// cannot be drawn, which leaves the desktop's default.
 fn window_icon() -> Option<iced::window::Icon> {
     const SIDE: u32 = 128;
-    iced::window::icon::from_rgba(app_icon_rgba(SIDE)?, SIDE, SIDE).ok()
+    iced::window::icon::from_rgba(icon_rgba(plancia_ui::icon::APP_ICON_SVG, SIDE)?, SIDE, SIDE).ok()
 }
 
 /// Keep the memory of a many-core machine in hand. The async runtime

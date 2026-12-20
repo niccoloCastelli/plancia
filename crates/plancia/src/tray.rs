@@ -66,7 +66,7 @@ mod linux {
     use super::{Event, QUIT, SHOW};
 
     /// The sizes the icon is offered in; a panel takes the nearest.
-    const SIZES: [u32; 4] = [22, 24, 32, 48];
+    const SIZES: [u32; 5] = [16, 22, 24, 32, 48];
 
     struct Tray {
         events: mpsc::UnboundedSender<Event>,
@@ -88,14 +88,10 @@ mod linux {
             "Plancia".to_string()
         }
 
-        /// The installed icon, where a package put one in the icon theme.
-        /// A build that was not installed names none, so that the panel
-        /// takes the pixmaps below instead of looking for a name it
-        /// cannot find.
-        fn icon_name(&self) -> String {
-            if icon_installed() { "plancia".to_string() } else { String::new() }
-        }
-
+        /// The tray has a drawing of its own, made for a panel's few
+        /// pixels, and gives it as pictures: the icon a package installs
+        /// under Plancia's name is the application's, which is too fine
+        /// there, so no name is given.
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             self.icons.clone()
         }
@@ -131,22 +127,10 @@ mod linux {
         }
     }
 
-    /// Whether the desktop's icon theme has Plancia's icon: in the data
-    /// folders of the XDG base directory specification.
-    fn icon_installed() -> bool {
-        let home = std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
-        let shared = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
-        home.into_iter()
-            .chain(shared.split(':').filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from))
-            .any(|dir| dir.join("icons/hicolor/scalable/apps/plancia.svg").is_file())
-    }
-
-    /// The application icon as the tray wants it: ARGB, most significant
+    /// The tray's icon as the tray wants it: ARGB, most significant
     /// byte first, not premultiplied.
     fn icon(side: u32) -> Option<ksni::Icon> {
-        let rgba = crate::app_icon_rgba(side)?;
+        let rgba = crate::icon_rgba(plancia_ui::icon::TRAY_ICON_SVG, side)?;
         let data = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
         Some(ksni::Icon { width: side as i32, height: side as i32, data })
     }

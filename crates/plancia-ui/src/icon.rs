@@ -183,6 +183,10 @@ pub fn mark(on_light: bool) -> svg::Handle {
 /// The application icon as SVG source, to be rasterised for the window.
 pub const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/logo/plancia-app-icon-linux.svg");
 
+/// The icon for the system tray as SVG source: the same mark drawn for
+/// 16 to 32 pixels, with a larger needle and no facets.
+pub const TRAY_ICON_SVG: &[u8] = include_bytes!("../../../assets/logo/plancia-tray-icon.svg");
+
 #[cfg(test)]
 mod tests {
     use super::*;

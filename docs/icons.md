@@ -39,15 +39,20 @@ Lucide's zoom icons with a 1 in the lens), and star-filled (Lucide's star path
 with a fill).
 
 The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
-`plancia-mark-16-on-light.svg` for light ones, and
-`plancia-app-icon-linux.svg` and `plancia-app-icon-macos.svg`. The window
-icon and the icon in the system tray are the Linux app icon rasterised at
-start with resvg; the Linux packages install the same SVG as the icon named
-`plancia` of the desktop's icon theme, which is where a Wayland desktop
-takes the icon of the task switcher from. The macOS package draws the
-macOS icon into an `.icns` when it is built
-(`crates/plancia/examples/render_icon.rs`). No PNG or ICO is kept in the
-repository.
+`plancia-mark-16-on-light.svg` for light ones, the application icons
+`plancia-app-icon-linux.svg` and `plancia-app-icon-macos.svg` (the Notte
+icon: a night-blue hexagon with an ember edge and a faceted needle), and
+`plancia-tray-icon.svg`, the same mark drawn for the 16 to 32 pixels of a
+panel, with a larger needle and flat colours. The window icon is the Linux
+app icon and the icon in the system tray is the tray icon, both rasterised
+at start with resvg; the tray is given pictures and no icon name, so it
+never shows the finer application icon. The Linux packages install the
+Linux app icon as the icon named `plancia` of the desktop's icon theme,
+which is where a Wayland desktop takes the icon of the task switcher from.
+The macOS package draws the macOS icon into an `.icns` when it is built
+(`crates/plancia/examples/render_icon.rs`). The files come from the design
+system without the provenance record they carry there. No PNG or ICO is
+kept in the repository.
 
 Every name in the mapping below is bundled.
 

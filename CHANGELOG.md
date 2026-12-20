@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- A new application icon, Notte: the compass needle in a dark hexagon with
+  an ember edge, on the window, in the applications menu and in the
+  packages, and its own rounded tile on macOS.
+- The system tray has a drawing of its own, made for a panel's few
+  pixels: a larger needle and no fine detail.
+
 ## 1.0.1
 
 - The pointer no longer stays busy for a while after Plancia is started
