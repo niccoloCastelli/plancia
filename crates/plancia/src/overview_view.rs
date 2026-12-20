@@ -98,6 +98,45 @@ pub(crate) fn usage_chart<'a>(
     chart::history(t, history, height)
 }
 
+/// A history that failed, where the chart would be. A failure of the
+/// login is said with the lock, what to do about it and the way to the
+/// settings of the cluster: one under the other in a side panel
+/// (`stacked`), in a row on the cluster page. Anything else is a sentence.
+pub(crate) fn usage_failure<'a>(
+    t: &'a plancia_ui::Theme,
+    context: &str,
+    error: &str,
+    stacked: bool,
+) -> Element<'a, Message> {
+    let Some(problem) = prometheus::LoginProblem::of(error) else {
+        return widget::muted(t, widget::sentence(format!("{error}.")));
+    };
+    let title = text(problem.title()).size(UI).font(font::UI_SEMIBOLD).color(t.color(T::Text));
+    let advice = text(problem.advice()).size(UI).color(t.color(T::TextSecondary));
+    let open = Message::Shell(crate::shell::Msg::Cluster(crate::clusters::ClusterMsg::Edit(context.to_string(), true)));
+    let settings =
+        widget::labelled_button(t, Some(Icon::Settings), "Cluster settings", style::Btn::Secondary, Some(open));
+    if stacked {
+        column![
+            widget::icon(t, Icon::Lock, 24.0, T::TextMuted),
+            title,
+            advice.center(),
+            Space::new().height(SPACE_1),
+            settings
+        ]
+        .spacing(SPACE_1)
+        .padding(Padding::from([SPACE_2, 0.0]))
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .into()
+    } else {
+        row![widget::icon(t, Icon::Lock, ICON_MD, T::TextMuted), title, container(advice).width(Length::Fill), settings]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center)
+            .into()
+    }
+}
+
 impl App {
     /// The cards of the cluster page, or one that says what it waits for.
     pub(crate) fn overview_cards<'a>(&'a self, tab: &'a ClusterTab) -> Vec<Element<'a, Message>> {
@@ -257,7 +296,7 @@ impl App {
         let mut body = column![gauges].spacing(SPACE_3);
         // Why there is no history from Prometheus, where it would be.
         if let Some(Err(error)) = &overview.long {
-            body = body.push(widget::muted(t, widget::sentence(format!("{error}."))));
+            body = body.push(usage_failure(t, &tab.context, error, false));
         }
         widget::card(t, header, body)
     }

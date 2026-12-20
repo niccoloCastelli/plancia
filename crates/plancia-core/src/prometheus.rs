@@ -526,17 +526,65 @@ fn range_request(path: String, login: Option<&str>) -> Result<http::Request<Vec<
     request.body(Vec::new()).map_err(|err| err.to_string())
 }
 
+/// What is said when Prometheus refuses the login it was sent.
+pub const LOGIN_REFUSED: &str = "Prometheus refused the login";
+/// What is said when Prometheus wants a login and none was given.
+pub const LOGIN_WANTED: &str = "Prometheus asks for a login";
+/// What is said when a Prometheus asked through the API server wants a
+/// login, which cannot be sent on that road.
+pub const LOGIN_NOT_SENT: &str =
+    "Prometheus asks for a login, which cannot be sent through the API server: give its address instead";
+
+/// A failure that the settings of the cluster can put right: its login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginProblem {
+    /// The login that was sent was refused.
+    Refused,
+    /// A login is wanted and none was given.
+    Wanted,
+    /// A login is wanted where none can be sent: through the API server.
+    NotSent,
+}
+
+impl LoginProblem {
+    /// The problem a failure of a history is, when it is one of the login.
+    pub fn of(error: &str) -> Option<Self> {
+        match error {
+            LOGIN_REFUSED => Some(LoginProblem::Refused),
+            LOGIN_WANTED => Some(LoginProblem::Wanted),
+            LOGIN_NOT_SENT => Some(LoginProblem::NotSent),
+            _ => None,
+        }
+    }
+
+    /// What happened, as a sentence.
+    pub fn title(self) -> &'static str {
+        match self {
+            LoginProblem::Refused => "Prometheus refused the login.",
+            LoginProblem::Wanted | LoginProblem::NotSent => "Prometheus asks for a login.",
+        }
+    }
+
+    /// What to do about it, as a sentence.
+    pub fn advice(self) -> &'static str {
+        match self {
+            LoginProblem::Refused => "Check the login in this cluster's settings.",
+            LoginProblem::Wanted => "Give one in this cluster's settings.",
+            LoginProblem::NotSent => {
+                "It cannot be sent through the API server: give the address of Prometheus in this cluster's settings."
+            }
+        }
+    }
+}
+
 /// What is said when a range query is refused with the HTTP status
 /// `code` and the body `message`: asked at an address (`direct`) or
 /// through the API server, with a login or without.
 fn refusal(code: u16, message: &str, direct: bool, logged_in: bool) -> String {
     match (code, direct) {
-        (401 | 403, true) if logged_in => "Prometheus refused the login".to_string(),
-        (401 | 403, true) => "Prometheus asks for a login: give one in the settings of the cluster".to_string(),
-        (401, false) => {
-            "Prometheus asks for a login, which cannot be sent through the API server: give its address instead"
-                .to_string()
-        }
+        (401 | 403, true) if logged_in => LOGIN_REFUSED.to_string(),
+        (401 | 403, true) => LOGIN_WANTED.to_string(),
+        (401, false) => LOGIN_NOT_SENT.to_string(),
         (403, false) => "the cluster does not let you reach Prometheus through the API server".to_string(),
         (404, _) => "Prometheus is not where it was looked for".to_string(),
         // Prometheus refuses a query with a body of its own, which
@@ -646,6 +694,16 @@ mod tests {
     #[test]
     fn a_refusal_says_what_to_do_about_it() {
         assert_eq!(refusal(401, "Unauthorized", true, true), "Prometheus refused the login");
+        // The three that the settings of the cluster put right are told from the rest.
+        let problem = |code, direct, logged_in| LoginProblem::of(&refusal(code, "Unauthorized", direct, logged_in));
+        assert_eq!(problem(401, true, true), Some(LoginProblem::Refused));
+        assert_eq!(problem(403, true, false), Some(LoginProblem::Wanted));
+        assert_eq!(problem(401, false, false), Some(LoginProblem::NotSent));
+        assert_eq!(problem(403, false, false), None);
+        assert_eq!(problem(404, true, true), None);
+        assert_eq!(LoginProblem::Refused.title(), "Prometheus refused the login.");
+        assert_eq!(LoginProblem::Refused.advice(), "Check the login in this cluster's settings.");
+        assert_eq!(LoginProblem::Wanted.title(), LoginProblem::NotSent.title());
         assert_eq!(refusal(403, "<html>Forbidden</html>", true, true), "Prometheus refused the login");
         assert!(refusal(401, "Unauthorized", true, false).starts_with("Prometheus asks for a login"));
         // Through the API server a login cannot be sent.
