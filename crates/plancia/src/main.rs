@@ -34,6 +34,7 @@ mod runner;
 mod section;
 mod shell;
 mod sidebar;
+mod startup;
 mod trace;
 mod tray;
 mod view;
@@ -83,6 +84,7 @@ fn main() -> ExitCode {
 fn gui(open_context: Option<String>) -> iced::Result {
     prefer_vulkan();
     frugal_runtime();
+    startup::take_token_from_environment();
     // The settings decide whether the window has desktop decorations, so
     // they are read here, before the window exists. It is one small file.
     let settings_path = plancia_core::settings::default_path();

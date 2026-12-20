@@ -1588,7 +1588,10 @@ impl App {
         self.window = Some(settings.clone());
         self.window_open = true;
         let (_, open) = window::open(settings);
-        Task::batch([open.map(|_| Message::WindowOpened), devtools::window_opened()])
+        // The desktop that started the app is told it is up, with the
+        // window: that ends its busy pointer.
+        let opened = open.then(|id| window::run(id, crate::startup::window_opened)).map(|()| Message::WindowOpened);
+        Task::batch([opened, devtools::window_opened()])
     }
 
     /// Whether closing the window leaves the app in the system tray: the

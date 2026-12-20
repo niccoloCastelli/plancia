@@ -77,6 +77,9 @@ png = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni.workspace = true
+wayland-client.workspace = true
+wayland-backend.workspace = true
+wayland-protocols.workspace = true
 
 [dev-dependencies]
 iced_test.workspace = true

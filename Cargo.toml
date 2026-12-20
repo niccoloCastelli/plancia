@@ -5,7 +5,7 @@ default-members = ["crates/plancia"]
 
 
 [workspace.package]
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
@@ -82,6 +82,13 @@ serde-saphyr = "2"
 # The icon in the system tray on Linux: the StatusNotifierItem protocol
 # over D-Bus, in Rust alone (no GTK), on the tokio runtime iced runs on.
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+# Giving the desktop's start-up token back on Wayland (`startup.rs`): the
+# same crates, at the same versions, that winit talks to the compositor
+# with, on the system's libwayland so that the window's connection can
+# be shared.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # Rasterises the application icon for the window; the version iced uses.
 resvg = { version = "0.45", default-features = false }
 # Only for the `screenshot` development feature of the app.
