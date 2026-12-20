@@ -49,6 +49,8 @@ const DOC_LINE: f32 = 16.0;
 const DOC_LINES: f32 = 4.0;
 /// The strip under the text.
 const STRIP_HEIGHT: f32 = 24.0;
+/// Between a status mark and its words.
+const MARK_GAP: f32 = 6.0;
 /// The widget id of the scrolling body, for scroll operations.
 pub const SCROLL_ID: &str = "code-editor-scroll";
 
@@ -137,7 +139,7 @@ pub enum Key {
 }
 
 /// What the view reports.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The caret, the selection, or plain typing.
     Action(Action),
@@ -374,8 +376,11 @@ impl Editor {
         self.text = self.content.text();
         self.longest = self.text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
         self.problems = self.assist.as_ref().map(|assist| assist.check(&self.text)).unwrap_or_default();
-        self.problems.sort_by_key(|problem| (problem.line, problem.severity == Severity::Warning));
-        self.shown = self.shown.min(self.problems.len().saturating_sub(1));
+        // Errors before warnings, each by line: an error is what keeps
+        // the text from being sent, wherever it stands. The strip starts
+        // over at the first after every change.
+        self.problems.sort_by_key(|problem| (problem.severity == Severity::Warning, problem.line));
+        self.shown = 0;
     }
 
     /// Keep the text as it is now, to come back to, unless this edit goes
@@ -557,15 +562,11 @@ impl Editor {
         }
         let line = self.content.cursor().position.line;
         let count = self.problems.len();
-        let at_shown = self.problems.get(self.shown).is_some_and(|problem| problem.line == line);
-        self.shown = match (at_shown, forward) {
-            // From the problem on screen, to its neighbour; from anywhere
-            // else, to the nearest one that way.
-            (true, true) => (self.shown + 1) % count,
-            (true, false) => (self.shown + count - 1) % count,
-            (false, true) => self.problems.iter().position(|problem| problem.line > line).unwrap_or(0),
-            (false, false) => self.problems.iter().rposition(|problem| problem.line < line).unwrap_or(count - 1),
-        };
+        // From the problem the strip shows, to its neighbour in the
+        // strip's order; from anywhere else, to that problem itself.
+        if self.problems.get(self.shown).is_some_and(|problem| problem.line == line) {
+            self.shown = if forward { (self.shown + 1) % count } else { (self.shown + count - 1) % count };
+        }
         let target = self.problems[self.shown].line.min(self.content.line_count().saturating_sub(1));
         let column = leading(&self.line(target));
         self.move_caret(target, column);
@@ -759,13 +760,20 @@ impl Popup {
         self.top = self.top.min(self.items.len().saturating_sub(HINT_ROWS));
     }
 
+    /// What the row in hand means, and how many lines that takes under
+    /// the list; `None` when it says nothing.
+    fn doc(&self) -> Option<(&str, f32)> {
+        let doc = self.items.get(self.selected).map(|hint| hint.doc.as_str()).filter(|doc| !doc.is_empty())?;
+        // Lines break between words, so a line holds a little less than
+        // its width.
+        let room = (HINT_WIDTH - 2.0 * (SPACE_1 + SPACE_2 + BORDER_WIDTH)) * 0.94;
+        let lines = (crate::measure::width(doc, UI_SMALL, font::UI) / room).ceil().clamp(1.0, DOC_LINES);
+        Some((doc, lines))
+    }
+
     fn height(&self) -> f32 {
         let rows = self.items.len().min(HINT_ROWS) as f32 * MENU_ITEM_HEIGHT;
-        let doc = if self.items.iter().any(|hint| !hint.doc.is_empty()) {
-            2.0 * SPACE_1 + BORDER_WIDTH + SPACE_1 + DOC_LINES * DOC_LINE
-        } else {
-            0.0
-        };
+        let doc = self.doc().map_or(0.0, |(_, lines)| 2.0 * SPACE_1 + BORDER_WIDTH + SPACE_1 + lines * DOC_LINE);
         rows + doc + 2.0 * SPACE_1 + 2.0 * BORDER_WIDTH
     }
 }
@@ -880,7 +888,9 @@ fn marks(problems: &[Problem], typing: Option<usize>) -> Vec<(usize, Severity)> 
     let unfinished = |problem: &Problem| {
         problem.severity == Severity::Error && typing.is_some_and(|line| (line..=line + 1).contains(&problem.line))
     };
-    for problem in problems.iter().filter(|problem| !unfinished(problem)) {
+    let mut problems: Vec<&Problem> = problems.iter().filter(|problem| !unfinished(problem)).collect();
+    problems.sort_by_key(|problem| problem.line);
+    for problem in problems {
         match marks.last_mut() {
             Some((line, severity)) if *line == problem.line => {
                 if problem.severity == Severity::Error {
@@ -1070,8 +1080,8 @@ fn hint_list<'a, M: Clone + 'a>(
         );
     }
     let mut list = column![rows];
-    if popup.items.iter().any(|hint| !hint.doc.is_empty()) {
-        let doc = popup.items.get(popup.selected).map_or("", |hint| hint.doc.as_str());
+    // As tall as what it says: a short description leaves no gap.
+    if let Some((doc, lines)) = popup.doc() {
         list = list.push(Space::new().height(SPACE_1)).push(widget::divider_h(theme)).push(
             container(
                 text(doc)
@@ -1080,7 +1090,7 @@ fn hint_list<'a, M: Clone + 'a>(
                     .color(theme.color(T::TextSecondary)),
             )
             .padding(Padding { top: SPACE_1, bottom: 0.0, left: SPACE_2, right: SPACE_2 })
-            .height(SPACE_1 + DOC_LINES * DOC_LINE)
+            .height(SPACE_1 + lines * DOC_LINE)
             .clip(true),
         );
     }
@@ -1092,53 +1102,53 @@ fn hint_list<'a, M: Clone + 'a>(
 fn strip<'a, M: Clone + 'a>(
     theme: &'a Theme,
     editor: &'a Editor,
-    on_event: impl Fn(Event) -> M + 'a,
+    on_event: impl Fn(Event) -> M + Clone + 'a,
 ) -> Element<'a, M> {
     let position = editor.content.cursor().position;
     let text_of = editor.line(position.line);
     let column = text_of.get(..position.column).unwrap_or(&text_of).chars().count();
-    let place = text(format!("Ln {}, Col {}", position.line + 1, column + 1))
-        .size(UI_SMALL)
-        .font(font::MONO)
-        .wrapping(Wrapping::None)
-        .color(theme.color(T::TextMuted));
-    let mut strip = row![].spacing(SPACE_2).align_y(Alignment::Center).height(Length::Fill);
-    match editor.problems.get(editor.shown) {
-        Some(problem) => {
-            let word = if problem.severity == Severity::Error { "Error" } else { "Warning" };
-            let said = format!("{word} on line {}: {}", problem.line + 1, problem.message);
-            let said = said.lines().next().unwrap_or_default().to_string();
-            let sentence = mouse_area(
-                container(crate::status::status(theme, status_of(problem.severity), said.clone()))
-                    .clip(true)
-                    .width(Length::Fill),
-            )
-            .interaction(iced::mouse::Interaction::Pointer)
-            .on_press(on_event(Event::Key(Key::Problem(true))));
-            // The whole sentence, for a strip too narrow to hold it.
-            let whole = container(text(said).size(UI_SMALL).color(theme.color(T::Text))).max_width(HINT_WIDTH);
-            let sentence =
-                crate::tip::tip_at(theme, sentence, whole, iced::widget::tooltip::Position::Top, crate::tip::DELAY);
-            strip = strip.push(sentence);
-            if editor.problems.len() > 1 {
-                strip = strip.push(
-                    text(format!("{} of {}", editor.shown + 1, editor.problems.len()))
-                        .size(UI_SMALL)
-                        .wrapping(Wrapping::None)
-                        .color(theme.color(T::TextSecondary)),
-                );
+    let place = format!("Ln {}, Col {}", position.line + 1, column + 1);
+    let small =
+        |content: String, token: T| text(content).size(UI_SMALL).wrapping(Wrapping::None).color(theme.color(token));
+    // The strip knows its width, so a sentence too long for it ends in
+    // an ellipsis and shows whole in a tooltip.
+    let strip = responsive(move |size| {
+        let mut strip = row![].spacing(SPACE_2).align_y(Alignment::Center).height(Length::Fill);
+        let mut room = size.width - crate::measure::width(&place, UI_SMALL, font::MONO) - SPACE_2;
+        match editor.problems.get(editor.shown) {
+            Some(problem) => {
+                let count = (editor.problems.len() > 1).then(|| tally(&editor.problems));
+                if let Some(count) = &count {
+                    room -= crate::measure::width(count, UI_SMALL, font::UI) + SPACE_2;
+                }
+                let (said, cut) =
+                    crate::measure::fit(&sentence(problem), UI_SMALL, font::UI, room - STATUS_DOT - MARK_GAP);
+                let shown = row![crate::status::mark(theme, status_of(problem.severity)), small(said, T::Text)]
+                    .spacing(MARK_GAP)
+                    .align_y(Alignment::Center);
+                let pressed = mouse_area(container(shown).width(Length::Fill))
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(on_event(Event::Key(Key::Problem(true))));
+                strip = strip.push(if cut {
+                    let whole = container(text(sentence(problem)).size(UI_SMALL).color(theme.color(T::Text)))
+                        .max_width(HINT_WIDTH);
+                    crate::tip::tip_at(theme, pressed, whole, iced::widget::tooltip::Position::Top, crate::tip::DELAY)
+                } else {
+                    pressed.into()
+                });
+                if let Some(count) = count {
+                    strip = strip.push(small(count, T::TextSecondary));
+                }
+            }
+            None => {
+                let caption = editor.assist.as_ref().and_then(|assist| assist.caption()).unwrap_or_default();
+                let (caption, _) = crate::measure::fit(&caption, UI_SMALL, font::UI, room);
+                strip = strip.push(container(small(caption, T::TextMuted)).width(Length::Fill));
             }
         }
-        None => {
-            let caption = editor.assist.as_ref().and_then(|assist| assist.caption()).unwrap_or_default();
-            strip = strip.push(
-                container(text(caption).size(UI_SMALL).wrapping(Wrapping::None).color(theme.color(T::TextMuted)))
-                    .clip(true)
-                    .width(Length::Fill),
-            );
-        }
-    }
-    container(strip.push(place))
+        strip.push(small(place.clone(), T::TextMuted).font(font::MONO)).into()
+    });
+    container(strip)
         .height(STRIP_HEIGHT)
         .width(Length::Fill)
         .padding(Padding::from([0.0, SPACE_3]))
@@ -1148,6 +1158,28 @@ fn strip<'a, M: Clone + 'a>(
             ..Default::default()
         })
         .into()
+}
+
+/// How many problems there are, in words: "1 error, 2 warnings".
+fn tally(problems: &[Problem]) -> String {
+    let errors = problems.iter().filter(|problem| problem.severity == Severity::Error).count();
+    let count = |count: usize, word: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {word}")),
+        more => Some(format!("{more} {word}s")),
+    };
+    [count(errors, "error"), count(problems.len() - errors, "warning")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A problem as the strip says it, on one line.
+fn sentence(problem: &Problem) -> String {
+    let word = if problem.severity == Severity::Error { "Error" } else { "Warning" };
+    let said = format!("{word} on line {}: {}", problem.line + 1, problem.message);
+    said.lines().next().unwrap_or_default().to_string()
 }
 
 #[cfg(test)]
@@ -1398,14 +1430,16 @@ spec:
         assert_eq!(marks(editor.problems(), Some(2)), [(1, Severity::Warning)], "nor the line after it");
         assert_eq!(marks(editor.problems(), Some(1)).len(), 2);
         editor.move_caret(0, 0);
+        // The error first, wherever it stands, then the warnings.
         assert_eq!(key(&mut editor, Key::Problem(true)).effect, Effect::Reveal);
+        assert_eq!(caret(&editor), (3, 0));
+        key(&mut editor, Key::Problem(true));
         assert_eq!(caret(&editor), (1, 0));
         key(&mut editor, Key::Problem(true));
-        assert_eq!(caret(&editor), (3, 0));
-        key(&mut editor, Key::Problem(true));
-        assert_eq!(caret(&editor), (1, 0), "after the last, the first");
+        assert_eq!(caret(&editor), (3, 0), "after the last, the first");
         key(&mut editor, Key::Problem(false));
-        assert_eq!(caret(&editor), (3, 0));
+        assert_eq!(caret(&editor), (1, 0));
+        assert_eq!(tally(editor.problems()), "1 error, 1 warning");
         // Mending the line takes its problem away.
         editor.move_caret(3, 6);
         for _ in 0..3 {
@@ -1413,6 +1447,38 @@ spec:
         }
         assert_eq!(editor.problems().len(), 1);
         assert!(!editor.has_errors());
+    }
+
+    /// Calls a line that says "bad" an error and one that says "odd" a
+    /// warning, and says both.
+    #[test]
+    fn the_strip_says_an_error_before_a_warning() {
+        let mut editor = Editor::with_assist("a: odd\nb: 2\nc: bad\nd: odd\n", Fake);
+        let shown = |editor: &Editor| sentence(&editor.problems[editor.shown]);
+        assert_eq!(shown(&editor), "Error on line 3: not good", "not the warning above it");
+        assert_eq!(tally(editor.problems()), "1 error, 2 warnings");
+        // F8 walks them in that order, and a change starts over.
+        key(&mut editor, Key::Problem(true));
+        assert_eq!((caret(&editor), shown(&editor).as_str()), ((2, 0), "Error on line 3: not good"));
+        key(&mut editor, Key::Problem(true));
+        assert_eq!(shown(&editor), "Warning on line 1: not good");
+        key(&mut editor, Key::Problem(true));
+        assert_eq!(shown(&editor), "Warning on line 4: not good");
+        type_text(&mut editor, "x");
+        assert_eq!(shown(&editor), "Error on line 3: not good");
+        // With the error mended, the first warning.
+        editor.move_caret(2, 6);
+        for _ in 0..3 {
+            key(&mut editor, Key::Backspace);
+        }
+        assert_eq!(shown(&editor), "Warning on line 1: not good");
+        assert_eq!(tally(editor.problems()), "2 warnings");
+        // The list is as tall as what the row in hand says.
+        let hint = |doc: &str| Hint { label: "x".into(), detail: String::new(), doc: doc.into(), insert: "x".into() };
+        let popup = |doc: &str| Popup { from: 0, items: vec![hint(doc)], selected: 0, top: 0 };
+        let bare = popup("").height();
+        assert_eq!(bare, MENU_ITEM_HEIGHT + 2.0 * SPACE_1 + 2.0 * BORDER_WIDTH);
+        assert_eq!(popup("").doc(), None);
     }
 
     #[test]

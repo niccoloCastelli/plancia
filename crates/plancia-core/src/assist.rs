@@ -348,12 +348,13 @@ pub fn check(text: &str, schema: Option<&Schema>) -> Vec<Finding> {
     if text.trim().is_empty() {
         return Vec::new();
     }
-    if let Some(error) = syntax(text) {
-        return vec![error];
-    }
-    let Some(schema) = schema else { return Vec::new() };
-    let mut findings = Vec::new();
-    for (line, entry) in outline(text).into_iter().enumerate() {
+    // Where the text stops being YAML the places of the lines become
+    // guesses: the schema is asked about the lines above it only.
+    let error = syntax(text);
+    let sound = error.as_ref().map_or(usize::MAX, |error| error.line);
+    let mut findings: Vec<Finding> = error.into_iter().collect();
+    let Some(schema) = schema else { return findings };
+    for (line, entry) in outline(text).into_iter().enumerate().take_while(|(line, _)| *line < sound) {
         let Some(entry) = entry else { continue };
         let Some(key) = &entry.key else { continue };
         // A merge key brings fields from elsewhere.
@@ -664,8 +665,11 @@ other: 1
             assert_eq!(findings.len(), 1, "{text:?}: {findings:?}");
             assert!(findings[0].error && findings[0].line <= line + 1, "{text:?}: {findings:?}");
         }
-        // With a syntax error nothing else is said: the places would be guesses.
-        assert_eq!(check("spec:\n  nope: 1\n bad\n", Some(&deployment())).len(), 1);
+        // Above a syntax error the fields are still checked; from it on
+        // nothing else is said: the places would be guesses.
+        let both = check("spec:\n  nope: 1\n bad\n  other: 2\n", Some(&deployment()));
+        assert_eq!(both.iter().map(|finding| finding.error).collect::<Vec<_>>(), [true, false], "{both:?}");
+        assert_eq!(both[1].line, 1);
         // Nothing at all is still YAML.
         assert_eq!(check("", Some(&deployment())), []);
     }

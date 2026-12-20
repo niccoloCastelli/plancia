@@ -1367,3 +1367,64 @@ fn a_top_level_tree_row_gives_the_icons_room_to_the_name() -> Result<(), Error> 
     assert_eq!(ui.into_messages().collect::<Vec<_>>(), ["open web"]);
     Ok(())
 }
+
+/// The Editor page of the gallery: a warning, an error and the list of
+/// hints, open under the line of the caret.
+#[test]
+fn the_editor_page_shows_a_warning_an_error_and_the_open_list() -> Result<(), Error> {
+    use plancia_ui::editor::{Event, Key, Severity};
+    let nav = gallery::NAV.iter().position(|page| *page == "Editor").unwrap();
+    let mut gallery = Gallery { nav, ..Gallery::default() };
+    let severities: Vec<(usize, Severity)> =
+        gallery.editor.problems().iter().map(|problem| (problem.line, problem.severity)).collect();
+    assert_eq!(severities, [(14, Severity::Error), (5, Severity::Warning)], "the error first");
+    assert_eq!(
+        gallery.editor.hints(),
+        Some((vec!["lifecycle", "livenessProbe", "imagePullPolicy", "terminationMessagePolicy"], 0))
+    );
+    let mut ui = simulator(gallery.view());
+    // The strip says the error, and how many problems there are.
+    ui.find("Error on line 15: mapping values are not allowed in this context")?;
+    ui.find("1 error, 1 warning")?;
+    ui.find("Ln 12, Col 13")?;
+    // The list is under the caret's line: its first row sits just below
+    // line 12, and starts where the word does.
+    let number = ui.find("12")?.bounds();
+    let row = ui.find("lifecycle")?.bounds();
+    assert!(row.y > number.y + number.height && row.y < number.y + 2.5 * 18.0, "{row:?} under {number:?}");
+    let typed = ui.find("Lifecycle")?.bounds();
+    assert!(typed.x > row.x, "the type is at the right of the row");
+    ui.find(
+        "Actions that the management system should take in response to container lifecycle events. Cannot be updated.",
+    )?;
+    drop(ui);
+    // A field with no description has neither the line nor the area:
+    // nothing is said under the list while it is in hand.
+    for _ in 0..2 {
+        gallery.update(Message::Editor(Event::Key(Key::Backspace)));
+    }
+    let labels = gallery.editor.hints().map(|(labels, _)| labels.join(" ")).unwrap_or_default();
+    assert_eq!(labels, "imagePullPolicy lifecycle livenessProbe stdin terminationMessagePolicy");
+    // "lifecycle" stays in hand while the list grows: two rows down.
+    for _ in 0..2 {
+        gallery.update(Message::Editor(Event::Key(Key::Down)));
+    }
+    assert_eq!(gallery.editor.hints().map(|(labels, row)| labels[row]), Some("stdin"));
+    let mut ui = simulator(gallery.view());
+    for said in ["Actions that the management system", "Indicate how the termination message should be populated."] {
+        assert!(ui.find(said).is_err());
+    }
+    assert!(
+        ui.find(
+            "Periodic probe of container liveness. Container will be restarted if the probe fails. Cannot be updated."
+        )
+        .is_err()
+    );
+    drop(ui);
+    gallery.update(Message::Editor(Event::Key(Key::Up)));
+    let mut ui = simulator(gallery.view());
+    ui.find(
+        "Periodic probe of container liveness. Container will be restarted if the probe fails. Cannot be updated.",
+    )?;
+    Ok(())
+}

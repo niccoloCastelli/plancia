@@ -3337,6 +3337,70 @@ fn the_yaml_editor_offers_the_fields_of_the_kind_and_marks_what_is_wrong() {
     assert_ne!(app.shell.focus.current(), before);
 }
 
+/// Draws the YAML editor in both themes into `target/snapshots/` for a
+/// human to look at: a warning, an error below it, and the list of hints
+/// open under the caret. Not compared, as the other screens.
+#[test]
+fn the_yaml_editor_renders_in_both_themes() -> Result<(), Error> {
+    use crate::browser::EditEvent;
+    use iced::widget::text_editor::{Action as Text, Edit as Change, Motion};
+    use plancia_ui::editor::{Event as Typed, Key, Severity};
+    let runtime = Runtime::new().unwrap();
+    let document = json!({"components": {"schemas": {"io.k8s.api.core.v1.ConfigMap": {
+        "type": "object",
+        "properties": {
+            "apiVersion": {"type": "string"},
+            "kind": {"type": "string"},
+            "metadata": {"type": "object"},
+            "binaryData": {"type": "object", "additionalProperties": {"type": "string", "format": "byte"},
+                "description": "BinaryData contains the binary data."},
+            "data": {"type": "object", "additionalProperties": {"type": "string"}},
+            "immutable": {"type": "boolean", "description": "Immutable, if set to true, ensures that data stored in the ConfigMap cannot be updated."},
+        },
+        "x-kubernetes-group-version-kind": [{"group": "", "kind": "ConfigMap", "version": "v1"}],
+    }}}});
+    let server = runtime.block_on(FakeApiServer::start(small_cluster().with_openapi("api/v1", document)));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        let (mut app, id) = connected(&runtime, &server);
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+        select_row(&runtime, &mut app, id, 0);
+        act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+        let mut edit = |event: Typed| {
+            let _ = app.update(Message::Browse(id, Action::Edit(EditEvent::Editor(event))));
+        };
+        edit(Typed::Action(Text::Move(Motion::DocumentEnd)));
+        // A field the kind does not have, then a line that is not YAML,
+        // then an empty line where the fields that fit are asked for.
+        for c in "imutable: yes\noops\n  more: 1\n".chars() {
+            edit(match c {
+                '\n' => Typed::Key(Key::Enter),
+                c => Typed::Action(Text::Edit(Change::Insert(c))),
+            });
+        }
+        edit(Typed::Key(Key::Backspace));
+        edit(Typed::Key(Key::Hints));
+        let editor = app.tabs[0].browser.editor().expect("an editor");
+        let severities: Vec<Severity> = editor.problems().iter().map(|problem| problem.severity).collect();
+        assert_eq!(severities, [Severity::Error, Severity::Warning], "{:?}", editor.problems());
+        assert_eq!(editor.hints(), Some((vec!["binaryData", "immutable"], 0)));
+        shows(&app, &["1 error, 1 warning", "binaryData", "map of string", "BinaryData contains the binary data."]);
+        let mut ui = simulator(&app);
+        let snapshot = ui.snapshot(&app.iced_theme())?;
+        let file = format!("shell-{theme}-yaml-editor");
+        for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stale.file_name().to_string_lossy().starts_with(&format!("{file}-")) {
+                let _ = std::fs::remove_file(stale.path());
+            }
+        }
+        assert!(snapshot.matches_image(dir.join(&file))?);
+    }
+    Ok(())
+}
+
 /// Events are a list like any other, newest first, and the side panel
 /// shows the events about the selected object.
 #[test]

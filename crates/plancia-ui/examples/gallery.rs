@@ -23,7 +23,7 @@ use plancia_ui::{
     ColorToken as T, Icon, Status, Theme, ThemeKind, confirm, drawer, font, honeycomb, input, picker, toast,
 };
 
-pub const NAV: [&str; 11] = [
+pub const NAV: [&str; 12] = [
     "Badges",
     "Buttons",
     "Banners",
@@ -35,7 +35,114 @@ pub const NAV: [&str; 11] = [
     "Navigation",
     "Empty state",
     "Resource tree",
+    "Editor",
 ];
+
+/// The text of the Editor page: a field of the wrong type, a key being
+/// typed, and a line that is not YAML.
+const EDITED: &str = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: coredns\nspec:\n  replicas: three\n  template:\n    spec:\n      containers:\n        - name: coredns\n          image: rancher/mirrored-coredns-coredns:1.12.0\n          li\n          resources:\n            limits\n              memory: 170Mi\n";
+
+/// What the Editor page knows of its text, made up: the real checks need
+/// a YAML parser and a cluster, and this crate has neither.
+#[derive(Debug)]
+pub struct Sample;
+
+impl plancia_ui::editor::Assist for Sample {
+    fn check(&self, text: &str) -> Vec<plancia_ui::editor::Problem> {
+        use plancia_ui::editor::{Problem, Severity};
+        let lines: Vec<&str> = text.lines().collect();
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let mut problems = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            if line.trim() == "replicas: three" {
+                let message = "\"replicas\" takes a whole number".to_string();
+                problems.push(Problem { line: index, severity: Severity::Warning, message });
+            }
+            // A word with no colon, and lines under it: not a mapping.
+            let bare = !line.trim().is_empty() && !line.contains(':') && !line.trim_start().starts_with('-');
+            if bare && lines.get(index + 1).is_some_and(|next| indent(next) > indent(line)) {
+                let message = "mapping values are not allowed in this context".to_string();
+                problems.push(Problem { line: index + 1, severity: Severity::Error, message });
+            }
+        }
+        problems
+    }
+
+    fn hints(&self, text: &str, line: usize, column: usize) -> plancia_ui::editor::Hints {
+        use plancia_ui::editor::{Hint, Hints};
+        let line = text.lines().nth(line).unwrap_or_default();
+        let from = line.len() - line.trim_start().len();
+        let Some(word) = line.get(from..column.max(from)) else { return Hints::default() };
+        let hint = |label: &str, detail: &str, doc: &str, insert: &str| Hint {
+            label: label.to_string(),
+            detail: detail.to_string(),
+            doc: doc.to_string(),
+            insert: insert.to_string(),
+        };
+        if let Some(value) = word.strip_prefix("imagePullPolicy: ") {
+            let items = ["Always", "IfNotPresent", "Never"]
+                .into_iter()
+                .filter(|policy| policy.starts_with(value) && *policy != value)
+                .map(|policy| hint(policy, "", "", policy))
+                .collect();
+            return Hints { from: column - value.len(), items, eager: true };
+        }
+        let fields = [
+            hint(
+                "imagePullPolicy",
+                "string",
+                "Image pull policy. One of Always, Never, IfNotPresent.",
+                "imagePullPolicy: ",
+            ),
+            hint(
+                "lifecycle",
+                "Lifecycle",
+                "Actions that the management system should take in response to container lifecycle events. Cannot be updated.",
+                "lifecycle:\n            ",
+            ),
+            hint(
+                "livenessProbe",
+                "Probe",
+                "Periodic probe of container liveness. Container will be restarted if the probe fails. Cannot be updated.",
+                "livenessProbe:\n            ",
+            ),
+            hint("stdin", "boolean", "", "stdin: "),
+            hint(
+                "terminationMessagePolicy",
+                "string",
+                "Indicate how the termination message should be populated.",
+                "terminationMessagePolicy: ",
+            ),
+        ];
+        let typed = word.to_lowercase();
+        let (mut first, mut then): (Vec<Hint>, Vec<Hint>) = (Vec::new(), Vec::new());
+        for field in fields {
+            let label = field.label.to_lowercase();
+            if label.starts_with(&typed) {
+                first.push(field);
+            } else if label.contains(&typed) && !word.contains(' ') {
+                then.push(field);
+            }
+        }
+        first.extend(then);
+        Hints { from, items: first, eager: false }
+    }
+
+    fn caption(&self) -> Option<String> {
+        Some("Fields of Deployment, apps/v1".to_string())
+    }
+}
+
+/// The editor of the Editor page as it opens: the caret after the key
+/// being typed, with the list of hints open.
+fn sample_editor() -> plancia_ui::editor::Editor {
+    use plancia_ui::editor::{Editor, Event, Key};
+    let mut editor = Editor::with_assist(EDITED, Sample);
+    let line = EDITED.lines().position(|line| line.trim() == "li").unwrap_or(0);
+    editor.move_caret(line, EDITED.lines().nth(line).map_or(0, str::len));
+    editor.update(Event::Key(Key::Hints));
+    editor
+}
 
 /// A line of the sample tree on the Resource tree page.
 pub struct TreeLine {
@@ -159,6 +266,8 @@ pub enum Message {
     Picker(picker::Event),
     DetailTab(bool),
     Yaml(text_editor::Action),
+    /// Something done in the editor of the Editor page.
+    Editor(plancia_ui::editor::Event),
     /// Fold or unfold the block that starts at this line of the YAML.
     Fold(usize),
     YamlScrolled(f32),
@@ -240,6 +349,9 @@ pub struct Gallery {
     pub show_yaml: bool,
     pub yaml: CodeDoc,
     pub yaml_offset: f32,
+    /// The editor of the Editor page, and what its last event asks for.
+    pub editor: plancia_ui::editor::Editor,
+    pub editor_effect: plancia_ui::editor::Effect,
     pub drawer: drawer::State,
     pub toasts: toast::Toasts,
     pub confirming: bool,
@@ -298,6 +410,8 @@ impl Default for Gallery {
             show_yaml: false,
             yaml: CodeDoc::new(YAML),
             yaml_offset: 0.0,
+            editor: sample_editor(),
+            editor_effect: plancia_ui::editor::Effect::None,
             drawer: drawer::State::default(),
             toasts: toast::Toasts::default(),
             confirming: false,
@@ -385,6 +499,7 @@ impl Gallery {
             }
             Message::DetailTab(yaml) => self.show_yaml = yaml,
             Message::Yaml(action) => self.yaml.perform(action),
+            Message::Editor(event) => self.editor_effect = self.editor.update(event).effect,
             Message::Fold(line) => self.yaml.toggle(line),
             Message::YamlScrolled(offset) => self.yaml_offset = offset,
             Message::YamlWheel(_) => {}
@@ -484,6 +599,7 @@ impl Gallery {
             7 => self.icons(),
             8 => self.navigation(),
             10 => return self.shell(sidebar, self.tree()),
+            11 => return self.shell(sidebar, self.editor_page()),
             _ => {
                 let clear = widget::text_button(t, "Clear the filter", Btn::Secondary, Some(Message::Pressed("Clear")));
                 plancia_ui::empty::empty(
@@ -845,6 +961,18 @@ impl Gallery {
     }
 
     /// The resource tree: the table with rows that open into what is
+    /// The YAML editor on a text with a warning, an error and a key being
+    /// typed, the list of hints open under it.
+    fn editor_page(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let said = widget::muted(
+            t,
+            "Enter, Tab and Shift+Tab indent. Ctrl+Space lists what fits, F8 goes to the next problem, Ctrl+Z undoes.",
+        );
+        let editor = container(plancia_ui::editor::view(t, &self.editor, Message::Editor)).height(Length::Fill);
+        column![widget::title(t, "Editor"), said, editor].spacing(SPACE_4).padding(SPACE_5).into()
+    }
+
     /// related to them. A row of the list has no icon (the whole list is
     /// of one kind); the lines under it have the icon of theirs.
     fn tree(&self) -> Element<'_, Message> {
@@ -1110,9 +1238,12 @@ fn main() -> iced::Result {
             Message::YamlWheel(pixels) => Some(*pixels),
             _ => None,
         };
+        let edits = matches!(m, Message::Editor(_));
         g.update(m);
         match wheel {
             Some(y) => operation::scroll_by(yaml_id(), scrollable::AbsoluteOffset { x: 0.0, y }),
+            // The editor scrolls to its caret, or by the wheel.
+            None if edits => g.editor.task(g.editor_effect),
             None => Task::none(),
         }
     };
