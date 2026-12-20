@@ -109,6 +109,8 @@ pub fn labelled_button<'a, M: Clone + 'a>(
         // The colour the label has at rest; a filled button's label does
         // not change on hover, and the quiet Delete's icon follows it.
         let token = match kind {
+            // A disabled button has the secondary look, its icon too.
+            Btn::Primary | Btn::Danger if !enabled => T::Text,
             Btn::Primary => T::OnAccent,
             Btn::Danger => T::DangerText,
             Btn::Secondary => T::Text,

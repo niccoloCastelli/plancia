@@ -1437,6 +1437,13 @@ impl<T> Operation<T> for Reveal {
     }
 }
 
+/// Whether the keys are those of macOS: find and replace opens with
+/// Cmd+Option+F instead of Ctrl+H, and Cmd+G and Shift+Cmd+G go to the
+/// next and the previous match, beside F3.
+pub const fn mac_keys() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// The key bindings of the editor: its own keys first, then the usual
 /// ones of a text field.
 fn binding(press: KeyPress, hints_open: bool, finding: bool) -> Option<Binding<Key>> {
@@ -1466,8 +1473,12 @@ fn binding(press: KeyPress, hints_open: bool, finding: bool) -> Option<Binding<K
             Some('z') if modifiers.command() && modifiers.shift() => Some(Key::Redo),
             Some('z') if modifiers.command() => Some(Key::Undo),
             Some('y') if modifiers.command() => Some(Key::Redo),
-            Some('f') if modifiers.command() && !modifiers.shift() => Some(Key::Find(false)),
-            Some('h') if modifiers.command() && !modifiers.shift() => Some(Key::Find(true)),
+            // Replace is Ctrl+H, but on macOS Cmd+H hides the application:
+            // there it is Cmd+Option+F, as in every editor of that system.
+            Some('f') if modifiers.command() && modifiers.alt() && mac_keys() => Some(Key::Find(true)),
+            Some('f') if modifiers.command() && !modifiers.shift() && !modifiers.alt() => Some(Key::Find(false)),
+            Some('h') if modifiers.command() && !modifiers.shift() && !mac_keys() => Some(Key::Find(true)),
+            Some('g') if modifiers.command() && mac_keys() => Some(Key::Match(!modifiers.shift())),
             Some('s') if modifiers.command() && !modifiers.shift() => Some(Key::Save),
             _ => None,
         },
@@ -1575,7 +1586,11 @@ pub fn view<'a, M: Clone + 'a>(
         }
         if let Some(find) = &editor.find {
             let first = editor.whole_line(range.start);
-            for found in find.matches.iter().skip_while(|found| found.line < first) {
+            // The match in hand is drawn here too, in the colour of
+            // selected text: while the keyboard is in the find bar the
+            // text draws no selection of its own.
+            let in_hand = editor.match_in_hand();
+            for (index, found) in find.matches.iter().enumerate().skip_while(|(_, found)| found.line < first) {
                 let line = editor.shown_line(found.line);
                 if line >= range.end {
                     break;
@@ -1585,7 +1600,8 @@ pub fn view<'a, M: Clone + 'a>(
                 }
                 let text = editor.line(line);
                 let (from, to) = (column_x(&text, found.start), column_x(&text, found.end));
-                layers = layers.push(pin(patch(theme, T::Selected, Length::Fixed(to - from))).x(from).y(line_y(line)));
+                let token = if in_hand == Some(index) { T::Selection } else { T::Selected };
+                layers = layers.push(pin(patch(theme, token, Length::Fixed(to - from))).x(from).y(line_y(line)));
             }
         }
         layers = layers.push(field);
@@ -1987,21 +2003,27 @@ fn strip<'a, M: Clone + 'a>(
     let text_of = editor.line(position.line);
     let column = text_of.get(..position.column).unwrap_or(&text_of).chars().count();
     let place = format!("Ln {}, Col {}", editor.whole_line(position.line) + 1, column + 1);
+    let short_place = format!("{}:{}", editor.whole_line(position.line) + 1, column + 1);
     let small =
         |content: String, token: T| text(content).size(UI_SMALL).wrapping(Wrapping::None).color(theme.color(token));
-    // The strip knows its width, so a sentence too long for it ends in
-    // an ellipsis and shows whole in a tooltip.
+    let width = |content: &str, font| crate::measure::width(content, UI_SMALL, font);
+    // The strip knows its width. The sentence gets the room: when it
+    // would be cut the count goes first, then the place is written
+    // short, and only then does the sentence end in an ellipsis, whole
+    // in a tooltip.
     let strip = responsive(move |size| {
         let mut strip = row![].spacing(SPACE_2).align_y(Alignment::Center).height(Length::Fill);
-        let mut room = size.width - crate::measure::width(&place, UI_SMALL, font::MONO) - SPACE_2;
+        let (long, short) = (width(&place, font::MONO), width(&short_place, font::MONO));
+        let place_of = |short: bool| if short { short_place.clone() } else { place.clone() };
         match editor.problems.get(editor.shown) {
             Some(problem) => {
+                let whole = sentence(problem);
                 let count = (editor.problems.len() > 1).then(|| tally(&editor.problems));
-                if let Some(count) = &count {
-                    room -= crate::measure::width(count, UI_SMALL, font::UI) + SPACE_2;
-                }
-                let (said, cut) =
-                    crate::measure::fit(&sentence(problem), UI_SMALL, font::UI, room - STATUS_DOT - MARK_GAP);
+                let wanted = width(&whole, font::UI) + STATUS_DOT + MARK_GAP;
+                let count_width = count.as_ref().map(|count| width(count, font::UI));
+                let (counted, shortened) = strip_fit(wanted, count_width, long, size.width);
+                let room = size.width - SPACE_2 - if shortened { short } else { long };
+                let (said, cut) = crate::measure::fit(&whole, UI_SMALL, font::UI, room - STATUS_DOT - MARK_GAP);
                 let shown = row![crate::status::mark(theme, status_of(problem.severity)), small(said, T::Text)]
                     .spacing(MARK_GAP)
                     .align_y(Alignment::Center);
@@ -2009,23 +2031,25 @@ fn strip<'a, M: Clone + 'a>(
                     .interaction(iced::mouse::Interaction::Pointer)
                     .on_press(on_event(Event::Key(Key::Problem(true))));
                 strip = strip.push(if cut {
-                    let whole = container(text(sentence(problem)).size(UI_SMALL).color(theme.color(T::Text)))
-                        .max_width(HINT_WIDTH);
+                    let whole = container(text(whole).size(UI_SMALL).color(theme.color(T::Text))).max_width(HINT_WIDTH);
                     crate::tip::tip_at(theme, pressed, whole, iced::widget::tooltip::Position::Top, crate::tip::DELAY)
                 } else {
                     pressed.into()
                 });
-                if let Some(count) = count {
+                if let Some(count) = count.filter(|_| counted) {
                     strip = strip.push(small(count, T::TextSecondary));
                 }
+                strip.push(small(place_of(shortened), T::TextMuted).font(font::MONO)).into()
             }
             None => {
                 let caption = editor.assist.as_ref().and_then(|assist| assist.caption()).unwrap_or_default();
+                let (_, shortened) = strip_fit(width(&caption, font::UI), None, long, size.width);
+                let room = size.width - SPACE_2 - if shortened { short } else { long };
                 let (caption, _) = crate::measure::fit(&caption, UI_SMALL, font::UI, room);
                 strip = strip.push(container(small(caption, T::TextMuted)).width(Length::Fill));
+                strip.push(small(place_of(shortened), T::TextMuted).font(font::MONO)).into()
             }
         }
-        strip.push(small(place.clone(), T::TextMuted).font(font::MONO)).into()
     });
     container(strip)
         .height(STRIP_HEIGHT)
@@ -2037,6 +2061,21 @@ fn strip<'a, M: Clone + 'a>(
             ..Default::default()
         })
         .into()
+}
+
+/// What a strip `room` pixels wide keeps beside a sentence `wanted`
+/// pixels wide: whether it shows the count of the problems, and whether
+/// it writes the caret's place short ("14:1"). The sentence gets the
+/// room: the count goes first, then the long place.
+fn strip_fit(wanted: f32, count: Option<f32>, long: f32, room: f32) -> (bool, bool) {
+    let with_count = count.map_or(0.0, |count| count + SPACE_2);
+    if wanted + with_count + SPACE_2 + long <= room {
+        (count.is_some(), false)
+    } else if wanted + SPACE_2 + long <= room {
+        (false, false)
+    } else {
+        (false, true)
+    }
 }
 
 /// How many problems there are, in words: "1 error, 2 warnings".
@@ -2352,6 +2391,12 @@ spec:
         }
         assert_eq!(shown(&editor), "Warning on line 1: not good");
         assert_eq!(tally(editor.problems()), "2 warnings");
+        // A narrow strip gives the sentence the room: the count goes
+        // first, then the place is written short.
+        assert_eq!(strip_fit(200.0, Some(90.0), 80.0, 400.0), (true, false));
+        assert_eq!(strip_fit(200.0, Some(90.0), 80.0, 300.0), (false, false));
+        assert_eq!(strip_fit(200.0, Some(90.0), 80.0, 280.0), (false, true));
+        assert_eq!(strip_fit(200.0, None, 80.0, 400.0), (false, false));
         // The list is as tall as what the row in hand says.
         let hint = |doc: &str| Hint { label: "x".into(), detail: String::new(), doc: doc.into(), insert: "x".into() };
         let popup = |doc: &str| Popup { from: 0, items: vec![hint(doc)], selected: 0, top: 0 };

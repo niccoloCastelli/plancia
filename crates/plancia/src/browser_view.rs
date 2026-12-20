@@ -43,6 +43,11 @@ pub fn panel_layout(drawer: &drawer::State, page: f32) -> (f32, bool) {
     (width, page - width >= SIDE_PANEL_PAGE_MIN)
 }
 
+/// The view header: its height, and the widths the filter field takes.
+const HEADER_HEIGHT: f32 = 30.0;
+const HEADER_FILTER_WIDTH: f32 = 260.0;
+const HEADER_FILTER_MIN: f32 = 200.0;
+
 /// The widget id of the list's text filter, which `/` and Ctrl+F focus.
 pub const FILTER_ID: &str = "list-filter";
 
@@ -331,6 +336,16 @@ impl App {
     /// limited to, how many rows there are; on the right the text filter
     /// and the buttons of the view. A line closes it.
     fn view_header<'a>(&'a self, tab: &'a ClusterTab, list: &'a List) -> Element<'a, Message> {
+        // The header knows its width: on a narrow page (the side panel
+        // open) the count goes first, then the filter field gets shorter,
+        // so that nothing is drawn over the title.
+        let header = responsive(move |size| self.header_row(tab, list, size.width));
+        column![container(header).height(HEADER_HEIGHT), Space::new().height(SPACE_3), widget::divider_h(self.theme())]
+            .into()
+    }
+
+    /// The row of the view header for a page `width` pixels wide.
+    fn header_row<'a>(&'a self, tab: &'a ClusterTab, list: &'a List, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         let id = tab.id;
         // The name the sidebar gives the kind, else the kind itself.
@@ -342,6 +357,7 @@ impl App {
             .flat_map(|group| group.kinds)
             .find(|(_, kind)| *kind == list.kind)
             .map_or_else(|| list.kind.kind.clone(), |(label, _)| label);
+        let mut taken = plancia_ui::measure::width(&name, TITLE, font::UI_SEMIBOLD);
         let mut left = row![widget::title(t, name)].spacing(SPACE_3).align_y(Alignment::Center);
 
         // The namespaces the view is limited to, as a way to change them.
@@ -355,6 +371,7 @@ impl App {
             if let Some(glyph) = Icon::by_name("square-dashed") {
                 content = content.push(widget::icon(t, glyph, ICON_SM, T::TextSecondary));
             }
+            taken += SPACE_3 + 2.0 * SPACE_2 + ICON_SM + 6.0 + plancia_ui::measure::width(&label, UI, font::UI);
             content = content.push(text(label).size(UI).color(t.color(T::TextSecondary)).wrapping(Wrapping::None));
             let open = Message::Browse(id, Action::Namespaces(picker::Event::Open));
             let filter = button(content)
@@ -379,17 +396,19 @@ impl App {
         } else {
             format!("{} of {}", list.rows_shown(), list.total())
         };
-        left = left.push(text(count).size(MONO).font(font::MONO).color(t.color(T::TextMuted)));
-
         let search =
             input::filter(t, "Filter this list", &tab.browser.filter, Some(FILTER_ID), Some("/"), move |value| {
                 Message::SetFilter(id, value)
             });
+        // The two icon buttons after the field, and on the Pods list the
+        // button before it.
+        let mut buttons = 2.0 * (SPACE_2 + ICON_BUTTON);
         let mut right = row![].spacing(SPACE_2).align_y(Alignment::Center);
         if list.kind.is("", "Pod") {
             // One press for the pods that were OOM-killed, another to see all.
             let on = tab.browser.filter.trim().eq_ignore_ascii_case(crate::browser::OOM_FILTER);
             let next = if on { String::new() } else { crate::browser::OOM_FILTER.to_string() };
+            buttons += SPACE_2 + 2.0 * SPACE_3 + plancia_ui::measure::width("OOM-killed", UI, font::UI_MEDIUM);
             right = right.push(widget::text_button(
                 t,
                 "OOM-killed",
@@ -397,8 +416,17 @@ impl App {
                 Some(Message::SetFilter(id, next)),
             ));
         }
-        right = right
-            .push(container(search).width(260))
+        // What is left for the filter field after the title, the
+        // namespaces and the buttons; the count shows only when the
+        // field has its whole width and there is still room.
+        let room = width - taken - buttons - SPACE_3;
+        let field = room.clamp(HEADER_FILTER_MIN, HEADER_FILTER_WIDTH);
+        if room - HEADER_FILTER_WIDTH >= SPACE_3 + plancia_ui::measure::width(&count, MONO, font::MONO) {
+            left = left
+                .push(text(count).size(MONO).font(font::MONO).wrapping(Wrapping::None).color(t.color(T::TextMuted)));
+        }
+        let right = right
+            .push(container(search).width(field))
             .push(widget::icon_button(
                 t,
                 Icon::Columns3,
@@ -411,12 +439,7 @@ impl App {
                 "Read the list again",
                 (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
             ));
-        column![
-            row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center),
-            Space::new().height(SPACE_3),
-            widget::divider_h(t),
-        ]
-        .into()
+        row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center).height(Length::Fill).into()
     }
 
     fn list_area<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {

@@ -374,6 +374,26 @@ mod enabled {
             }
             None => Task::none(),
         };
+        // `PLANCIA_FIND` opens the find bar of the YAML being edited on
+        // this search and goes to its second match.
+        let finding = match env("PLANCIA_FIND") {
+            Some(query) => {
+                use plancia_ui::editor::{Event as Typed, FindEvent};
+                let find =
+                    |event| Message::Browse(tab, Action::Edit(crate::browser::EditEvent::Editor(Typed::Find(event))));
+                let found = vec![
+                    find(FindEvent::Open(true)),
+                    find(FindEvent::Query(query)),
+                    find(FindEvent::Next),
+                    find(FindEvent::Next),
+                ];
+                Task::perform(tokio::time::sleep(Duration::from_millis(2000)), move |()| {
+                    Message::Browse(tab, Action::Woke)
+                })
+                .chain(found.into_iter().map(Task::done).fold(Task::none(), Task::chain))
+            }
+            None => Task::none(),
+        };
         before
             .into_iter()
             .map(Task::done)
@@ -381,6 +401,7 @@ mod enabled {
             .chain(expand)
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
             .chain(typing)
+            .chain(finding)
             .chain(later(wait(800), Msg::Ready(tab)))
     }
 

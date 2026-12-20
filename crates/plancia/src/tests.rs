@@ -3431,6 +3431,53 @@ fn a_selection_dragged_to_the_edge_of_the_yaml_editor_scrolls_it() {
     assert_eq!(act(Typed::Tick).0, Effect::Editor(Scroll::None));
 }
 
+/// Draws what the server refused in both themes into `target/snapshots/`:
+/// the marks on the lines of the fields it names, and its words in the
+/// strip. Not compared, as the other screens.
+#[test]
+fn a_refusal_of_the_server_renders_in_both_themes() -> Result<(), Error> {
+    use crate::browser::EditEvent;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        let (mut app, id) = connected(&runtime, &server);
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+        select_row(&runtime, &mut app, id, 0);
+        act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+        let (kind, key) = {
+            let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+            (detail.kind.clone(), detail.key.clone())
+        };
+        let refusal = SessionError::Api {
+            action: "apply ConfigMap shop/settings".into(),
+            code: 422,
+            message: "ConfigMap \"settings\" is invalid: [data.a: Invalid value: \"1\": too short, \
+                      metadata.labels: Required value]"
+                .into(),
+        };
+        let _ = app.update(Message::Applied(id, app.connection(id), kind, key, false, Err(refusal)));
+        let editor = app.tabs[0].browser.editor().expect("an editor");
+        let said: Vec<&str> = editor.problems().iter().map(|problem| problem.message.as_str()).collect();
+        assert_eq!(said, ["Server: labels: Required value", "Server: Invalid value: \"1\": too short"]);
+        assert!(!editor.has_errors());
+        shows(&app, &["2 errors"]);
+        let mut ui = simulator(&app);
+        let snapshot = ui.snapshot(&app.iced_theme())?;
+        let file = format!("shell-{theme}-yaml-refused");
+        for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stale.file_name().to_string_lossy().starts_with(&format!("{file}-")) {
+                let _ = std::fs::remove_file(stale.path());
+            }
+        }
+        assert!(snapshot.matches_image(dir.join(&file))?);
+    }
+    Ok(())
+}
+
 /// Draws the YAML editor in both themes into `target/snapshots/` for a
 /// human to look at: a warning, an error below it, and the list of hints
 /// open under the caret. Not compared, as the other screens.
@@ -3483,7 +3530,10 @@ fn the_yaml_editor_renders_in_both_themes() -> Result<(), Error> {
         let severities: Vec<Severity> = editor.problems().iter().map(|problem| problem.severity).collect();
         assert_eq!(severities, [Severity::Error, Severity::Warning], "{:?}", editor.problems());
         assert_eq!(editor.hints(), Some((vec!["binaryData", "immutable"], 0)));
-        shows(&app, &["1 error, 1 warning", "binaryData", "map of string", "BinaryData contains the binary data."]);
+        shows(&app, &["binaryData", "map of string", "BinaryData contains the binary data."]);
+        // The side panel is narrow: the strip gives the sentence the
+        // room and drops the count of the problems.
+        hides(&app, &["1 error, 1 warning"]);
         let mut ui = simulator(&app);
         let snapshot = ui.snapshot(&app.iced_theme())?;
         let file = format!("shell-{theme}-yaml-editor");

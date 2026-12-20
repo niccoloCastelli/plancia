@@ -119,6 +119,12 @@ pub enum Btn {
 pub fn btn(theme: &Theme, kind: Btn) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        // Ember and crimson mean "this will do something": a button that
+        // cannot act takes the secondary look before it is dimmed.
+        let kind = match kind {
+            Btn::Primary | Btn::Danger if status == button::Status::Disabled => Btn::Secondary,
+            kind => kind,
+        };
         let (bg, fg, line) = match kind {
             Btn::Primary => (
                 Some(theme.color(if hovered { T::AccentStrongHover } else { T::AccentStrong })),

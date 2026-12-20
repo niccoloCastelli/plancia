@@ -81,7 +81,26 @@ fn the_keys_of_the_editor_reach_it() {
             Key::PageUp(true),
         ]
     );
-    // Plain typing and the arrows are the text field's own.
+    // Find, replace and save. Replace is Ctrl+H, but Cmd+Option+F on
+    // macOS, where Cmd+H hides the application: one of the two opens
+    // it, the other does nothing.
+    let events = pressed(
+        &editor,
+        [
+            letter("f", Modifiers::CTRL),
+            letter("h", Modifiers::CTRL),
+            letter("f", Modifiers::CTRL | Modifiers::ALT),
+            letter("s", Modifiers::CTRL),
+            named(Named::F3, none),
+            // Cmd+G and Shift+Cmd+G are the next and the previous match
+            // on macOS only.
+            letter("g", Modifiers::CTRL),
+        ],
+    );
+    let mut expected = vec![Key::Find(false), Key::Find(true), Key::Save, Key::Match(true)];
+    expected.extend(editor::mac_keys().then_some(Key::Match(true)));
+    assert_eq!(keys_of(&events), expected);
+
     let events = pressed(&editor, [letter("a", none), named(Named::ArrowDown, none), named(Named::Escape, none)]);
     assert_eq!(keys_of(&events), []);
     assert!(events.iter().any(|event| matches!(event, editor::Event::Action(Action::Edit(Edit::Insert('a'))))));

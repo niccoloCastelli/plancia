@@ -83,14 +83,16 @@ pub struct Shortcut {
     pub reserved: bool,
     /// Keeps Ctrl on macOS instead of becoming Cmd.
     pub ctrl_on_mac: bool,
+    /// The keys on macOS, where they are not these with Cmd for Ctrl.
+    pub mac: Option<&'static str>,
 }
 
 const fn shortcut(command: Command, keys: &'static str, label: &'static str) -> Shortcut {
-    Shortcut { command, keys, label, reserved: false, ctrl_on_mac: false }
+    Shortcut { command, keys, label, reserved: false, ctrl_on_mac: false, mac: None }
 }
 
 const fn reserved(command: Command, keys: &'static str, label: &'static str) -> Shortcut {
-    Shortcut { command, keys, label, reserved: true, ctrl_on_mac: false }
+    Shortcut { command, keys, label, reserved: true, ctrl_on_mac: false, mac: None }
 }
 
 /// Every shortcut, in the order the shortcuts list shows them.
@@ -126,11 +128,15 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "F8",
         "In the YAML editor: go to the next problem (Shift+F8 the previous). Tab indents there; Escape gives the keyboard back",
     ),
-    reserved(
-        Command::EditorReplace,
-        "Ctrl+H",
-        "In the YAML editor: find and replace (Ctrl+F finds; F3 the next match)",
-    ),
+    // Cmd+H hides the application on macOS.
+    Shortcut {
+        mac: Some("Cmd+Option+F"),
+        ..reserved(
+            Command::EditorReplace,
+            "Ctrl+H",
+            "In the YAML editor: find and replace (Ctrl+F finds; F3 the next match, on macOS also Cmd+G)",
+        )
+    },
     reserved(Command::EditorSave, "Ctrl+S", "In the YAML editor: apply, or save the automation"),
     shortcut(
         Command::CloseDockTab,
@@ -153,7 +159,11 @@ impl Shortcut {
     /// The keys as shown on macOS or elsewhere: on macOS Ctrl becomes Cmd
     /// unless the shortcut keeps Ctrl.
     pub fn keys_on(&self, mac: bool) -> String {
-        if mac && !self.ctrl_on_mac { self.keys.replace("Ctrl", "Cmd") } else { self.keys.to_string() }
+        match self.mac {
+            Some(keys) if mac => keys.to_string(),
+            _ if mac && !self.ctrl_on_mac => self.keys.replace("Ctrl", "Cmd"),
+            _ => self.keys.to_string(),
+        }
     }
 }
 
@@ -288,6 +298,10 @@ mod tests {
     fn on_macos_ctrl_becomes_cmd_except_for_ctrl_tab() {
         let find = |command| SHORTCUTS.iter().find(|s| s.command == command).unwrap();
         assert_eq!(find(Command::Settings).keys_on(true), "Cmd+,");
+        // Cmd+H belongs to the system: replace has its own keys there.
+        assert_eq!(find(Command::EditorReplace).keys_on(true), "Cmd+Option+F");
+        assert_eq!(find(Command::EditorReplace).keys_on(false), "Ctrl+H");
+        assert_eq!(find(Command::EditorSave).keys_on(true), "Cmd+S");
         assert_eq!(find(Command::NamespaceChecklist).keys_on(true), "Cmd+Shift+N");
         assert_eq!(find(Command::NextCluster).keys_on(true), "Ctrl+Tab");
         assert_eq!(find(Command::NextRegion).keys_on(true), "Tab");
