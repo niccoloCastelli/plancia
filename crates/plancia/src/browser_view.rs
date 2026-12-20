@@ -135,7 +135,15 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
         badge,
         status: trailing.map(|(level, word)| (status_of(*level), Cow::Borrowed(word.as_str()))),
         note: false,
-        aside: look.again.map(|again| (Cow::Borrowed(again.words()), Cow::Borrowed(again.explanation()))),
+        // Why the line does not open; else where it lives, when no
+        // column says so.
+        aside: match (look.again, look.namespace) {
+            (Some(again), _) => Some((Cow::Borrowed(again.words()), Cow::Borrowed(again.explanation()))),
+            (None, Some(namespace)) => {
+                Some((Cow::Borrowed(namespace), Cow::Owned(format!("In namespace {namespace}"))))
+            }
+            (None, None) => None,
+        },
     })
 }
 

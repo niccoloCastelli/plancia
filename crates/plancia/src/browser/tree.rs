@@ -285,6 +285,9 @@ pub struct LineLook<'a> {
     pub trailing: Option<&'a (Level, String)>,
     /// The line is an object it is under, and so does not open.
     pub again: Option<Again>,
+    /// The namespace of a line under a row, when no column of the list
+    /// shows it: the pods under a node come from many.
+    pub namespace: Option<&'a str>,
 }
 
 impl List {
@@ -928,6 +931,7 @@ impl List {
                     note: None,
                     trailing: None,
                     again: None,
+                    namespace: None,
                 }
             }
             Line::Child(child) => {
@@ -942,6 +946,13 @@ impl List {
                     note: child.note.as_deref(),
                     trailing: child.trailing.as_ref(),
                     again: child.again,
+                    namespace: child.id.key().namespace.as_deref().filter(|_| {
+                        let object = slot != CONTAINER && slot != NOTE;
+                        let shown = |column: &plancia_core::view::ColumnDef| {
+                            matches!(column.source, plancia_core::view::Source::Namespace)
+                        };
+                        object && !self.view.columns.iter().any(shown)
+                    }),
                 }
             }
         })

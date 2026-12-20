@@ -2660,6 +2660,12 @@ fn cron_jobs_services_and_nodes_expand_in_place() {
     pump(&runtime, &mut app, id, "the pods of the shop", |app| tree(app, id).len() == 6);
     assert_eq!(tree(&app, id)[2..], ["  stray", "  backup-1-x", "  web-new-a", "  web-new-b"]);
     assert_eq!(cell(&app, id, 0, "Pods"), "1/1", "the pods of the shop show, and are not rolled up");
+    // The list of nodes has no column for a namespace, so each pod says
+    // its own after its name.
+    let places: Vec<Option<&str>> =
+        (0..6).map(|at| list(&app, id).line_look(at).and_then(|look| look.namespace)).collect();
+    assert_eq!(places, [None, None, Some("kube-system"), Some("shop"), Some("shop"), Some("shop")]);
+    shows(&app, &["stray", "kube-system", "shop"]);
     server.delete("pods", Some("kube-system"), "stray");
 
     // The other way round: a ConfigMap opens into the pods that read it.
@@ -2670,6 +2676,8 @@ fn cron_jobs_services_and_nodes_expand_in_place() {
     assert_eq!(tree(&app, id), ["settings", "  (Loading\u{2026})"]);
     pump(&runtime, &mut app, id, "the pods", |app| tree(app, id).len() == 4);
     assert_eq!(tree(&app, id), ["settings", "  backup-1-x", "  web-new-a", "  web-new-b"]);
+    // Here the Namespace column says where a pod lives: nothing is added.
+    assert_eq!(list(&app, id).line_look(1).and_then(|look| look.namespace), None);
     // No column of a ConfigMap shows a status: it follows the pod's name.
     shows(&app, &["web-new-b", "CrashLoopBackOff"]);
     picture(&app, "tree-configmap");
