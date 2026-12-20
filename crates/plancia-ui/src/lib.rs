@@ -19,6 +19,8 @@
 //!   selected row.
 //! - [`detail`]: side panel, sections, label chips, condition list,
 //!   segmented control and a read-only code view.
+//! - [`editor`]: the YAML editor: indentation, history, problem marks and
+//!   hints at the caret.
 //! - [`honeycomb`]: many things of one kind as hexagon cells in the colour
 //!   of their state: the pods of a cluster or a node.
 //! - [`dock`]: a panel under a page, below a strip of tabs, that resizes,
@@ -38,6 +40,7 @@ pub mod confirm;
 pub mod detail;
 pub mod dock;
 pub mod drawer;
+pub mod editor;
 pub mod empty;
 pub mod focus;
 pub mod font;

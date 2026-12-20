@@ -13,9 +13,10 @@ use iced::widget::text_editor;
 use plancia_core::object::{self, Summary, age};
 use plancia_core::{
     ApiCatalog, CellValue, DynamicObject, Level, ListView, ObjKey, Operation, PrinterColumn, ResourceKind,
-    ResourceStore, Scope, Size, Update, WatchHandle, WatchStatus, yaml,
+    ResourceStore, Schema, Scope, Size, Update, WatchHandle, WatchStatus, yaml,
 };
 use plancia_ui::code::CodeDoc;
+use plancia_ui::editor::{self, Editor};
 use plancia_ui::space::SPACE_3;
 use plancia_ui::table::{Align, Column, ColumnWidth, Sort};
 use plancia_ui::toast::{self, Toasts};
@@ -92,8 +93,11 @@ pub enum EditState {
 /// The YAML of the selected object while it is being edited.
 #[derive(Debug)]
 pub struct Edit {
-    pub content: text_editor::Content,
+    pub editor: Editor,
     pub state: EditState,
+    /// The fields of the object's kind, once the cluster has said them:
+    /// the editor checks the text against them and offers them.
+    schema: Option<Arc<Schema>>,
 }
 
 /// What the user does with the YAML editor.
@@ -101,7 +105,8 @@ pub struct Edit {
 pub enum EditEvent {
     Begin,
     Cancel,
-    Text(text_editor::Action),
+    /// Something done in the editor: typing, a key, the wheel.
+    Editor(editor::Event),
     /// Ask the server to check the text without storing it.
     Validate,
     Apply,
@@ -1045,6 +1050,8 @@ pub enum Effect {
     ApplyYaml(ResourceKind, ObjKey, String, bool),
     /// Give the keyboard to the YAML editor.
     FocusEditor,
+    /// Scroll the YAML editor: to its caret, or by the wheel.
+    Editor(editor::Effect),
     /// Forward a free local port to this port of the pod.
     Forward(ObjKey, u16),
     /// Open a tab of the dock with this name on the logs of these containers.
@@ -2034,7 +2041,7 @@ impl Browser {
             (EditEvent::Begin, None) if !detail.deleted => {
                 // The latest version is read whole: what the list holds may
                 // be a part, and a Secret's values are hidden in the view.
-                detail.edit = Some(Edit { content: text_editor::Content::new(), state: EditState::Loading });
+                detail.edit = Some(Edit { editor: Editor::default(), state: EditState::Loading, schema: None });
                 detail.tab = DetailTab::Yaml;
                 Effect::FetchForEdit(target.0, target.1)
             }
@@ -2042,22 +2049,22 @@ impl Browser {
                 detail.edit = None;
                 Effect::None
             }
-            (EditEvent::Text(action), Some(edit)) if edit.state != EditState::Loading => {
+            (EditEvent::Editor(event), Some(edit)) if edit.state != EditState::Loading => {
+                let outcome = edit.editor.update(event);
                 // A change makes an earlier answer of the server stale.
-                if action.is_edit() && edit.state != EditState::Applying {
+                if outcome.edited && edit.state != EditState::Applying {
                     edit.state = EditState::Editing;
                 }
-                if !(action.is_edit() && edit.state == EditState::Applying) {
-                    edit.content.perform(action);
-                }
-                Effect::None
+                Effect::Editor(outcome.effect)
             }
             (event @ (EditEvent::Validate | EditEvent::Apply), Some(edit))
                 if !matches!(edit.state, EditState::Loading | EditState::Checking | EditState::Applying) =>
             {
                 let dry_run = matches!(event, EditEvent::Validate);
                 edit.state = if dry_run { EditState::Checking } else { EditState::Applying };
-                Effect::ApplyYaml(target.0, target.1, edit.content.text(), dry_run)
+                // What is on its way to be stored is not changed under it.
+                edit.editor.lock(!dry_run);
+                Effect::ApplyYaml(target.0, target.1, edit.editor.text().to_string(), dry_run)
             }
             _ => Effect::None,
         }
@@ -2078,7 +2085,8 @@ impl Browser {
         };
         match result {
             Ok(object) => {
-                edit.content = text_editor::Content::with_text(&yaml::to_yaml_whole(&object));
+                let assist = crate::assist::Yaml::of(edit.schema.clone());
+                edit.editor = Editor::with_assist(&yaml::to_yaml_whole(&object), assist);
                 edit.state = EditState::Editing;
                 Effect::FocusEditor
             }
@@ -2087,6 +2095,22 @@ impl Browser {
                 Effect::None
             }
         }
+    }
+
+    /// The cluster said which fields the kind of the edited object has,
+    /// or that it does not say.
+    pub fn schema_loaded(&mut self, kind: &ResourceKind, key: &ObjKey, schema: Option<Arc<Schema>>) {
+        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else { return };
+        let Some(edit) = &mut detail.edit else { return };
+        edit.schema = schema.clone();
+        if edit.state != EditState::Loading {
+            edit.editor.set_assist(Some(Box::new(crate::assist::Yaml::of(schema))));
+        }
+    }
+
+    /// The editor of the YAML being edited, if one is open.
+    pub fn editor(&self) -> Option<&Editor> {
+        self.detail.as_ref().and_then(|detail| detail.edit.as_ref()).map(|edit| &edit.editor)
     }
 
     /// The server answered a dry run or an apply of the edited YAML.
@@ -2107,7 +2131,10 @@ impl Browser {
                 detail.show(&object, now);
                 self.toasts.push(toast::Kind::Success, format!("Applied {}", key.name), now);
             }
-            Err(error) => edit.state = EditState::Failed(error),
+            Err(error) => {
+                edit.editor.lock(false);
+                edit.state = EditState::Failed(error);
+            }
         }
     }
 

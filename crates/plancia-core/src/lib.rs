@@ -25,12 +25,16 @@
 //! - [`status`] works out the state of a cluster from its objects:
 //!   capacity, problems, top consumers.
 //! - [`slim`] names what the store keeps of the kinds that come in thousands.
+//! - [`schema`] reads the fields of a kind from the cluster's OpenAPI
+//!   documents, and [`assist`] uses them to check YAML being edited and
+//!   to offer the fields that fit at a place.
 //! - [`object`], [`path`] and [`yaml`] are helpers over dynamic objects:
 //!   identity and summary, printer-column paths, YAML rendering.
 //!
 //! Everything that talks to a cluster is `async` and bounded by a timeout,
 //! and errors are worded for people ([`SessionError`]).
 
+pub mod assist;
 pub mod catalog;
 pub mod discovery;
 pub mod exec;
@@ -45,6 +49,7 @@ pub mod prometheus;
 pub mod quantity;
 pub mod related;
 pub mod relation;
+pub mod schema;
 pub mod session;
 pub mod settings;
 pub mod slim;
@@ -70,5 +75,6 @@ pub use metrics::{Metrics, ReadyCheck, Usage};
 pub use object::{Condition, ObjKey, Owner, Summary};
 pub use ops::Operation;
 pub use relation::{ChildIndex, Container, Relation, Rollup};
+pub use schema::Schema;
 pub use store::{Query, ResourceStore, Scope, StoreOptions, Update, WatchHandle, WatchInfo, WatchStatus};
 pub use view::{CellValue, ColumnDef, Level, ListView, PrinterColumn, Size};

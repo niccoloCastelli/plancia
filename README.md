@@ -70,6 +70,13 @@ Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
   moves things asks first, with the objects by name.
 - The YAML of an object can be edited in the side panel: Validate lets the
   server check it without storing anything, Apply replaces the object.
+  The editor indents by itself (Enter, Tab, Shift+Tab), undoes and redoes,
+  marks the line where the text stops being YAML, and knows the fields of
+  the kind from the cluster's own OpenAPI documents, custom resources
+  included: it lists the fields that fit while a key is typed (Ctrl+Space
+  anywhere), the values a field names after its colon, and warns of
+  fields the kind does not have. Automations and Helm values are written
+  in the same editor.
 - ConfigMaps and Secrets list their data; a Secret's values show only when
   asked. Events has its own section, and the side panel lists the events
   about its object.

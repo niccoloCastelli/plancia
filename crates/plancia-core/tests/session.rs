@@ -127,3 +127,32 @@ async fn forbidden_namespace_list_keeps_the_session() {
     assert_eq!(action, "list namespaces");
     assert!(err.to_string().starts_with("not allowed to list namespaces (403 Forbidden): "), "{err}");
 }
+
+/// The fields of a kind come from the OpenAPI document of its group and
+/// version; a server that has none says so without an error.
+#[tokio::test]
+async fn the_fields_of_a_kind_are_read_from_the_cluster() {
+    use plancia_core::ResourceKind;
+    use plancia_core::schema::Step;
+    let document = serde_json::json!({"components": {"schemas": {"io.k8s.api.apps.v1.Deployment": {
+        "type": "object",
+        "properties": {
+            "metadata": {"type": "object"},
+            "spec": {"type": "object", "properties": {"replicas": {"type": "integer"}}},
+        },
+        "x-kubernetes-group-version-kind": [{"group": "apps", "kind": "Deployment", "version": "v1"}],
+    }}}});
+    let server = FakeApiServer::start(Behaviour::default().with_openapi("apis/apps/v1", document)).await;
+    let catalog = Catalog::from_paths(&[server.kubeconfig()]);
+    let session = ClusterSession::connect(&catalog, "fake", quick()).await.expect("connect");
+    let deployment = ResourceKind::new("apps", "v1", "Deployment", "deployments", true);
+    let schema = session.schema(&deployment).await.expect("an answer").expect("a schema");
+    assert_eq!(schema.title, "Deployment, apps/v1");
+    assert!(schema.at(&[Step::Key("spec".into()), Step::Key("replicas".into())]).is_some());
+    assert!(server.requests().iter().any(|request| request.contains("/openapi/v3/apis/apps/v1")));
+    // A kind the document does not hold, and a group without a document.
+    let stateful = ResourceKind::new("apps", "v1", "StatefulSet", "statefulsets", true);
+    assert_eq!(session.schema(&stateful).await.expect("an answer"), None);
+    let pod = ResourceKind::new("", "v1", "Pod", "pods", true);
+    assert_eq!(session.schema(&pod).await.expect("an answer"), None);
+}

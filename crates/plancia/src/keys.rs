@@ -58,6 +58,12 @@ pub enum Command {
     FoldYaml,
     /// Reserved: the YAML view unfolds the block at the caret.
     UnfoldYaml,
+    /// Reserved: the YAML editor lists the fields or values that fit.
+    EditorHints,
+    /// Reserved: the YAML editor undoes the last change.
+    EditorUndo,
+    /// Reserved: the YAML editor goes to the next problem.
+    EditorProblem,
 }
 
 /// One row of the registry.
@@ -102,6 +108,16 @@ pub const SHORTCUTS: &[Shortcut] = &[
     reserved(Command::FocusFilter, "Ctrl+F", "Filter the list (also /)"),
     reserved(Command::FoldYaml, "Ctrl+Shift+[", "Fold the YAML block at the caret"),
     reserved(Command::UnfoldYaml, "Ctrl+Shift+]", "Unfold the YAML block at the caret"),
+    Shortcut {
+        ctrl_on_mac: true,
+        ..reserved(Command::EditorHints, "Ctrl+Space", "In the YAML editor: list the fields or values that fit")
+    },
+    reserved(Command::EditorUndo, "Ctrl+Z", "In the YAML editor: undo (Ctrl+Shift+Z or Ctrl+Y redoes)"),
+    reserved(
+        Command::EditorProblem,
+        "F8",
+        "In the YAML editor: go to the next problem (Shift+F8 the previous). Tab indents there; Escape gives the keyboard back",
+    ),
     shortcut(
         Command::CloseDockTab,
         "Ctrl+W",

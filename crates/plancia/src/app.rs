@@ -195,6 +195,9 @@ pub enum Message {
     Fetched(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
     /// The whole object the YAML editor asked for.
     EditLoaded(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
+    /// The fields of the kind of the object the YAML editor is on, or
+    /// `None` when the cluster does not say them.
+    SchemaLoaded(TabId, u64, ResourceKind, ObjKey, Option<Arc<plancia_core::Schema>>),
     /// What the server said to edited YAML: a dry run (`true`) or an apply.
     Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
     /// Lines from the log streams of a tab of the dock, of this generation.
@@ -638,6 +641,7 @@ impl App {
             | Message::Forwarded(..)
             | Message::EventsLoaded(..)
             | Message::EditLoaded(..)
+            | Message::SchemaLoaded(..)
             | Message::Applied(..)
             | Message::CatalogLoaded(_)
             | Message::SettingsSaved(_)
@@ -893,6 +897,9 @@ impl App {
                     Effect::ReadClipboard => iced::clipboard::read()
                         .map(move |text| Message::Automations(id, crate::automations::Event::Pasted(text))),
                     Effect::FocusEditor => operation::focus(plancia_ui::code::EDITOR_ID),
+                    Effect::Editor(effect) => {
+                        tab.automations.editor.as_ref().map_or_else(Task::none, |editor| editor.code.task(effect))
+                    }
                     // A run started: its terminal is in the Automations
                     // section, wherever it was started from.
                     Effect::Started(terminal) => {
@@ -923,6 +930,10 @@ impl App {
                     crate::helm::Effect::Scroll(y) => {
                         operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y })
                     }
+                    crate::helm::Effect::Editor(effect) => match &helm.ask {
+                        Some(crate::helm::Ask::Upgrade { values, .. }) => values.task(effect),
+                        _ => Task::none(),
+                    },
                     crate::helm::Effect::Run(action, label) => {
                         let (Some(binary), Some(target)) =
                             (helm.helm.clone(), helm.cli_target(&kubeconfig, &tab.context))
@@ -1060,6 +1071,12 @@ impl App {
                 };
                 let effect = tab.browser.edit_loaded(&kind, &key, result.map_err(|err| err.to_string()));
                 self.run(id, effect)
+            }
+            Message::SchemaLoaded(id, connection, kind, key, schema) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
+                    tab.browser.schema_loaded(&kind, &key, schema);
+                }
+                Task::none()
             }
             Message::Applied(id, connection, kind, key, dry_run, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
@@ -1786,6 +1803,10 @@ impl App {
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
             Effect::FocusEditor => return operation::focus(plancia_ui::code::EDITOR_ID),
+            Effect::Editor(effect) => {
+                let editor = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.browser.editor());
+                return editor.map_or_else(Task::none, |editor| editor.task(effect));
+            }
             Effect::OpenLogs(title, sources) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 let effect = tab.dock.open_logs(title, sources);
@@ -1819,6 +1840,7 @@ impl App {
             | Effect::FocusPicker
             | Effect::FocusScale
             | Effect::FocusEditor
+            | Effect::Editor(_)
             | Effect::OpenLogs(..)
             | Effect::OpenShell(..)
             | Effect::FocusFilter => Task::none(),
@@ -1830,13 +1852,28 @@ impl App {
                     Message::Forwarded(id, connection, forward)
                 })
             }
-            Effect::FetchForEdit(kind, key) => Task::perform(
-                async move {
-                    let object = session.fetch(&kind, &key).await.map(Arc::new);
-                    (kind, key, object)
-                },
-                move |(kind, key, object)| Message::EditLoaded(id, connection, kind, key, object),
-            ),
+            Effect::FetchForEdit(kind, key) => {
+                // The object and the fields of its kind are read side by
+                // side: the editor opens on the first and gains its hints
+                // when the second arrives. A cluster that does not say
+                // the fields leaves an editor that checks the syntax only.
+                let (reader, schema_of) = (session.clone(), (kind.clone(), key.clone()));
+                let schema = Task::perform(
+                    async move {
+                        let schema = reader.schema(&schema_of.0).await.ok().flatten().map(Arc::new);
+                        (schema_of.0, schema_of.1, schema)
+                    },
+                    move |(kind, key, schema)| Message::SchemaLoaded(id, connection, kind, key, schema),
+                );
+                let object = Task::perform(
+                    async move {
+                        let object = session.fetch(&kind, &key).await.map(Arc::new);
+                        (kind, key, object)
+                    },
+                    move |(kind, key, object)| Message::EditLoaded(id, connection, kind, key, object),
+                );
+                Task::batch([object, schema])
+            }
             Effect::ApplyYaml(kind, key, text, dry_run) => Task::perform(
                 async move {
                     let applied = session.apply_yaml(&kind, &key, &text, dry_run).await.map(Arc::new);

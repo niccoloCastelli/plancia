@@ -900,6 +900,7 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::FocusPicker
         | Effect::FocusScale
         | Effect::FocusEditor
+        | Effect::Editor(_)
         | Effect::Forward(..)
         | Effect::OpenLogs(..)
         | Effect::OpenShell(..)
@@ -908,8 +909,10 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
             let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)));
         }
         Effect::FetchForEdit(kind, key) => {
+            let schema = runtime.block_on(session.schema(&kind)).ok().flatten().map(Arc::new);
             let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
-            let _ = app.update(Message::EditLoaded(id, connection, kind, key, object));
+            let _ = app.update(Message::EditLoaded(id, connection, kind.clone(), key.clone(), object));
+            let _ = app.update(Message::SchemaLoaded(id, connection, kind, key, schema));
         }
         Effect::ApplyYaml(kind, key, text, dry_run) => {
             let applied = runtime.block_on(session.apply_yaml(&kind, &key, &text, dry_run)).map(Arc::new);
@@ -3151,6 +3154,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
 fn yaml_is_edited_checked_and_applied_and_secrets_are_revealed() {
     use crate::browser::{EditEvent, EditState};
     use iced::widget::text_editor::{Action as Text, Edit as Change};
+    use plancia_ui::editor::Event as Typed;
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(FakeApiServer::start(small_cluster().writable()));
     let (mut app, id) = connected(&runtime, &server);
@@ -3170,12 +3174,17 @@ fn yaml_is_edited_checked_and_applied_and_secrets_are_revealed() {
     act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
     assert_eq!(state(&app), Some(EditState::Editing));
     shows(&app, &["Cancel", "Validate", "Apply"]);
-    let text = app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().unwrap().content.text();
+    let text = app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().unwrap().editor.text().to_string();
     assert!(text.contains("resourceVersion") && text.contains("name: settings"), "{text}");
     let changed = text.replace("a: '1'", "a: '2'").replace("a: \"1\"", "a: \"2\"");
     assert_ne!(changed, text, "{text}");
-    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::SelectAll)));
-    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::Edit(Change::Paste(Arc::new(changed))))));
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Editor(Typed::Action(Text::SelectAll))));
+    act_on(
+        &runtime,
+        &mut app,
+        id,
+        Action::Edit(EditEvent::Editor(Typed::Action(Text::Edit(Change::Paste(Arc::new(changed)))))),
+    );
 
     // While it is edited the panel stays: Escape and other rows do not take it away.
     let escape = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
@@ -3192,7 +3201,7 @@ fn yaml_is_edited_checked_and_applied_and_secrets_are_revealed() {
         &runtime,
         &mut app,
         id,
-        Action::Edit(EditEvent::Text(Text::Edit(Change::Paste(Arc::new("data: [".into()))))),
+        Action::Edit(EditEvent::Editor(Typed::Action(Text::Edit(Change::Paste(Arc::new("data: [".into())))))),
     );
     act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Apply));
     assert!(matches!(state(&app), Some(EditState::Failed(reason)) if reason.contains("the YAML is not valid")));
@@ -3201,10 +3210,15 @@ fn yaml_is_edited_checked_and_applied_and_secrets_are_revealed() {
     // Start over and apply: the cluster has it, and the panel shows it.
     act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Cancel));
     act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
-    let text = app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().unwrap().content.text();
+    let text = app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().unwrap().editor.text().to_string();
     let changed = text.replace("a: '1'", "a: '2'").replace("a: \"1\"", "a: \"2\"");
-    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::SelectAll)));
-    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Text(Text::Edit(Change::Paste(Arc::new(changed))))));
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Editor(Typed::Action(Text::SelectAll))));
+    act_on(
+        &runtime,
+        &mut app,
+        id,
+        Action::Edit(EditEvent::Editor(Typed::Action(Text::Edit(Change::Paste(Arc::new(changed)))))),
+    );
     act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Apply));
     assert_eq!(state(&app), None);
     assert_eq!(held(), "2");
@@ -3222,6 +3236,102 @@ fn yaml_is_edited_checked_and_applied_and_secrets_are_revealed() {
     let section = app.tab(id).unwrap().section;
     let copied = app.tabs[0].browser.act(section, Action::CopyData(0), Vec::new(), 0);
     assert_eq!(copied, Effect::Copy("secret".into()));
+}
+
+/// The YAML editor knows the fields of the kind from the cluster: it
+/// offers them while a key is typed, offers the values a field names,
+/// and warns of a field the kind does not have. Tab is indentation while
+/// the editor has the keyboard.
+#[test]
+fn the_yaml_editor_offers_the_fields_of_the_kind_and_marks_what_is_wrong() {
+    use crate::browser::{EditEvent, EditState};
+    use iced::widget::text_editor::{Action as Text, Edit as Change, Motion};
+    use plancia_ui::editor::{Event as Typed, Key, Severity};
+    let runtime = Runtime::new().unwrap();
+    let document = json!({"components": {"schemas": {"io.k8s.api.core.v1.ConfigMap": {
+        "type": "object",
+        "properties": {
+            "apiVersion": {"type": "string"},
+            "kind": {"type": "string"},
+            "metadata": {"allOf": [{"$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"}]},
+            "binaryData": {"type": "object", "additionalProperties": {"type": "string", "format": "byte"}},
+            "data": {"type": "object", "additionalProperties": {"type": "string"}},
+            "immutable": {"type": "boolean", "description": "Immutable, if set to true, ensures that data stored in the ConfigMap cannot be updated."},
+        },
+        "x-kubernetes-group-version-kind": [{"group": "", "kind": "ConfigMap", "version": "v1"}],
+    }}}});
+    let server = runtime.block_on(FakeApiServer::start(small_cluster().writable().with_openapi("api/v1", document)));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    select_row(&runtime, &mut app, id, 0);
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+    let edit = |app: &mut App, event: Typed| {
+        let (section, now) = (app.tab(id).unwrap().section, app.now);
+        let tab = app.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+        tab.browser.act(section, Action::Edit(EditEvent::Editor(event)), Vec::new(), now)
+    };
+    let type_text = |app: &mut App, text: &str| {
+        for c in text.chars() {
+            edit(app, Typed::Action(Text::Edit(Change::Insert(c))));
+        }
+    };
+    fn editor(app: &App) -> &plancia_ui::editor::Editor {
+        app.tabs[0].browser.editor().expect("an editor")
+    }
+    let last_line = |app: &App| editor(app).text().lines().last().unwrap_or_default().to_string();
+
+    // The strip says what the hints are for and where the caret is.
+    shows(&app, &["Fields of ConfigMap, v1", "Ln 1, Col 1"]);
+    assert_eq!(editor(&app).problems(), [], "what the cluster stores has no problems");
+
+    // A key being typed at the top level: the fields the object lacks.
+    edit(&mut app, Typed::Action(Text::Move(Motion::DocumentEnd)));
+    type_text(&mut app, "i");
+    assert_eq!(editor(&app).hints(), Some((vec!["immutable", "binaryData"], 0)));
+    shows(&app, &["immutable", "boolean", "binaryData", "map of string"]);
+    shows(&app, &["Immutable, if set to true, ensures that data stored in the ConfigMap cannot be updated."]);
+    // Enter takes the field, and its values are offered at once.
+    assert_eq!(edit(&mut app, Typed::Key(Key::Accept)), Effect::Editor(plancia_ui::editor::Effect::Reveal));
+    assert_eq!(last_line(&app), "immutable: ");
+    assert_eq!(editor(&app).hints(), Some((vec!["true", "false"], 0)));
+    edit(&mut app, Typed::Key(Key::Down));
+    edit(&mut app, Typed::Key(Key::Accept));
+    assert_eq!(last_line(&app), "immutable: false");
+    assert_eq!(editor(&app).hints(), None);
+    assert_eq!(editor(&app).problems(), []);
+
+    // A field the kind does not have is a warning; the server may still
+    // be asked.
+    edit(&mut app, Typed::Key(Key::Enter));
+    type_text(&mut app, "imutable: true");
+    let problems = editor(&app).problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].severity, Severity::Warning);
+    assert_eq!(problems[0].message, "unknown field \"imutable\". Did you mean \"immutable\"?");
+    assert!(!editor(&app).has_errors());
+    // Undo takes the typing back, word by word.
+    edit(&mut app, Typed::Key(Key::Undo));
+    assert_eq!(last_line(&app), "imutable: ");
+    edit(&mut app, Typed::Key(Key::Undo));
+    edit(&mut app, Typed::Key(Key::Undo));
+    assert!(editor(&app).text().ends_with("immutable: false\n"), "{}", editor(&app).text());
+    assert_eq!(editor(&app).problems(), []);
+
+    // Text that is not YAML is an error on its line.
+    type_text(&mut app, "data: [");
+    assert!(editor(&app).has_errors());
+    let state =
+        |app: &App| app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().map(|e| e.state.clone());
+    assert_eq!(state(&app), Some(EditState::Editing));
+
+    // Tab that the editor took does not move to the next part of the
+    // window; one it did not take does.
+    let tab = iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab);
+    let before = app.shell.focus.current();
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(tab.clone(), Default::default(), true)));
+    assert_eq!(app.shell.focus.current(), before);
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(tab, Default::default(), false)));
+    assert_ne!(app.shell.focus.current(), before);
 }
 
 /// Events are a list like any other, newest first, and the side panel
@@ -5418,7 +5528,12 @@ fn automations_are_written_copied_between_clusters_and_deleted() {
     assert_eq!(app.tab(id).unwrap().browser.recipes.len(), 2, "and offered in the menus at once");
 
     // Text that is not an automation is said, and cannot be saved.
-    send(&mut app, Event::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('#'))));
+    send(
+        &mut app,
+        Event::Edit(plancia_ui::editor::Event::Action(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('#'),
+        ))),
+    );
     shows(&app, &["Not valid"]);
     send(&mut app, Event::Revert);
     hides(&app, &["Not valid", "Not saved"]);

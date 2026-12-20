@@ -16,7 +16,7 @@ use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Table, TreeCell};
 use plancia_ui::typography::*;
-use plancia_ui::{ColorToken as T, Icon, Status, code, detail, drawer, empty, font, input, toast, widget};
+use plancia_ui::{ColorToken as T, Icon, Status, detail, drawer, empty, font, input, toast, widget};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id};
 use crate::automations::{Ask, Automations, Editor, Event, LineKind, RunLine, Shown, View};
@@ -304,7 +304,7 @@ impl App {
             head =
                 head.push(widget::muted(t, format!("It runs from the menu of a {kinds}: right-click one in a list.")));
         }
-        let text = container(code::code_editor(t, &editor.content, move |action| send(Event::Edit(action))))
+        let text = container(plancia_ui::editor::view(t, &editor.code, move |event| send(Event::Edit(event))))
             .padding(SPACE_4)
             .height(Length::Fill);
         let body = column![head, text];

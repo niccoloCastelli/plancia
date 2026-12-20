@@ -6,6 +6,7 @@
 mod app;
 mod argo;
 mod argo_view;
+mod assist;
 mod attach;
 mod automations;
 mod automations_view;

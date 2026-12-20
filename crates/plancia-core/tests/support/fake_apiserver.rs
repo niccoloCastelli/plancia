@@ -66,6 +66,10 @@ pub struct Behaviour {
     /// The Service that is Prometheus, as `namespace/name:port`: range
     /// queries sent to it through the API server are answered.
     pub prometheus: Option<String>,
+    /// The OpenAPI v3 documents served, as `(api/v1 or apis/group/version,
+    /// document)`. A group and version without one answers 404, as an
+    /// API server without OpenAPI v3 does for all of them.
+    pub openapi: Vec<(String, Value)>,
 }
 
 impl Behaviour {
@@ -96,6 +100,13 @@ impl Behaviour {
                 "spec": {"clusterIP": "10.0.0.9", "ports": [{"name": "http-web", "port": 9090}]},
             }),
         )
+    }
+
+    /// Serve an OpenAPI v3 document for a group and version, named as in
+    /// its address: `api/v1`, `apis/apps/v1`.
+    pub fn with_openapi(mut self, group_version: &str, document: Value) -> Self {
+        self.openapi.push((group_version.to_string(), document));
+        self
     }
 
     /// Let the server take writes.
@@ -691,6 +702,13 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
                 )
             }
         },
+        ("GET", _, _) if path.starts_with("/openapi/v3/") => {
+            let wanted = path.trim_start_matches("/openapi/v3/");
+            match behaviour.openapi.iter().find(|(group_version, _)| group_version == wanted) {
+                Some((_, document)) => (200, document.to_string()),
+                None => (404, failure(404, "NotFound", "the server could not find the requested resource")),
+            }
+        }
         ("GET", "/api", _) => (200, discovery(true)),
         ("GET", "/apis", _) => (200, discovery(false)),
         ("GET", _, Some(target))

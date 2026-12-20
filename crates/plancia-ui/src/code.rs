@@ -379,31 +379,9 @@ fn visible(offset: f32, height: f32, lines: usize) -> std::ops::Range<usize> {
     first.saturating_sub(OVERSCAN).min(lines)..(first + count + OVERSCAN).min(lines)
 }
 
-/// The widget id of the editor of [`code_editor`], to give it the keyboard.
+/// The widget id of the text of an [editor](crate::editor), to give it
+/// the keyboard.
 pub const EDITOR_ID: &str = "code-editor";
-
-/// An editor for YAML: the same face and colours as [`code_view`], but
-/// the text can be changed. It scrolls by itself and wraps nothing. The
-/// application holds the content and applies the actions it reports.
-pub fn code_editor<'a, M: Clone + 'a>(
-    theme: &'a Theme,
-    content: &'a text_editor::Content,
-    on_action: impl Fn(text_editor::Action) -> M + 'a,
-) -> Element<'a, M> {
-    let colors = YamlColors { key: theme.color(T::SyntaxKey), comment: theme.color(T::TextMuted) };
-    text_editor(content)
-        .id(EDITOR_ID)
-        .font(font::MONO)
-        .size(MONO)
-        .line_height(LineHeight::Absolute(Pixels(CODE_LINE_HEIGHT)))
-        .padding(Padding::from([SPACE_2, SPACE_3]))
-        .wrapping(Wrapping::None)
-        .height(Length::Fill)
-        .on_action(on_action)
-        .style(style::code(theme))
-        .highlight_with::<YamlHighlighter>(colors, |color, _| highlighter::Format { color: Some(*color), font: None })
-        .into()
-}
 
 /// A code view of `doc`. `offset` is the vertical scroll offset last
 /// reported through `on_scroll`; `id` names the scrolling body, for

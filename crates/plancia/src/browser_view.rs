@@ -683,7 +683,9 @@ impl App {
         match (&panel.edit, panel.tab) {
             // While editing: leave, let the server check, or apply.
             (Some(editing), _) => {
-                let busy = matches!(editing.state, EditState::Loading | EditState::Checking | EditState::Applying);
+                // Text that is not YAML is not sent: the editor says where.
+                let busy = matches!(editing.state, EditState::Loading | EditState::Checking | EditState::Applying)
+                    || editing.editor.has_errors();
                 bar = bar
                     .push(widget::text_button(t, "Cancel", Btn::Ghost, Some(edit(EditEvent::Cancel))))
                     .push(widget::text_button(
@@ -761,8 +763,8 @@ impl App {
         let content: Element<'a, Message> = match panel.tab {
             _ if panel.edit.is_some() => {
                 let editing = panel.edit.as_ref().expect("an edit");
-                container(code::code_editor(t, &editing.content, move |action| {
-                    Message::Browse(id, Action::Edit(EditEvent::Text(action)))
+                container(plancia_ui::editor::view(t, &editing.editor, move |event| {
+                    Message::Browse(id, Action::Edit(EditEvent::Editor(event)))
                 }))
                 .padding(SPACE_4)
                 .height(Length::Fill)

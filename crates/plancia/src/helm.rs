@@ -107,7 +107,7 @@ pub enum Ask {
     Upgrade {
         chart: String,
         version: String,
-        values: text_editor::Content,
+        values: plancia_ui::editor::Editor,
     },
 }
 
@@ -139,7 +139,7 @@ pub enum Event {
     Upgrade,
     UpgradeChart(String),
     UpgradeVersion(String),
-    UpgradeValues(text_editor::Action),
+    UpgradeValues(plancia_ui::editor::Event),
     Cancel,
     Confirm,
     /// The `helm` command ended.
@@ -154,6 +154,8 @@ pub enum Effect {
     None,
     Copy(String),
     Scroll(f32),
+    /// Scroll the editor of the values: to its caret, or by the wheel.
+    Editor(plancia_ui::editor::Effect),
     /// Run `helm` with this action; the label says what for the toast.
     Run(CliAction, String),
 }
@@ -554,7 +556,10 @@ impl Helm {
                         // name is a start, the repository is for the user.
                         chart: release.chart.clone(),
                         version: release.chart_version.clone(),
-                        values: text_editor::Content::with_text(&plancia_helm::to_yaml(&release.values)),
+                        values: plancia_ui::editor::Editor::with_assist(
+                            &plancia_helm::to_yaml(&release.values),
+                            crate::assist::Yaml::plain(),
+                        ),
                     });
                 }
             }
@@ -568,9 +573,9 @@ impl Helm {
                     *version = text;
                 }
             }
-            Event::UpgradeValues(action) => {
+            Event::UpgradeValues(event) => {
                 if let Some(Ask::Upgrade { values, .. }) = &mut self.ask {
-                    values.perform(action);
+                    return Effect::Editor(values.update(event).effect);
                 }
             }
             Event::Cancel => self.ask = None,
@@ -591,7 +596,7 @@ impl Helm {
                         }
                         // The values go to helm in a file only this user can
                         // read; it is deleted when the command has ended.
-                        match write_values(&values.text()) {
+                        match write_values(values.text()) {
                             Ok(path) => {
                                 self.running = true;
                                 let action =

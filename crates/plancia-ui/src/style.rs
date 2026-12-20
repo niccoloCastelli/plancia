@@ -395,17 +395,6 @@ pub fn select_menu(theme: &Theme) -> impl Fn(&iced::Theme) -> menu::Style + '_ {
     }
 }
 
-/// A read-only block of code: no border, the panel's background.
-pub fn code(theme: &Theme) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style + '_ {
-    move |_, _| text_editor::Style {
-        background: theme.color(T::Bg).into(),
-        border: Border { color: theme.color(T::Border), width: 1.0, radius: RADIUS_MD.into() },
-        placeholder: theme.color(T::TextMuted),
-        value: theme.color(T::Text),
-        selection: theme.color(T::Selection),
-    }
-}
-
 /// Dimmed backdrop behind a dialog: the page colour at 60 percent.
 pub fn scrim(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style { background: Some(with_alpha(theme.color(T::Bg), 0.6).into()), ..Default::default() }

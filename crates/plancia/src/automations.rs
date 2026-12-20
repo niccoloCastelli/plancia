@@ -14,7 +14,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use iced::widget::text_editor;
 use plancia_automation::batch::{self, State, Summary};
 use plancia_automation::history::{self, Record};
 use plancia_automation::library::{self, Entry, Scope};
@@ -37,7 +36,8 @@ pub struct Editor {
     /// The file it was read from; `None` for a new one.
     pub path: Option<PathBuf>,
     pub scope: Scope,
-    pub content: text_editor::Content,
+    /// The text, in an editor that checks it as YAML while it is typed.
+    pub code: plancia_ui::editor::Editor,
     /// The text as it is in the file.
     saved: String,
     /// What is wrong with the text, when something is.
@@ -48,11 +48,12 @@ impl Editor {
     fn new(path: Option<PathBuf>, scope: Scope, text: &str) -> Self {
         let saved = if path.is_some() { text.to_string() } else { String::new() };
         let error = Automation::parse(text).err();
-        Self { path, scope, content: text_editor::Content::with_text(text), saved, error }
+        let code = plancia_ui::editor::Editor::with_assist(text, crate::assist::Yaml::plain());
+        Self { path, scope, code, saved, error }
     }
 
     pub fn text(&self) -> String {
-        let mut text = self.content.text();
+        let mut text = self.code.text().to_string();
         if !text.ends_with('\n') {
             text.push('\n');
         }
@@ -265,7 +266,7 @@ pub enum Event {
     /// Make a new automation from the YAML on the clipboard.
     Paste,
     Pasted(Option<String>),
-    Edit(text_editor::Action),
+    Edit(plancia_ui::editor::Event),
     Save,
     Revert,
     /// Read the folders again.
@@ -303,6 +304,8 @@ pub enum Effect {
     /// A run started: show the section, and give its terminal the keyboard.
     Started(Option<iced::widget::Id>),
     FocusEditor,
+    /// Scroll the editor: to its caret, or by the wheel.
+    Editor(plancia_ui::editor::Effect),
 }
 
 #[derive(Debug)]
@@ -1016,13 +1019,13 @@ impl Automations {
                 }
                 None => return self.fail("the clipboard holds no text".to_string(), now),
             },
-            Event::Edit(action) => {
+            Event::Edit(event) => {
                 if let Some(editor) = &mut self.editor {
-                    let edits = action.is_edit();
-                    editor.content.perform(action);
-                    if edits {
+                    let outcome = editor.code.update(event);
+                    if outcome.edited {
                         editor.error = Automation::parse(&editor.text()).err();
                     }
+                    return Effect::Editor(outcome.effect);
                 }
             }
             Event::Revert => {

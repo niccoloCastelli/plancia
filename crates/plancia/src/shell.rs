@@ -1075,6 +1075,11 @@ impl App {
         if let Some(task) = self.key_in_browser(&key, modifiers, captured) {
             return task;
         }
+        // Tab in a text editor is indentation there, not the way to the
+        // next part of the window; Escape gives the keyboard back first.
+        if captured && matches!(key.as_ref(), Key::Named(Named::Tab)) && !modifiers.control() {
+            return Task::none();
+        }
         // 3. Shortcuts.
         if let Some(command) = keys::command_of(&key, modifiers) {
             return self.run_command(command);
@@ -1165,7 +1170,10 @@ impl App {
             | Command::Palette
             | Command::FocusFilter
             | Command::FoldYaml
-            | Command::UnfoldYaml => Task::none(),
+            | Command::UnfoldYaml
+            | Command::EditorHints
+            | Command::EditorUndo
+            | Command::EditorProblem => Task::none(),
         }
     }
 

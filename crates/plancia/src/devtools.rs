@@ -326,12 +326,34 @@ mod enabled {
                 steps.push(pick(picker::Event::Search(search)));
             }
         }
+        // `PLANCIA_TYPE` types at the end of the YAML being edited, once
+        // it has arrived; "\n" in it is Enter.
+        let typing = match env("PLANCIA_TYPE") {
+            Some(text) => {
+                use iced::widget::text_editor::{Action as Text, Edit, Motion};
+                use plancia_ui::editor::{Event as Typed, Key};
+                let typed = |event| Message::Browse(tab, Action::Edit(crate::browser::EditEvent::Editor(event)));
+                let text = text.replace("\\n", "\n");
+                let keys = text.chars().map(move |c| match c {
+                    '\n' => typed(Typed::Key(Key::Enter)),
+                    c => typed(Typed::Action(Text::Edit(Edit::Insert(c)))),
+                });
+                let keys: Vec<Message> =
+                    std::iter::once(typed(Typed::Action(Text::Move(Motion::DocumentEnd)))).chain(keys).collect();
+                Task::perform(tokio::time::sleep(Duration::from_millis(2000)), move |()| {
+                    Message::Browse(tab, Action::Woke)
+                })
+                .chain(keys.into_iter().map(Task::done).fold(Task::none(), Task::chain))
+            }
+            None => Task::none(),
+        };
         before
             .into_iter()
             .map(Task::done)
             .fold(Task::none(), Task::chain)
             .chain(expand)
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
+            .chain(typing)
             .chain(later(wait(800), Msg::Ready(tab)))
     }
 
@@ -425,8 +447,10 @@ mod enabled {
                                 _ if choice == "runs" => vec![Event::Show(View::Runs)],
                                 Some(("edit", row)) => vec![
                                     Event::Select(row.parse().unwrap_or(0)),
-                                    Event::Edit(iced::widget::text_editor::Action::Edit(
-                                        iced::widget::text_editor::Edit::Insert('#'),
+                                    Event::Edit(plancia_ui::editor::Event::Action(
+                                        iced::widget::text_editor::Action::Edit(
+                                            iced::widget::text_editor::Edit::Insert('#'),
+                                        ),
                                     )),
                                 ],
                                 _ => vec![Event::Select(choice.parse().unwrap_or(0))],

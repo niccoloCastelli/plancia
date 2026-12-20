@@ -516,8 +516,9 @@ impl App {
                         .spacing(SPACE_3)
                         .align_y(Alignment::Center)
                 };
-                let editor = container(code::code_editor(t, values, move |action| send(Event::UpgradeValues(action))))
-                    .height(260);
+                let editor =
+                    container(plancia_ui::editor::view(t, values, move |event| send(Event::UpgradeValues(event))))
+                        .height(260);
                 let ready = !chart.trim().is_empty();
                 let body = column![
                     labelled("Chart", field("repo/chart, oci://..., or a folder", chart, Event::UpgradeChart).into()),
