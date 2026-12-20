@@ -241,6 +241,9 @@ pub struct Logs {
     pattern: Option<Pattern>,
     /// Why the search cannot be used, when it cannot.
     pub search_error: Option<String>,
+    /// The time zone the times of the lines show in and the moments of
+    /// a range are typed in: this computer's.
+    pub zone: plancia_core::logs::Zone,
     /// The part of the log that is read.
     pub range: LogRange,
     /// The start and the end of a range as they are typed, and what is
@@ -298,6 +301,8 @@ impl Logs {
             search: String::new(),
             pattern: None,
             search_error: None,
+            // Tests read the times as the fake server writes them.
+            zone: if cfg!(test) { plancia_core::logs::Zone::utc() } else { plancia_core::logs::Zone::local() },
             range: LogRange::default(),
             range_from: String::new(),
             range_to: String::new(),
@@ -532,7 +537,7 @@ impl Logs {
             marks.extend(pretty.keys.into_iter().map(|range| Mark { range, color: Some(T::SyntaxKey), ground: None }));
         }
         Some(plancia_ui::log::Line {
-            clock: self.timestamps.then(|| line.clock()).filter(|clock| !clock.is_empty()),
+            clock: self.timestamps.then(|| line.clock_in(&self.zone)).flatten().map(Cow::Owned),
             source: self.label(*source).map(Cow::Owned),
             text,
             marks,
@@ -687,12 +692,14 @@ impl Logs {
     }
 
     /// Read the log between the two moments typed, if they can be read.
-    fn apply_range(&mut self, today: &str) -> bool {
-        let read = |typed: &str| match typed.trim() {
+    /// They are read by the clocks of the log's time zone, a time alone
+    /// as one of the day it is at `now`.
+    fn apply_range(&mut self, now: plancia_core::logs::Moment) -> bool {
+        let read = |typed: &str, end: bool| match typed.trim() {
             "" => Ok(None),
-            typed => plancia_core::logs::moment(typed, today).map(Some),
+            typed => plancia_core::logs::moment(typed, now, &self.zone, end).map(Some),
         };
-        let range = match (read(&self.range_from), read(&self.range_to)) {
+        let range = match (read(&self.range_from, false), read(&self.range_to, true)) {
             (Ok(None), Ok(None)) => Err("Give a start, an end, or both.".to_string()),
             (Ok(Some(from)), Ok(Some(to))) if from > to => Err("The end is before the start.".to_string()),
             (Ok(from), Ok(to)) => Ok(LogRange::Between { from, to }),
@@ -779,7 +786,7 @@ impl Logs {
                 self.range_error = None;
                 false
             }
-            Event::RangeApply => self.apply_range(&plancia_core::logs::today()) && self.follow,
+            Event::RangeApply => self.apply_range(plancia_core::logs::now()) && self.follow,
             // What shows changes with how lines are read: a selection
             // does not outlive it.
             Event::Json(json) => {
@@ -1075,36 +1082,60 @@ mod tests {
         logs.update(Event::Range(LogRange::Last(900)));
         assert_eq!(logs.generation, 1);
 
+        let noon: plancia_core::logs::Moment = "2026-12-01T12:00:00Z".parse().unwrap();
         // Typed: nothing, a moment that cannot be read, an end before the start.
-        assert!(!logs.apply_range("2026-12-01"));
+        assert!(!logs.apply_range(noon));
         assert_eq!(logs.range_error.as_deref(), Some("Give a start, an end, or both."));
         logs.update(Event::RangeFrom("soon".into()));
         assert_eq!(logs.range_error, None, "typing takes the complaint away");
-        assert!(!logs.apply_range("2026-12-01"));
+        assert!(!logs.apply_range(noon));
         assert!(logs.range_error.as_deref().is_some_and(|error| error.starts_with("Write a time as")));
         logs.update(Event::RangeFrom("10:30".into()));
         logs.update(Event::RangeTo("10:00".into()));
-        assert!(!logs.apply_range("2026-12-01"));
+        assert!(!logs.apply_range(noon));
         assert_eq!(logs.range_error.as_deref(), Some("The end is before the start."));
         assert_eq!((logs.generation, logs.options().range), (1, LogRange::Last(900)), "nothing was read again");
 
         // A time alone is of today; a day can be said.
         logs.update(Event::RangeFrom("2026-11-30 23:00".into()));
         logs.update(Event::RangeTo("10:00".into()));
-        assert!(logs.apply_range("2026-12-01"));
+        assert!(logs.apply_range(noon));
         let between =
             LogRange::Between { from: Some("2026-11-30T23:00:00Z".into()), to: Some("2026-12-01T10:00:00Z".into()) };
         assert_eq!((logs.generation, logs.options().range, logs.range_error.clone()), (2, between, None));
         assert!(!logs.follow, "a range with an end starts at its first line");
         // Without an end the log goes on.
         logs.update(Event::RangeTo(" ".into()));
-        assert!(logs.apply_range("2026-12-01"));
+        assert!(logs.apply_range(noon));
         assert_eq!(logs.range, LogRange::Between { from: Some("2026-11-30T23:00:00Z".into()), to: None });
         assert!(logs.follow, "one that goes on is followed");
         // The previous run keeps the range.
         logs.update(Event::Previous(true));
         assert_eq!(logs.options().range, logs.range);
         assert!(logs.options().previous);
+
+        // The moments are typed by the clocks of the log's zone, and
+        // the API server is asked in UTC. The lines show by them too.
+        let mut logs = Logs::new(vec![source("web-a", "main")]);
+        logs.zone = plancia_core::logs::Zone::fixed(1);
+        logs.update(Event::RangeFrom("10:30".into()));
+        logs.update(Event::RangeTo("2026-12-01 11:00".into()));
+        assert!(logs.apply_range(noon));
+        let between =
+            LogRange::Between { from: Some("2026-12-01T09:30:00Z".into()), to: Some("2026-12-01T10:00:00Z".into()) };
+        assert_eq!(logs.options().range, between);
+        assert_eq!(logs.range.label(&logs.zone), "From 2026-12-01 10:30:00 to 11:00:00");
+        logs.receive(vec![
+            Item::Line(0, line("one")),
+            Item::Line(0, LogLine { time: String::new(), text: "two".into() }),
+        ]);
+        let shown = logs.shown(0, &Marker::default()).unwrap();
+        assert_eq!((shown.clock.as_deref(), shown.whole().as_str()), (Some("11:00:00"), "11:00:00 one"));
+        assert_eq!(logs.shown(1, &Marker::default()).unwrap().clock, None, "a line without a time shows none");
+        // A selection is copied as it shows; the whole lines keep the server's time.
+        logs.update(Event::SelectAll);
+        assert_eq!(logs.selected_text().as_deref(), Some("11:00:00 one\ntwo"));
+        assert_eq!(logs.text(), "2026-12-01T10:00:00.000Z one\ntwo\n");
     }
 
     #[test]

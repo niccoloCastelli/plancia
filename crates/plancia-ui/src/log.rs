@@ -50,7 +50,7 @@ const ADVANCE: f32 = 0.6;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line<'a> {
     /// The time of day the line was written, when times show.
-    pub clock: Option<&'a str>,
+    pub clock: Option<Cow<'a, str>>,
     /// Where the line comes from, when several logs are read together.
     pub source: Option<Cow<'a, str>>,
     pub text: Cow<'a, str>,
@@ -75,7 +75,7 @@ pub struct Mark {
 impl<'a> Line<'a> {
     /// A line of plain text.
     pub fn plain(clock: Option<&'a str>, source: Option<Cow<'a, str>>, text: impl Into<Cow<'a, str>>) -> Self {
-        Self { clock, source, text: text.into(), marks: Vec::new(), ground: None }
+        Self { clock: clock.map(Cow::Borrowed), source, text: text.into(), marks: Vec::new(), ground: None }
     }
 }
 
@@ -106,7 +106,7 @@ impl Line<'_> {
     /// selected range count bytes of this.
     pub fn whole(&self) -> String {
         let mut whole = String::new();
-        for part in [self.clock, self.source.as_deref()].into_iter().flatten() {
+        for part in [self.clock.as_deref(), self.source.as_deref()].into_iter().flatten() {
             whole.push_str(part);
             whole.push(' ');
         }
@@ -285,7 +285,7 @@ pub fn log_view<'a, M: Clone + 'a>(
         let shown = line(at);
         let whole = shown.whole();
         // The parts in their colours, cut where the selection starts and ends.
-        let clock = shown.clock.map_or(0, |clock| clock.len() + 1);
+        let clock = shown.clock.as_ref().map_or(0, |clock| clock.len() + 1);
         let source = clock + shown.source.as_ref().map_or(0, |source| source.len() + 1);
         let selected = range
             .as_ref()

@@ -252,7 +252,7 @@ pub fn log_status(logs: &Logs) -> String {
         (false, true) => "ended",
         (false, false) => "live",
     };
-    let mut said = format!("{from}, {state} \u{b7} {lines} \u{b7} {}", logs.range.label());
+    let mut said = format!("{from}, {state} \u{b7} {lines} \u{b7} {}", logs.range.label(&logs.zone));
     if logs.json {
         said.push_str(" \u{b7} JSON");
         match logs.filters.len() {
@@ -343,7 +343,7 @@ fn range_panel<'a>(t: &'a Theme, logs: &'a Logs, log: impl Fn(Log) -> Message + 
     let mut list = row![].spacing(SPACE_1);
     for range in LogRange::PRESETS {
         let kind = if logs.range == range { Btn::Secondary } else { Btn::Ghost };
-        list = list.push(widget::text_button(t, range.label(), kind, Some(log(Log::Range(range)))));
+        list = list.push(widget::text_button(t, range.label(&logs.zone), kind, Some(log(Log::Range(range)))));
     }
     let typed = matches!(logs.range, LogRange::Between { .. });
     let invalid = logs.range_error.is_some();
@@ -368,19 +368,20 @@ fn range_panel<'a>(t: &'a Theme, logs: &'a Logs, log: impl Fn(Log) -> Message + 
         ),
     ]
     .spacing(SPACE_1);
-    let mut between = column![widget::label(t, "Between, in UTC"), moments].spacing(SPACE_2);
+    let mut between = column![widget::label(t, "Between"), moments].spacing(SPACE_2);
     if let Some(error) = &logs.range_error {
         between = between.push(text(error.clone()).size(UI_SMALL).color(t.color(T::DangerText)));
     }
     let apply = if typed { Btn::Secondary } else { Btn::Ghost };
     between = between.push(widget::text_button(t, "Read this range", apply, Some(log(Log::RangeApply))));
     if typed {
-        between = between.push(caption(t, format!("{}.", logs.range.label())));
+        between = between.push(caption(t, format!("{}.", logs.range.label(&logs.zone))));
     }
     between = between.push(caption(
         t,
-        "Write a time as 10:05, with the day before it if it is not today: 2026-12-01 10:05. The times of a log \
-         are in UTC. With an end the log is not followed. At most 10,000 lines are kept, the newest.",
+        "Write a time as 10:05, with the day before it if it is not today: 2026-12-01 10:05. Times are those of \
+         this computer's clock, as in the log. With an end the log is not followed. At most 10,000 lines are kept, \
+         the newest.",
     ));
     column![list.wrap().vertical_spacing(SPACE_1), widget::divider_h(t), between].spacing(SPACE_2).into()
 }

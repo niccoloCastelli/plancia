@@ -216,10 +216,10 @@ and how much of it shows.
   case. Between slashes it is a regular expression: `/timeout|refused/`.
 - **Range** chooses what part of the log is read: the last 500 lines (the
   default), the last minutes or hours, everything, or between two moments
-  you type. Times are in UTC, as the times of the log are: `10:05` for
-  today, `2026-12-01 10:05` for another day. Without an end the log is
-  followed. Choosing a range reads the log again; the newest 10,000 lines
-  are kept.
+  you type. Times are those of your computer's clock, as the times before
+  the lines are: `10:05` for today, `2026-12-01 10:05` for another day.
+  Without an end the log is followed. Choosing a range reads the log
+  again; the newest 10,000 lines are kept.
 - **JSON** shows lines that are JSON objects as their fields:
   `WARN slow request path=/cart took=1.5`. **Fields** lists the fields
   found. Untick one to leave it out of the lines; open one to see its most
@@ -236,6 +236,9 @@ and how much of it shows.
 - The **download** button beside Copy saves the lines that show to a file
   you choose: text with full timestamps, or JSON Lines if the name ends in
   `.jsonl`, `.ndjson` or `.json`.
+- The time before a line is local time. A saved file, and the lines that
+  Copy takes, keep the server's full timestamp in UTC
+  (`2026-12-01T10:00:00.123456789Z`).
 
 ## The cluster's overview
 

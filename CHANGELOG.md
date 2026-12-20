@@ -33,6 +33,8 @@
 - The search of a log takes a regular expression between slashes, and a
   search can be saved under a name with its field filters.
 - The lines that show can be saved to a file, as text or as JSON Lines.
+- The times of a log show in local time, and a range is typed in local
+  time; a saved file keeps the server's timestamps in UTC.
 - **Fleet.** A page that shows every open cluster side by side, the ones
   with problems first: nodes ready, failing pods, OOM kills, CPU and
   memory, the version of Kubernetes. From the cluster bar, View > Fleet,
