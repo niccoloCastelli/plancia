@@ -309,13 +309,21 @@ impl App {
             }
             body = body.push(group);
         }
-        let body: Element<'a, Message> =
-            if overview.problems.is_empty() { widget::muted(t, "Nothing is wrong right now.") } else { body.into() };
+        let scope = overview.scope();
+        let body: Element<'a, Message> = match &scope {
+            _ if !overview.problems.is_empty() => body.into(),
+            Some(scope) => widget::muted(t, format!("Nothing is wrong in {scope} right now.")),
+            None => widget::muted(t, "Nothing is wrong right now."),
+        };
         let heading = match overview.problems.len() {
             0 => "Problems".to_string(),
             count => format!("Problems ({count})"),
         };
-        widget::card(t, widget::heading(t, heading), body)
+        let mut header = row![widget::heading(t, heading), Space::new().width(Length::Fill)].align_y(Alignment::Center);
+        if let Some(scope) = scope {
+            header = header.push(text(format!("in {scope}")).size(UI_SMALL).color(t.color(T::TextSecondary)));
+        }
+        widget::card(t, header, body)
     }
 
     fn consumers_card<'a>(&'a self, id: TabId, overview: &'a Overview) -> Element<'a, Message> {
@@ -328,8 +336,13 @@ impl App {
                 ("Memory", by_memory, Message::RankByMemory(id, true)),
             ],
         );
-        let header = row![widget::heading(t, "Top consumers"), Space::new().width(Length::Fill), choice]
+        let mut header = row![widget::heading(t, "Top consumers"), Space::new().width(Length::Fill)]
+            .spacing(SPACE_3)
             .align_y(Alignment::Center);
+        if let Some(scope) = overview.scope() {
+            header = header.push(text(format!("in {scope}")).size(UI_SMALL).color(t.color(T::TextSecondary)));
+        }
+        let header = header.push(choice);
         let Some(_) = overview.usage() else {
             let said = match &overview.metrics {
                 None => "Reading usage...",

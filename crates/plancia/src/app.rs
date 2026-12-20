@@ -542,7 +542,8 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
-        // The honeycomb of the cluster page shows the namespaces chosen.
+        // The honeycomb, the problems and the top consumers of the cluster
+        // page keep to the namespaces chosen.
         let now = self.now;
         for tab in &mut self.tabs {
             if let Some(overview) = &mut tab.overview {

@@ -70,7 +70,8 @@ pub struct Overview {
     pub top: [Vec<Consumer>; 3],
     /// The pods of the namespaces chosen for the cluster, as a honeycomb.
     pub comb: crate::pods::PodComb,
-    /// The namespaces the honeycomb shows; none means all.
+    /// The namespaces the honeycomb, the problems and the top consumers
+    /// keep to; none means all.
     namespaces: BTreeSet<String>,
     dirty: bool,
 }
@@ -170,7 +171,11 @@ impl Overview {
         let nodes = status::node_capacities(self.objects("Node"), self.objects("Pod"), metrics);
         let cluster = status::cluster_capacity(&nodes);
         let pods = status::pod_counts(self.objects("Pod"));
-        let mut problems = status::pod_problems(self.objects("Pod"), metrics);
+        // The problems and the top consumers are those of the namespaces
+        // chosen; the nodes and what they hold are of the whole cluster.
+        let within = |namespace: Option<&str>| status::in_namespaces(&self.namespaces, namespace);
+        let chosen = || self.objects("Pod").filter(|pod| within(pod.metadata.namespace.as_deref()));
+        let mut problems = status::pod_problems(chosen(), metrics);
         let mut workloads = (0, 0);
         for kind in ["Deployment", "StatefulSet", "DaemonSet"] {
             let below = status::workload_problems("apps", kind, self.objects(kind));
@@ -178,21 +183,22 @@ impl Overview {
             workloads = (workloads.0 + total - below.len(), workloads.1 + total);
             problems.extend(below);
         }
-        problems.extend(status::event_problems(self.objects("Event"), now, WARNINGS));
+        problems.extend(status::event_problems(self.objects("Event"), now, usize::MAX));
+        problems.retain(|problem| within(problem.key.namespace.as_deref()));
         // By kind of trouble, then the latest first, then by name.
         problems.sort_by(|a, b| {
             a.trouble.cmp(&b.trouble).then_with(|| b.since.cmp(&a.since)).then_with(|| a.key.cmp(&b.key))
         });
+        // The latest warning events only, of those that are left.
+        let warnings = problems.iter().filter(|problem| problem.trouble == status::Trouble::Warning).count();
+        problems.truncate(problems.len() - warnings.saturating_sub(WARNINGS));
         let owners = status::set_owners(self.objects("ReplicaSet"));
-        let chosen = self.objects("Pod").filter(|pod| {
-            self.namespaces.is_empty() || pod.metadata.namespace.as_ref().is_some_and(|ns| self.namespaces.contains(ns))
-        });
-        let cells = status::pod_cells(chosen, &owners);
+        let cells = status::pod_cells(chosen(), &owners);
         let top = match metrics {
             Some(metrics) => {
                 let by_memory = self.by_memory;
                 let by = move |usage: &plancia_core::Usage| if by_memory { usage.memory } else { usage.cpu };
-                status::top_consumers(self.objects("Pod"), metrics, &owners, by, TOP)
+                status::top_consumers(chosen(), metrics, &owners, by, TOP)
             }
             None => Default::default(),
         };
@@ -201,14 +207,22 @@ impl Overview {
         self.comb.set(cells);
     }
 
-    /// The namespaces chosen for the cluster changed: the honeycomb shows
-    /// the pods of those.
+    /// The namespaces chosen for the cluster changed: the honeycomb, the
+    /// problems and the top consumers are worked out again for those, from
+    /// what is already held.
     pub fn show_namespaces(&mut self, namespaces: &BTreeSet<String>, now: i64) {
         if self.namespaces != *namespaces {
             self.namespaces.clone_from(namespaces);
             self.dirty = true;
             self.refresh(now);
         }
+    }
+
+    /// The namespaces the problems and the top consumers keep to, in
+    /// words: the name of the only one, or how many. `None` when they are
+    /// of the whole cluster.
+    pub fn scope(&self) -> Option<String> {
+        scope_words(&self.namespaces)
     }
 
     /// Rank the top consumers by memory or by CPU.
@@ -222,5 +236,27 @@ impl Overview {
     pub fn failing_checks(&self) -> Option<Vec<&str>> {
         let checks = self.ready.as_ref()?.as_ref().ok()?;
         Some(checks.iter().filter(|check| !check.ok).map(|check| check.name.as_str()).collect())
+    }
+}
+
+/// A choice of namespaces in words: "shop" or "3 namespaces".
+fn scope_words(namespaces: &BTreeSet<String>) -> Option<String> {
+    match namespaces.len() {
+        0 => None,
+        1 => namespaces.first().cloned(),
+        count => Some(format!("{count} namespaces")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_choice_of_namespaces_is_said_in_words() {
+        let chosen = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<BTreeSet<String>>();
+        assert_eq!(scope_words(&chosen(&[])), None);
+        assert_eq!(scope_words(&chosen(&["shop"])).as_deref(), Some("shop"));
+        assert_eq!(scope_words(&chosen(&["shop", "billing", "batch"])).as_deref(), Some("3 namespaces"));
     }
 }

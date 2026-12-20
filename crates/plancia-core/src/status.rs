@@ -4,7 +4,7 @@
 //! Everything here is a function of objects the store already holds and
 //! of the readings of metrics-server; nothing talks to the cluster.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use kube::api::DynamicObject;
 use serde_json::Value;
@@ -156,6 +156,13 @@ pub struct Problem {
     pub detail: String,
     /// When it happened or was last seen, in Unix seconds.
     pub since: Option<i64>,
+}
+
+/// Whether what is in `namespace` is among the namespaces chosen for the
+/// cluster. None chosen means all of them, and what has no namespace, a
+/// node for one, is always among them.
+pub fn in_namespaces(chosen: &BTreeSet<String>, namespace: Option<&str>) -> bool {
+    chosen.is_empty() || namespace.is_none_or(|namespace| chosen.contains(namespace))
 }
 
 /// The problems of the pods: OOM kills, crash loops, images that cannot
@@ -644,6 +651,53 @@ mod tests {
         assert_eq!((names(&namespaces), namespaces[0].usage.cpu), (vec!["Namespace shop".to_string()], 955));
         let [by_memory, ..] = top_consumers(pods.iter(), &metrics, &owners, |u| u.memory, 1);
         assert_eq!(names(&by_memory), ["Pod db-0"]);
+    }
+
+    #[test]
+    fn problems_and_top_consumers_keep_to_the_namespaces_chosen() {
+        let pending = |name: &str, namespace: &str| {
+            let mut pod = pod(name, "", None, json!({"phase": "Pending"}));
+            pod.metadata.namespace = Some(namespace.to_string());
+            pod
+        };
+        let pods = [pending("web", "shop"), pending("api", "billing"), pending("job", "batch")];
+        let now = parse_time("2026-12-19T12:00:00Z").unwrap();
+        // A warning about a node: it has no namespace.
+        let pressure = object(json!({"metadata": {"name": "pressure", "namespace": "default"}, "type": "Warning",
+            "reason": "NodeHasDiskPressure", "message": "disk", "lastTimestamp": "2026-12-19T11:59:00Z",
+            "involvedObject": {"apiVersion": "v1", "kind": "Node", "name": "a"}}));
+        let mut metrics = Metrics::default();
+        for (namespace, name, cpu) in [("shop", "web", 300), ("billing", "api", 200), ("batch", "job", 100)] {
+            metrics.pods.insert(ObjKey::new(Some(namespace), name), Usage { cpu, memory: cpu });
+        }
+        let chosen = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<BTreeSet<String>>();
+        let seen = |names: &[&str]| {
+            let chosen = chosen(names);
+            let mut problems = pod_problems(pods.iter(), None);
+            problems.extend(event_problems(std::iter::once(&pressure), now, 20));
+            problems.retain(|problem| in_namespaces(&chosen, problem.key.namespace.as_deref()));
+            let mut problems: Vec<String> = problems.into_iter().map(|problem| problem.key.name).collect();
+            problems.sort();
+            let within = pods.iter().filter(|pod| in_namespaces(&chosen, pod.metadata.namespace.as_deref()));
+            let [top, _, namespaces] = top_consumers(within, &metrics, &HashMap::new(), |usage| usage.cpu, 5);
+            let names = |list: Vec<Consumer>| list.into_iter().map(|consumer| consumer.key.name).collect::<Vec<_>>();
+            (problems, names(top), names(namespaces))
+        };
+        let words = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        // None chosen is all of them.
+        assert_eq!(
+            seen(&[]),
+            (words(&["a", "api", "job", "web"]), words(&["web", "api", "job"]), words(&["shop", "billing", "batch"]))
+        );
+        // One: its pods, and the node, which is in no namespace.
+        assert_eq!(seen(&["billing"]), (words(&["a", "api"]), words(&["api"]), words(&["billing"])));
+        // Several.
+        assert_eq!(
+            seen(&["batch", "shop"]),
+            (words(&["a", "job", "web"]), words(&["web", "job"]), words(&["shop", "batch"]))
+        );
+        // A choice nothing is in leaves only what is of the whole cluster.
+        assert_eq!(seen(&["empty"]), (words(&["a"]), words(&[]), words(&[])));
     }
 
     #[test]
