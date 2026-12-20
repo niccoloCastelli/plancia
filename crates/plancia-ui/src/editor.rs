@@ -10,6 +10,7 @@
 //! to [`Editor::update`] and runs the task of [`Editor::task`] for what
 //! comes back.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -19,13 +20,15 @@ use iced::keyboard::{self};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::text_editor::{Action, Binding, Content, Cursor, Edit, KeyPress, Motion, Position};
 use iced::widget::{
-    Id, Space, Stack, button, column, container, mouse_area, pin, responsive, row, scrollable, text, text_editor,
+    Id, Space, Stack, button, column, container, mouse_area, pin, responsive, row, scrollable, svg, text, text_editor,
+    text_input,
 };
 use iced::{Alignment, Element, Length, Padding, Pixels, Rectangle, Task, Vector, border};
 
 use iced::advanced::text::highlighter;
 
 use crate::code::{EDITOR_ID, YamlColors, YamlHighlighter};
+use crate::icon::Icon;
 use crate::space::*;
 use crate::status::Status;
 use crate::theme::{ColorToken as T, Theme};
@@ -51,6 +54,13 @@ const DOC_LINES: f32 = 4.0;
 const STRIP_HEIGHT: f32 = 24.0;
 /// Between a status mark and its words.
 const MARK_GAP: f32 = 6.0;
+/// How the server's sentence about a line starts in the strip.
+const SERVER: &str = "Server: ";
+/// The widget ids of the fields of the find bar.
+pub const FIND_ID: &str = "code-editor-find";
+pub const REPLACE_ID: &str = "code-editor-replace";
+/// The column of the gutter that holds the mark of a problem.
+const MARK_WIDTH: f32 = 14.0;
 /// The widget id of the scrolling body, for scroll operations.
 pub const SCROLL_ID: &str = "code-editor-scroll";
 
@@ -136,6 +146,32 @@ pub enum Key {
     PageDown(bool),
     /// Go to the next problem, or to the previous one.
     Problem(bool),
+    /// Fold the block at the caret, or unfold it.
+    Fold(bool),
+    /// Open the find bar; `true` with its replace row.
+    Find(bool),
+    /// Go to the next match of the find bar, or to the previous one.
+    Match(bool),
+    /// Do what the primary button of the view does: apply, save.
+    Save,
+}
+
+/// What is done in the find bar.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FindEvent {
+    /// Open the bar; `true` with its replace row.
+    Open(bool),
+    Close,
+    Query(String),
+    Replacement(String),
+    /// Tell upper case from lower case, or stop telling.
+    Case,
+    /// Show or hide the replace row.
+    Replacing,
+    Next,
+    Previous,
+    Replace,
+    ReplaceAll,
 }
 
 /// What the view reports.
@@ -155,6 +191,9 @@ pub enum Event {
     Wheel(f32),
     /// A row of the list of hints was pressed.
     Pick(usize),
+    /// The fold marker of this line (as shown, from 0) was pressed.
+    Fold(usize),
+    Find(FindEvent),
 }
 
 /// What the application does after an event.
@@ -165,6 +204,9 @@ pub enum Effect {
     Reveal,
     /// Scroll down by this many pixels.
     Scroll(f32),
+    /// Give the keyboard to the widget of this id: the find bar, or the
+    /// text again.
+    Focus(&'static str),
 }
 
 /// What an event did.
@@ -173,12 +215,59 @@ pub struct Outcome {
     /// The text changed.
     pub edited: bool,
     pub effect: Effect,
+    /// Ctrl+S was pressed: the view's primary action is asked for.
+    pub save: bool,
 }
 
 #[derive(Debug)]
 struct Snapshot {
+    /// The text as shown: without the lines of folded blocks.
     text: String,
+    folds: BTreeMap<usize, Vec<String>>,
     cursor: Cursor,
+}
+
+/// A place the find bar's search matches: a line of the whole text and
+/// the bytes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Match {
+    line: usize,
+    start: usize,
+    end: usize,
+}
+
+/// The find bar.
+#[derive(Debug, Default)]
+struct Find {
+    query: String,
+    replacement: String,
+    /// The replace row is shown.
+    replacing: bool,
+    /// Upper and lower case are told apart.
+    case: bool,
+    matches: Vec<Match>,
+    /// What the last Replace all did, until the search changes.
+    said: Option<String>,
+}
+
+/// The matches of `query` in a text, line by line.
+fn matches_in(text: &str, query: &str, case: bool) -> Vec<Match> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    // ASCII only: the bytes of a line and of its lower case line up.
+    let needle = if case { query.to_string() } else { query.to_ascii_lowercase() };
+    let mut found = Vec::new();
+    for (line, text) in text.lines().enumerate() {
+        let hay = if case { text.to_string() } else { text.to_ascii_lowercase() };
+        let mut from = 0;
+        while let Some(at) = hay[from..].find(&needle) {
+            let start = from + at;
+            found.push(Match { line, start, end: start + needle.len() });
+            from = start + needle.len();
+        }
+    }
+    found
 }
 
 /// Consecutive edits of one kind are one step of the history.
@@ -215,6 +304,19 @@ pub struct Editor {
     run_end: Option<Position>,
     /// The longest line, in characters.
     longest: usize,
+    /// The lines of the folded blocks, by the line (as shown) that heads
+    /// each. `content` holds only the lines shown; `text` holds all.
+    folds: BTreeMap<usize, Vec<String>>,
+    /// For each line shown, its number in the whole text (from 0).
+    numbers: Vec<usize>,
+    /// For each line shown, where the block it heads ends, if it heads one.
+    ends: Vec<Option<usize>>,
+    /// The text has an error of its own, whatever the server said.
+    invalid: bool,
+    find: Option<Find>,
+    /// Escape was just taken by the text: the application's own Escape,
+    /// which follows from the same key, has nothing left to close.
+    escaped: bool,
     locked: bool,
     /// The scroll offsets and the size in view, as last reported.
     offset: Vector,
@@ -225,6 +327,11 @@ impl Default for Editor {
     fn default() -> Self {
         Self::new("")
     }
+}
+
+/// What stands after the first line of a folded block.
+fn fold_note(hidden: usize) -> String {
+    format!("\u{2026} {hidden} {}", if hidden == 1 { "line" } else { "lines" })
 }
 
 fn spaces(count: usize) -> String {
@@ -297,6 +404,12 @@ impl Editor {
             run: Run::None,
             run_end: None,
             longest: 0,
+            folds: BTreeMap::new(),
+            numbers: Vec::new(),
+            ends: Vec::new(),
+            invalid: false,
+            find: None,
+            escaped: false,
             locked: false,
             offset: Vector::ZERO,
             view: None,
@@ -336,7 +449,165 @@ impl Editor {
 
     /// Whether the text has a problem that keeps it from being read.
     pub fn has_errors(&self) -> bool {
-        self.problems.iter().any(|problem| problem.severity == Severity::Error)
+        self.invalid
+    }
+
+    /// Mark what the server refused: each remark is a line of the whole
+    /// text and the server's sentence about it. The marks stay until the
+    /// text changes, and the caret goes to the first.
+    pub fn remark(&mut self, remarks: Vec<Problem>) -> Effect {
+        if remarks.is_empty() {
+            return Effect::None;
+        }
+        self.problems.retain(|problem| !problem.message.starts_with(SERVER));
+        self.problems.extend(remarks.into_iter().map(|remark| Problem {
+            line: remark.line,
+            severity: Severity::Error,
+            message: format!("{SERVER}{}", remark.message),
+        }));
+        self.sort_problems();
+        self.shown = self.problems.iter().position(|problem| problem.message.starts_with(SERVER)).unwrap_or(0);
+        let line = self.problems[self.shown].line;
+        let shown = self.reveal_line(line);
+        let column = leading(&self.line(shown));
+        self.move_caret(shown, column);
+        Effect::Reveal
+    }
+
+    /// Escape was pressed somewhere in the window. When the text did not
+    /// take it itself, it was pressed in the find bar: the bar closes
+    /// and the text has the keyboard again.
+    pub fn dismiss(&mut self) -> Effect {
+        if std::mem::take(&mut self.escaped) || self.find.is_none() {
+            return Effect::None;
+        }
+        self.find = None;
+        Effect::Focus(EDITOR_ID)
+    }
+
+    /// Whether the find bar is open.
+    pub fn is_finding(&self) -> bool {
+        self.find.is_some()
+    }
+
+    /// The lines that head a folded block, as numbers of the whole text.
+    pub fn folded(&self) -> Vec<usize> {
+        self.folds.keys().map(|head| self.whole_line(*head)).collect()
+    }
+
+    /// The number in the whole text of a line as shown.
+    fn whole_line(&self, shown: usize) -> usize {
+        self.numbers.get(shown).copied().unwrap_or(shown)
+    }
+
+    /// The line that shows a line of the whole text: itself, or the
+    /// first line of the folded block that hides it.
+    fn shown_line(&self, whole: usize) -> usize {
+        match self.numbers.binary_search(&whole) {
+            Ok(shown) => shown,
+            Err(after) => after.saturating_sub(1),
+        }
+    }
+
+    /// The line as shown of a line of the whole text, its block opened
+    /// first if it was folded away.
+    fn reveal_line(&mut self, whole: usize) -> usize {
+        let shown = self.shown_line(whole);
+        if self.whole_line(shown) != whole {
+            self.open(shown);
+        }
+        self.shown_line(whole)
+    }
+
+    /// Move the folds headed after `after` by `by` lines.
+    fn shift_folds(&mut self, after: usize, by: isize) {
+        if by == 0 {
+            return;
+        }
+        let folds = std::mem::take(&mut self.folds);
+        self.folds = folds
+            .into_iter()
+            .map(|(head, hidden)| (if head > after { (head as isize + by).max(0) as usize } else { head }, hidden))
+            .collect();
+    }
+
+    /// Unfold the block the line `head` (as shown) heads.
+    fn open(&mut self, head: usize) -> bool {
+        let Some(hidden) = self.folds.remove(&head) else { return false };
+        let count = hidden.len();
+        let cursor = self.content.cursor();
+        let mut lines = self.lines();
+        let at = (head + 1).min(lines.len());
+        lines.splice(at..at, hidden);
+        self.shift_folds(head, count as isize);
+        let shift = |position: Position| Position {
+            line: if position.line > head { position.line + count } else { position.line },
+            column: position.column,
+        };
+        self.replace(&lines, Cursor { position: shift(cursor.position), selection: cursor.selection.map(shift) });
+        self.reindex();
+        true
+    }
+
+    /// Fold the block the line `head` (as shown) heads. The folds inside
+    /// it are forgotten, and a caret inside it goes to the end of `head`.
+    fn close(&mut self, head: usize) -> bool {
+        let Some(end) = self.ends.get(head).copied().flatten().filter(|_| !self.folds.contains_key(&head)) else {
+            return false;
+        };
+        let cursor = self.content.cursor();
+        let mut lines = self.lines();
+        let end = end.min(lines.len());
+        let mut hidden = Vec::new();
+        for (line, text) in lines.iter().enumerate().take(end).skip(head + 1) {
+            hidden.push(text.clone());
+            hidden.extend(self.folds.remove(&line).into_iter().flatten());
+        }
+        let removed = end - head - 1;
+        lines.drain(head + 1..end);
+        self.shift_folds(head, -(removed as isize));
+        self.folds.insert(head, hidden);
+        let edge = lines[head].len();
+        let shift = |position: Position| match position.line {
+            line if line >= end => Position { line: line - removed, column: position.column },
+            line if line > head => Position { line: head, column: edge },
+            _ => position,
+        };
+        let selection = cursor.selection.map(shift).filter(|other| *other != shift(cursor.position));
+        if selection.is_none() {
+            // A motion drops the selection that `move_to` would keep.
+            self.content.perform(Action::Move(Motion::Left));
+        }
+        self.replace(&lines, Cursor { position: shift(cursor.position), selection });
+        self.reindex();
+        self.popup = None;
+        true
+    }
+
+    /// Fold or unfold the block a line (as shown) heads.
+    fn toggle_fold(&mut self, head: usize) -> bool {
+        self.open(head) || self.close(head)
+    }
+
+    /// Fold the block the caret is in (the one its line heads, else the
+    /// nearest around it), or unfold the one its line heads.
+    fn fold_at_caret(&mut self, fold: bool) -> bool {
+        let mut line = self.content.cursor().position.line;
+        if !fold {
+            return self.open(line);
+        }
+        let lines = self.lines();
+        loop {
+            if self.close(line) {
+                return true;
+            }
+            let own = lines.get(line).map_or(0, |text| leading(text));
+            let around = (0..line).rev().find(|at| !lines[*at].trim().is_empty() && leading(&lines[*at]) < own);
+            match around {
+                Some(parent) => line = parent,
+                None => return false,
+            }
+        }
     }
 
     /// The labels of the hints on screen, and which one is in hand.
@@ -371,16 +642,50 @@ impl Editor {
         self.content.lines().map(|line| line.text.into_owned()).collect()
     }
 
-    /// Read the text again after a change: its width and its problems.
-    fn refresh(&mut self) {
-        self.text = self.content.text();
-        self.longest = self.text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
-        self.problems = self.assist.as_ref().map(|assist| assist.check(&self.text)).unwrap_or_default();
+    /// Work out again what follows from the lines shown and the folds:
+    /// the whole text, the number of each line, the blocks.
+    fn reindex(&mut self) {
+        let lines = self.lines();
+        let mut whole: Vec<&str> = Vec::with_capacity(lines.len());
+        self.numbers.clear();
+        self.longest = 0;
+        for (shown, line) in lines.iter().enumerate() {
+            self.numbers.push(whole.len());
+            whole.push(line);
+            let mut width = line.chars().count();
+            if let Some(hidden) = self.folds.get(&shown) {
+                whole.extend(hidden.iter().map(String::as_str));
+                width += fold_note(hidden.len()).chars().count() + 2;
+            }
+            self.longest = self.longest.max(width);
+        }
+        self.text = whole.join("\n");
+        self.ends = crate::code::fold_regions(&lines);
+    }
+
+    fn sort_problems(&mut self) {
         // Errors before warnings, each by line: an error is what keeps
-        // the text from being sent, wherever it stands. The strip starts
-        // over at the first after every change.
+        // the text from being sent, wherever it stands.
         self.problems.sort_by_key(|problem| (problem.severity == Severity::Warning, problem.line));
+    }
+
+    /// Read the text again after a change: its width, its problems and
+    /// what the find bar matches. The strip starts over at the first
+    /// problem after every change.
+    fn refresh(&mut self) {
+        self.reindex();
+        self.problems = self.assist.as_ref().map(|assist| assist.check(&self.text)).unwrap_or_default();
+        self.invalid = self.problems.iter().any(|problem| problem.severity == Severity::Error);
+        self.sort_problems();
         self.shown = 0;
+        self.search();
+    }
+
+    /// Find the matches of the find bar again.
+    fn search(&mut self) {
+        if let Some(find) = &mut self.find {
+            find.matches = matches_in(&self.text, &find.query, find.case);
+        }
     }
 
     /// Keep the text as it is now, to come back to, unless this edit goes
@@ -393,7 +698,7 @@ impl Editor {
             && selection(cursor).is_none()
             && !self.undo.is_empty();
         if !goes_on {
-            self.undo.push(Snapshot { text: self.text.clone(), cursor });
+            self.undo.push(Snapshot { text: self.content.text(), folds: self.folds.clone(), cursor });
             let mut held: usize = self.undo.iter().map(|snapshot| snapshot.text.len()).sum();
             while self.undo.len() > HISTORY || (held > HISTORY_BYTES && self.undo.len() > 1) {
                 held -= self.undo.remove(0).text.len();
@@ -403,22 +708,47 @@ impl Editor {
         self.run = run;
     }
 
-    fn after_edit(&mut self) {
+    /// Before a change: the folded blocks it would touch are opened, so
+    /// nothing changes out of sight. `joins_up` says the change also
+    /// touches the line above (a Backspace at the start of a line).
+    /// Returns what [`Editor::after_edit`] needs to keep the other folds
+    /// with their lines.
+    fn before_edit(&mut self, joins_up: bool) -> (usize, usize) {
+        loop {
+            let cursor = self.content.cursor();
+            let (first, last) = match selection(cursor) {
+                Some((start, end)) => (start.line, end.line),
+                None => (cursor.position.line, cursor.position.line),
+            };
+            let first = if joins_up { first.saturating_sub(1) } else { first };
+            match self.folds.range(first..=last).next().map(|(head, _)| *head) {
+                Some(head) => self.open(head),
+                None => return (self.content.line_count(), last),
+            };
+        }
+    }
+
+    fn after_edit(&mut self, (count, last): (usize, usize)) {
+        // The lines after the change moved by as many as it added.
+        self.shift_folds(last, self.content.line_count() as isize - count as isize);
         self.run_end = Some(self.content.cursor().position);
         self.refresh();
     }
 
     fn edit(&mut self, run: Run, edit: Edit) {
+        let cursor = self.content.cursor();
+        let joins_up = matches!(edit, Edit::Backspace) && selection(cursor).is_none() && cursor.position.column == 0;
         self.record(run);
+        let before = self.before_edit(joins_up);
         self.content.perform(Action::Edit(edit));
-        self.after_edit();
+        self.after_edit(before);
     }
 
     fn paste(&mut self, text: String) {
         self.edit(Run::None, Edit::Paste(Arc::new(text)));
     }
 
-    /// Replace the whole text and put the caret back.
+    /// Replace the lines shown and put the caret back.
     fn replace(&mut self, lines: &[String], cursor: Cursor) {
         self.content = Content::with_text(&lines.join("\n"));
         self.content.move_to(cursor);
@@ -427,21 +757,26 @@ impl Editor {
     fn restore(&mut self, snapshot: Snapshot) {
         self.content = Content::with_text(&snapshot.text);
         self.content.move_to(snapshot.cursor);
+        self.folds = snapshot.folds;
         self.run = Run::None;
         self.popup = None;
         self.refresh();
     }
 
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { text: self.content.text(), folds: self.folds.clone(), cursor: self.content.cursor() }
+    }
+
     fn undo(&mut self) -> bool {
         let Some(snapshot) = self.undo.pop() else { return false };
-        self.redo.push(Snapshot { text: self.text.clone(), cursor: self.content.cursor() });
+        self.redo.push(self.snapshot());
         self.restore(snapshot);
         true
     }
 
     fn redo(&mut self) -> bool {
         let Some(snapshot) = self.redo.pop() else { return false };
-        self.undo.push(Snapshot { text: self.text.clone(), cursor: self.content.cursor() });
+        self.undo.push(self.snapshot());
         self.restore(snapshot);
         true
     }
@@ -496,8 +831,16 @@ impl Editor {
             column: (position.column as isize + moved.get(position.line).copied().unwrap_or(0)).max(0) as usize,
         };
         self.record(Run::None);
+        // A folded block among the lines is opened and the lines are
+        // read again: the move is then made on all of them.
+        if self.folds.range(first..=last).next().is_some() {
+            self.before_edit(false);
+            self.undo.pop();
+            return self.shift_lines(deeper);
+        }
+        let before = (self.content.line_count(), last);
         self.replace(&lines, Cursor { position: shift(cursor.position), selection: cursor.selection.map(shift) });
-        self.after_edit();
+        self.after_edit(before);
     }
 
     /// Backspace: inside the indentation it takes a whole step off.
@@ -510,10 +853,11 @@ impl Editor {
             return self.edit(Run::Deleting, Edit::Backspace);
         }
         self.record(Run::None);
+        let before = self.before_edit(false);
         for _ in 0..(column - 1) % INDENT + 1 {
             self.content.perform(Action::Edit(Edit::Backspace));
         }
-        self.after_edit();
+        self.after_edit(before);
     }
 
     /// Ask for the words that fit at the caret. Unasked, the list opens
@@ -525,7 +869,7 @@ impl Editor {
             return;
         };
         let Position { line, column } = cursor.position;
-        let hints = assist.hints(&self.text, line, column);
+        let hints = assist.hints(&self.text, self.whole_line(line), column);
         let wanted = asked || before.is_some() || hints.eager || column > hints.from;
         if hints.items.is_empty() || !wanted {
             return;
@@ -542,14 +886,15 @@ impl Editor {
     fn accept(&mut self, index: Option<usize>) -> bool {
         let Some(popup) = self.popup.take() else { return false };
         let Some(hint) = popup.items.get(index.unwrap_or(popup.selected)) else { return false };
-        let position = self.content.cursor().position;
         self.record(Run::None);
+        let before = self.before_edit(false);
+        let position = self.content.cursor().position;
         if popup.from < position.column {
             let from = Position { line: position.line, column: popup.from };
             self.content.move_to(Cursor { position, selection: Some(from) });
         }
         self.content.perform(Action::Edit(Edit::Paste(Arc::new(hint.insert.clone()))));
-        self.after_edit();
+        self.after_edit(before);
         // A field that names its values offers them at once.
         self.suggest(false);
         true
@@ -560,17 +905,178 @@ impl Editor {
         if self.problems.is_empty() {
             return false;
         }
-        let line = self.content.cursor().position.line;
+        let line = self.whole_line(self.content.cursor().position.line);
         let count = self.problems.len();
         // From the problem the strip shows, to its neighbour in the
         // strip's order; from anywhere else, to that problem itself.
         if self.problems.get(self.shown).is_some_and(|problem| problem.line == line) {
             self.shown = if forward { (self.shown + 1) % count } else { (self.shown + count - 1) % count };
         }
-        let target = self.problems[self.shown].line.min(self.content.line_count().saturating_sub(1));
+        let target = self.reveal_line(self.problems[self.shown].line);
         let column = leading(&self.line(target));
         self.move_caret(target, column);
         true
+    }
+
+    /// The match the selection is, if it is one: the match in hand.
+    fn match_in_hand(&self) -> Option<usize> {
+        let find = self.find.as_ref()?;
+        let (start, end) = selection(self.content.cursor())?;
+        let line = self.whole_line(start.line);
+        (start.line == end.line)
+            .then(|| find.matches.iter().position(|m| (m.line, m.start, m.end) == (line, start.column, end.column)))
+            .flatten()
+    }
+
+    /// Select the next match after the caret, or the one before it,
+    /// going round at the ends. A match in a folded block opens it.
+    fn go_to_match(&mut self, forward: bool) -> bool {
+        let Some(find) = &self.find else { return false };
+        if find.matches.is_empty() {
+            return false;
+        }
+        let cursor = self.content.cursor();
+        let (start, end) = selection(cursor).unwrap_or((cursor.position, cursor.position));
+        let from = (self.whole_line(end.line), end.column);
+        let until = (self.whole_line(start.line), start.column);
+        let next = if forward {
+            find.matches.iter().find(|m| (m.line, m.start) >= from).or(find.matches.first())
+        } else {
+            find.matches.iter().rev().find(|m| (m.line, m.end) <= until).or(find.matches.last())
+        };
+        let Some(found) = next.copied() else { return false };
+        let line = self.reveal_line(found.line);
+        self.move_caret(line, found.start);
+        self.content.move_to(Cursor {
+            position: Position { line, column: found.end },
+            selection: Some(Position { line, column: found.start }),
+        });
+        true
+    }
+
+    /// Replace the match in hand and go to the next; with none in hand,
+    /// only go to the next.
+    fn replace_match(&mut self) -> bool {
+        let replacement = match (&self.find, self.match_in_hand()) {
+            (Some(find), Some(_)) if !self.locked => find.replacement.clone(),
+            _ => {
+                self.go_to_match(true);
+                return false;
+            }
+        };
+        self.edit(Run::None, Edit::Paste(Arc::new(replacement)));
+        self.go_to_match(true);
+        true
+    }
+
+    /// Replace every match, as one step of the history.
+    fn replace_all(&mut self) -> bool {
+        let Some(find) = self.find.as_ref().filter(|find| !find.matches.is_empty() && !self.locked) else {
+            return false;
+        };
+        let (matches, replacement) = (find.matches.clone(), find.replacement.clone());
+        self.record(Run::None);
+        // Everything is unfolded: the matches are places of the whole text.
+        while let Some(head) = self.folds.keys().next().copied() {
+            self.open(head);
+        }
+        let mut lines = self.lines();
+        for found in matches.iter().rev() {
+            if let Some(line) = lines.get_mut(found.line).filter(|line| line.get(found.start..found.end).is_some()) {
+                line.replace_range(found.start..found.end, &replacement);
+            }
+        }
+        let caret = self.content.cursor().position;
+        let column = lines.get(caret.line).map_or(0, |line| {
+            let mut column = caret.column.min(line.len());
+            while !line.is_char_boundary(column) {
+                column -= 1;
+            }
+            column
+        });
+        let before = (self.content.line_count(), usize::MAX);
+        self.content.perform(Action::Move(Motion::Left));
+        self.replace(&lines, Cursor { position: Position { line: caret.line, column }, selection: None });
+        self.after_edit(before);
+        let count = matches.len();
+        if let Some(find) = &mut self.find {
+            find.said = Some(format!("Replaced {count}"));
+        }
+        true
+    }
+
+    fn find_event(&mut self, event: FindEvent) -> Outcome {
+        let quiet = Outcome { edited: false, effect: Effect::None, save: false };
+        let moved = Outcome { edited: false, effect: Effect::Reveal, save: false };
+        let edited = Outcome { edited: true, effect: Effect::Reveal, save: false };
+        match event {
+            FindEvent::Open(replacing) => {
+                // What is selected on one line becomes the search.
+                let picked = self.content.selection().filter(|text| !text.is_empty() && !text.contains('\n'));
+                let find = self.find.get_or_insert_default();
+                find.replacing |= replacing;
+                if let Some(picked) = picked {
+                    find.query = picked;
+                }
+                find.said = None;
+                self.popup = None;
+                self.search();
+                Outcome { effect: Effect::Focus(FIND_ID), ..quiet }
+            }
+            FindEvent::Close => {
+                self.find = None;
+                Outcome { effect: Effect::Focus(EDITOR_ID), ..quiet }
+            }
+            FindEvent::Query(query) => {
+                if let Some(find) = &mut self.find {
+                    find.query = query;
+                    find.said = None;
+                }
+                self.search();
+                quiet
+            }
+            FindEvent::Replacement(replacement) => {
+                if let Some(find) = &mut self.find {
+                    find.replacement = replacement;
+                }
+                quiet
+            }
+            FindEvent::Case => {
+                if let Some(find) = &mut self.find {
+                    find.case = !find.case;
+                    find.said = None;
+                }
+                self.search();
+                quiet
+            }
+            FindEvent::Replacing => {
+                if let Some(find) = &mut self.find {
+                    find.replacing = !find.replacing;
+                }
+                quiet
+            }
+            FindEvent::Next | FindEvent::Previous => {
+                if self.go_to_match(event == FindEvent::Next) {
+                    moved
+                } else {
+                    quiet
+                }
+            }
+            FindEvent::Replace => {
+                if self.replace_match() {
+                    edited
+                } else {
+                    moved
+                }
+            }
+            FindEvent::ReplaceAll => {
+                if self.replace_all() {
+                    edited
+                } else {
+                    quiet
+                }
+            }
+        }
     }
 
     /// Move the caret a page up or down, keeping its column where the
@@ -602,18 +1108,24 @@ impl Editor {
 
     /// Apply an event of the view.
     pub fn update(&mut self, event: Event) -> Outcome {
-        let quiet = Outcome { edited: false, effect: Effect::None };
-        let moved = Outcome { edited: false, effect: Effect::Reveal };
-        let edited = Outcome { edited: true, effect: Effect::Reveal };
+        let quiet = Outcome { edited: false, effect: Effect::None, save: false };
+        let moved = Outcome { edited: false, effect: Effect::Reveal, save: false };
+        let edited = Outcome { edited: true, effect: Effect::Reveal, save: false };
         match event {
+            Event::Find(event) => self.find_event(event),
+            Event::Fold(line) => {
+                self.toggle_fold(line);
+                self.run = Run::None;
+                quiet
+            }
             Event::Scrolled { x, y, width, height } => {
                 self.offset = Vector::new(x, y);
                 self.view = Some((width, height));
                 quiet
             }
-            Event::Wheel(pixels) => Outcome { edited: false, effect: Effect::Scroll(pixels) },
+            Event::Wheel(pixels) => Outcome { effect: Effect::Scroll(pixels), ..quiet },
             Event::Action(Action::Scroll { lines }) => {
-                Outcome { edited: false, effect: Effect::Scroll(lines as f32 * CODE_LINE_HEIGHT) }
+                Outcome { effect: Effect::Scroll(lines as f32 * CODE_LINE_HEIGHT), ..quiet }
             }
             Event::Action(Action::Edit(edit)) => {
                 if self.locked {
@@ -658,10 +1170,21 @@ impl Editor {
                     }
                     quiet
                 }
+                // Escape closes the list of hints, then the find bar.
                 Key::Close => {
-                    self.popup = None;
-                    quiet
+                    self.escaped = true;
+                    match self.popup.take() {
+                        Some(_) => quiet,
+                        None => self.find_event(FindEvent::Close),
+                    }
                 }
+                Key::Find(replacing) => self.find_event(FindEvent::Open(replacing)),
+                Key::Match(forward) => self.find_event(if forward { FindEvent::Next } else { FindEvent::Previous }),
+                Key::Fold(fold) => {
+                    self.run = Run::None;
+                    if self.fold_at_caret(fold) { moved } else { quiet }
+                }
+                Key::Save => Outcome { save: true, ..quiet },
                 Key::Hints => {
                     self.suggest(true);
                     quiet
@@ -746,6 +1269,7 @@ impl Editor {
                 iced::widget::operation::scroll_by(SCROLL_ID, scrollable::AbsoluteOffset { x: 0.0, y })
             }
             Effect::Reveal => operate(Reveal { target: Id::new(SCROLL_ID), caret: self.caret() }),
+            Effect::Focus(id) => iced::widget::operation::focus(id),
         }
     }
 }
@@ -832,7 +1356,7 @@ impl<T> Operation<T> for Reveal {
 
 /// The key bindings of the editor: its own keys first, then the usual
 /// ones of a text field.
-fn binding(press: KeyPress, hints_open: bool) -> Option<Binding<Key>> {
+fn binding(press: KeyPress, hints_open: bool, finding: bool) -> Option<Binding<Key>> {
     if !matches!(press.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -845,7 +1369,10 @@ fn binding(press: KeyPress, hints_open: bool) -> Option<Binding<Key>> {
         keyboard::Key::Named(Named::Enter) if plain && hints_open => Some(Key::Accept),
         keyboard::Key::Named(Named::Enter) if plain => Some(Key::Enter),
         keyboard::Key::Named(Named::Backspace) if plain => Some(Key::Backspace),
-        keyboard::Key::Named(Named::Escape) if hints_open => Some(Key::Close),
+        keyboard::Key::Named(Named::Escape) if hints_open || finding => Some(Key::Close),
+        keyboard::Key::Named(Named::F3) => Some(Key::Match(!modifiers.shift())),
+        keyboard::Key::Character("[" | "{") if modifiers.command() && modifiers.shift() => Some(Key::Fold(true)),
+        keyboard::Key::Character("]" | "}") if modifiers.command() && modifiers.shift() => Some(Key::Fold(false)),
         keyboard::Key::Named(Named::ArrowUp) if plain && hints_open && !modifiers.shift() => Some(Key::Up),
         keyboard::Key::Named(Named::ArrowDown) if plain && hints_open && !modifiers.shift() => Some(Key::Down),
         keyboard::Key::Named(Named::PageUp) if plain => Some(Key::PageUp(modifiers.shift())),
@@ -856,6 +1383,9 @@ fn binding(press: KeyPress, hints_open: bool) -> Option<Binding<Key>> {
             Some('z') if modifiers.command() && modifiers.shift() => Some(Key::Redo),
             Some('z') if modifiers.command() => Some(Key::Undo),
             Some('y') if modifiers.command() => Some(Key::Redo),
+            Some('f') if modifiers.command() && !modifiers.shift() => Some(Key::Find(false)),
+            Some('h') if modifiers.command() && !modifiers.shift() => Some(Key::Find(true)),
+            Some('s') if modifiers.command() && !modifiers.shift() => Some(Key::Save),
             _ => None,
         },
     };
@@ -880,40 +1410,43 @@ fn status_of(severity: Severity) -> Status {
     }
 }
 
-/// The worst problem of each line that has one, in line order. A line
-/// in `typing` is being written: that it is not YAML yet goes without
-/// a mark until the caret leaves it (the strip says it all the same).
-fn marks(problems: &[Problem], typing: Option<usize>) -> Vec<(usize, Severity)> {
-    let mut marks: Vec<(usize, Severity)> = Vec::new();
-    let unfinished = |problem: &Problem| {
-        problem.severity == Severity::Error && typing.is_some_and(|line| (line..=line + 1).contains(&problem.line))
+/// The worst problem of each line that has one, in line order: the
+/// lines are lines as shown, each problem with its severity. A line in
+/// `typing` is being written: that it is not YAML yet goes without a
+/// mark until the caret leaves it (the strip says it all the same).
+fn marks(problems: impl Iterator<Item = (usize, Severity)>, typing: Option<usize>) -> Vec<(usize, Severity)> {
+    let unfinished = |(at, severity): &(usize, Severity)| {
+        *severity == Severity::Error && typing.is_some_and(|line| (line..=line + 1).contains(at))
     };
-    let mut problems: Vec<&Problem> = problems.iter().filter(|problem| !unfinished(problem)).collect();
-    problems.sort_by_key(|problem| problem.line);
-    for problem in problems {
-        match marks.last_mut() {
-            Some((line, severity)) if *line == problem.line => {
-                if problem.severity == Severity::Error {
-                    *severity = Severity::Error;
-                }
-            }
-            _ => marks.push((problem.line, problem.severity)),
-        }
-    }
-    marks
+    let mut problems: Vec<(usize, Severity)> = problems.filter(|problem| !unfinished(problem)).collect();
+    problems.sort_by_key(|(line, severity)| (*line, *severity == Severity::Warning));
+    problems.dedup_by_key(|(line, _)| *line);
+    problems
 }
 
-/// The editor: a gutter with line numbers and problem marks, the text,
-/// the list of hints at the caret, and a strip that says what is wrong.
+/// A layer of the text's stack that only draws: a filled rectangle.
+fn patch<'a, M: 'a>(theme: &'a Theme, token: T, width: Length) -> Element<'a, M> {
+    container(Space::new())
+        .width(width)
+        .height(CODE_LINE_HEIGHT)
+        .style(move |_| container::Style { background: Some(theme.color(token).into()), ..Default::default() })
+        .into()
+}
+
+/// The editor: a gutter with problem marks, line numbers and fold
+/// markers, the text, the list of hints at the caret, the find bar above
+/// and a strip below that says what is wrong.
 pub fn view<'a, M: Clone + 'a>(
     theme: &'a Theme,
     editor: &'a Editor,
     on_event: impl Fn(Event) -> M + Clone + 'a,
 ) -> Element<'a, M> {
     let colors = YamlColors { key: theme.color(T::SyntaxKey), comment: theme.color(T::TextMuted) };
-    let gutter_width = CODE_NUMBERS_WIDTH + CODE_FOLD_WIDTH;
+    let gutter_width = MARK_WIDTH + CODE_NUMBERS_WIDTH + CODE_FOLD_WIDTH;
     let typing = (editor.run != Run::None).then(|| editor.content.cursor().position.line);
-    let marks = marks(&editor.problems, typing);
+    // A problem inside a folded block is marked on its first line.
+    let marks =
+        marks(editor.problems.iter().map(|problem| (editor.shown_line(problem.line), problem.severity)), typing);
     let send = on_event.clone();
     let body = responsive(move |size| {
         let lines = editor.content.line_count();
@@ -921,6 +1454,7 @@ pub fn view<'a, M: Clone + 'a>(
         let text_height = (lines as f32 * CODE_LINE_HEIGHT + 2.0 * SPACE_2).max(size.height);
         let text_width = (editor.longest as f32 * CHAR + 2.0 * SPACE_3 + CHAR).max(room);
         let hints_open = editor.popup.is_some();
+        let finding = editor.find.is_some();
         let on_action = send.clone();
         let on_key = send.clone();
         let field = text_editor(&editor.content)
@@ -933,7 +1467,7 @@ pub fn view<'a, M: Clone + 'a>(
             .height(Length::Fixed(text_height))
             .on_action(move |action| on_action(Event::Action(action)))
             .key_binding(move |press| {
-                Some(match binding(press, hints_open)? {
+                Some(match binding(press, hints_open, finding)? {
                     Binding::Custom(key) => Binding::Custom(on_key(Event::Key(key))),
                     other => rebind(other)?,
                 })
@@ -943,23 +1477,47 @@ pub fn view<'a, M: Clone + 'a>(
                 color: Some(*color),
                 font: None,
             });
+        let offset = editor.offset.y;
+        let range = visible(offset, size.height, lines);
+        let line_y = |line: usize| SPACE_2 + line as f32 * CODE_LINE_HEIGHT;
+        let column_x =
+            |text: &str, column: usize| SPACE_3 + text.get(..column).unwrap_or(text).chars().count() as f32 * CHAR;
 
-        // Under the text, a band on every line that has a problem.
+        // Under the text: a band on every line that has a problem, and
+        // the matches of the find bar on the lines in view.
         let mut layers = Stack::new().push(Space::new().width(text_width).height(text_height));
         for (line, severity) in &marks {
             let token = if *severity == Severity::Error { T::DangerSoft } else { T::WarningSoft };
-            let band = container(Space::new())
-                .width(Length::Fill)
-                .height(CODE_LINE_HEIGHT)
-                .style(move |_| container::Style { background: Some(theme.color(token).into()), ..Default::default() });
-            layers = layers.push(pin(band).y(SPACE_2 + *line as f32 * CODE_LINE_HEIGHT));
+            layers = layers.push(pin(patch(theme, token, Length::Fill)).y(line_y(*line)));
+        }
+        if let Some(find) = &editor.find {
+            let first = editor.whole_line(range.start);
+            for found in find.matches.iter().skip_while(|found| found.line < first) {
+                let line = editor.shown_line(found.line);
+                if line >= range.end {
+                    break;
+                }
+                if editor.whole_line(line) != found.line {
+                    continue;
+                }
+                let text = editor.line(line);
+                let (from, to) = (column_x(&text, found.start), column_x(&text, found.end));
+                layers = layers.push(pin(patch(theme, T::Selected, Length::Fixed(to - from))).x(from).y(line_y(line)));
+            }
         }
         layers = layers.push(field);
+        // After the first line of a folded block, how many lines it hides.
+        for (head, hidden) in editor.folds.range(range.clone()) {
+            let note =
+                container(text(fold_note(hidden.len())).size(MONO).font(font::MONO).color(theme.color(T::TextMuted)))
+                    .center_y(CODE_LINE_HEIGHT);
+            let after = editor.line(*head).chars().count() + 2;
+            layers = layers.push(pin(note).x(SPACE_3 + after as f32 * CHAR).y(line_y(*head)));
+        }
         if let Some(popup) = &editor.popup {
             let position = editor.content.cursor().position;
             let text = editor.line(position.line);
-            let before = text.get(..popup.from).unwrap_or(&text).chars().count();
-            let line_top = SPACE_2 + position.line as f32 * CODE_LINE_HEIGHT;
+            let line_top = line_y(position.line);
             let below = line_top + CODE_LINE_HEIGHT + 2.0;
             let height = popup.height();
             let bottom = editor.offset.y + size.height;
@@ -968,7 +1526,7 @@ pub fn view<'a, M: Clone + 'a>(
             } else {
                 below
             };
-            let x = (SPACE_3 + before as f32 * CHAR - SPACE_2 - SPACE_1)
+            let x = (column_x(&text, popup.from) - SPACE_2 - SPACE_1)
                 .min(editor.offset.x + room - HINT_WIDTH - SPACE_2)
                 .max(editor.offset.x);
             layers = layers.push(pin(hint_list(theme, popup, send.clone())).x(x).y(y));
@@ -988,22 +1546,42 @@ pub fn view<'a, M: Clone + 'a>(
 
         // The gutter does not scroll sideways. It is drawn for the lines
         // in view and shifted by what the body has scrolled.
-        let offset = editor.offset.y;
-        let range = visible(offset, size.height, lines);
-        let top = SPACE_2 + range.start as f32 * CODE_LINE_HEIGHT - offset.max(0.0);
+        let top = line_y(range.start) - offset.max(0.0);
         let mut numbers = column![];
         for line in range {
-            let number = container(text(line + 1).size(UI_SMALL).font(font::MONO).color(theme.color(T::TextMuted)))
-                .width(CODE_NUMBERS_WIDTH)
-                .align_right(CODE_NUMBERS_WIDTH);
             let mark: Element<'a, M> = match marks.binary_search_by_key(&line, |(line, _)| *line) {
                 Ok(found) => widget::status_dot(theme, status_of(marks[found].1)),
                 Err(_) => Space::new().into(),
             };
+            let number = container(
+                text(editor.whole_line(line) + 1).size(UI_SMALL).font(font::MONO).color(theme.color(T::TextMuted)),
+            )
+            .width(CODE_NUMBERS_WIDTH)
+            .align_right(CODE_NUMBERS_WIDTH);
+            let folded = editor.folds.contains_key(&line);
+            let marker: Element<'a, M> = if folded || editor.ends.get(line).copied().flatten().is_some() {
+                let glyph = svg(if folded { Icon::ChevronRight } else { Icon::ChevronDown }.handle())
+                    .width(ICON_XS)
+                    .height(ICON_XS)
+                    .style(style::fold_glyph(theme, folded));
+                button(container(glyph).center(Length::Fill))
+                    .width(FOLD_MARKER)
+                    .height(FOLD_MARKER)
+                    .padding(0)
+                    .style(style::fold_marker(theme))
+                    .on_press(send(Event::Fold(line)))
+                    .into()
+            } else {
+                Space::new().width(FOLD_MARKER).into()
+            };
             numbers = numbers.push(
-                row![number, container(mark).center_x(CODE_FOLD_WIDTH)]
-                    .height(CODE_LINE_HEIGHT)
-                    .align_y(Alignment::Center),
+                row![
+                    container(mark).center_x(MARK_WIDTH).align_right(MARK_WIDTH),
+                    number,
+                    container(marker).center_x(CODE_FOLD_WIDTH)
+                ]
+                .height(CODE_LINE_HEIGHT)
+                .align_y(Alignment::Center),
             );
         }
         let on_wheel = send.clone();
@@ -1022,11 +1600,102 @@ pub fn view<'a, M: Clone + 'a>(
         });
         row![gutter, code].into()
     });
-    container(column![container(body).height(Length::Fill), widget::divider_h(theme), strip(theme, editor, on_event)])
+    let mut frame = column![];
+    if let Some(find) = &editor.find {
+        frame = frame.push(find_bar(theme, editor, find, on_event.clone())).push(widget::divider_h(theme));
+    }
+    frame = frame
+        .push(container(body).height(Length::Fill))
+        .push(widget::divider_h(theme))
+        .push(strip(theme, editor, on_event));
+    container(frame)
         .padding(BORDER_WIDTH)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::code_frame(theme))
+        .into()
+}
+
+/// The find bar: the search, how many places it matches, the ways to go
+/// through them, and under it the replace row when asked for.
+fn find_bar<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    editor: &'a Editor,
+    find: &'a Find,
+    on_event: impl Fn(Event) -> M + Clone + 'a,
+) -> Element<'a, M> {
+    let send = move |event: FindEvent| on_event(Event::Find(event));
+    let field = |placeholder: &str, value: &str, id: &'static str| {
+        text_input(placeholder, value).id(id).size(UI).width(Length::Fill).style(style::text_field(theme))
+    };
+    let on_query = send.clone();
+    let search = field("Find", &find.query, FIND_ID)
+        .padding(Padding { top: 5.0, bottom: 5.0, left: SPACE_2 + ICON_SM + SPACE_2, right: SPACE_2 })
+        .on_input(move |query| on_query(FindEvent::Query(query)))
+        .on_submit(send(FindEvent::Next));
+    let glass = container(widget::icon(theme, Icon::Search, ICON_SM, T::TextSecondary))
+        .padding(Padding { left: SPACE_2, ..Padding::ZERO })
+        .center_y(Length::Fill);
+    let count = match (&find.said, editor.match_in_hand(), find.matches.len()) {
+        (Some(said), _, _) => said.clone(),
+        (None, _, 0) if find.query.is_empty() => String::new(),
+        (None, _, 0) => "No results".to_string(),
+        (None, Some(at), all) => format!("{} of {all}", at + 1),
+        (None, None, 1) => "1 result".to_string(),
+        (None, None, all) => format!("{all} results"),
+    };
+    let some = !find.matches.is_empty();
+    let case = button(container(text("Aa").size(UI).color(theme.color(T::Text))).center(Length::Fill))
+        .width(ICON_BUTTON)
+        .height(CONTROL_HEIGHT)
+        .padding(0)
+        .style(style::picker_row(theme, find.case))
+        .on_press(send(FindEvent::Case));
+    let mut bar = column![
+        row![
+            widget::icon_button(
+                theme,
+                if find.replacing { Icon::ChevronDown } else { Icon::ChevronRight },
+                if find.replacing { "Hide replace" } else { "Replace" },
+                Some(send(FindEvent::Replacing)),
+            ),
+            iced::widget::stack![search, glass],
+            text(count).size(UI_SMALL).wrapping(Wrapping::None).color(theme.color(T::TextSecondary)),
+            crate::tip::tip(theme, case, "Match case"),
+            widget::icon_button(theme, Icon::ChevronUp, "Previous match", some.then(|| send(FindEvent::Previous))),
+            widget::icon_button(theme, Icon::ChevronDown, "Next match", some.then(|| send(FindEvent::Next))),
+            widget::icon_button(theme, Icon::Close, "Close", Some(send(FindEvent::Close))),
+        ]
+        .spacing(SPACE_1 + 2.0)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(SPACE_2);
+    if find.replacing {
+        let on_replacement = send.clone();
+        let can = some && !editor.locked;
+        bar = bar.push(
+            row![
+                Space::new().width(ICON_BUTTON),
+                field("Replace with", &find.replacement, REPLACE_ID)
+                    .padding(Padding::from([5.0, SPACE_2]))
+                    .on_input(move |text| on_replacement(FindEvent::Replacement(text)))
+                    .on_submit(send(FindEvent::Replace)),
+                widget::text_button(theme, "Replace", style::Btn::Secondary, can.then(|| send(FindEvent::Replace))),
+                widget::text_button(
+                    theme,
+                    "Replace all",
+                    style::Btn::Secondary,
+                    can.then(|| send(FindEvent::ReplaceAll))
+                ),
+            ]
+            .spacing(SPACE_1 + 2.0)
+            .align_y(Alignment::Center),
+        );
+    }
+    container(bar)
+        .padding(SPACE_2)
+        .width(Length::Fill)
+        .style(move |_| container::Style { background: Some(theme.color(T::BgSubtle).into()), ..Default::default() })
         .into()
 }
 
@@ -1107,7 +1776,7 @@ fn strip<'a, M: Clone + 'a>(
     let position = editor.content.cursor().position;
     let text_of = editor.line(position.line);
     let column = text_of.get(..position.column).unwrap_or(&text_of).chars().count();
-    let place = format!("Ln {}, Col {}", position.line + 1, column + 1);
+    let place = format!("Ln {}, Col {}", editor.whole_line(position.line) + 1, column + 1);
     let small =
         |content: String, token: T| text(content).size(UI_SMALL).wrapping(Wrapping::None).color(theme.color(token));
     // The strip knows its width, so a sentence too long for it ends in
@@ -1423,12 +2092,12 @@ spec:
         let mut editor = Editor::with_assist("a: 1\nb: odd\nc: 3\nd: bad\n", Fake);
         assert_eq!(editor.problems().len(), 2);
         assert!(editor.has_errors());
-        assert_eq!(marks(editor.problems(), None), [(1, Severity::Warning), (3, Severity::Error)]);
+        assert_eq!(marks(pairs(&editor), None), [(1, Severity::Warning), (3, Severity::Error)]);
         // The line being typed is not marked for being unfinished; a
         // warning on it is.
-        assert_eq!(marks(editor.problems(), Some(3)), [(1, Severity::Warning)]);
-        assert_eq!(marks(editor.problems(), Some(2)), [(1, Severity::Warning)], "nor the line after it");
-        assert_eq!(marks(editor.problems(), Some(1)).len(), 2);
+        assert_eq!(marks(pairs(&editor), Some(3)), [(1, Severity::Warning)]);
+        assert_eq!(marks(pairs(&editor), Some(2)), [(1, Severity::Warning)], "nor the line after it");
+        assert_eq!(marks(pairs(&editor), Some(1)).len(), 2);
         editor.move_caret(0, 0);
         // The error first, wherever it stands, then the warnings.
         assert_eq!(key(&mut editor, Key::Problem(true)).effect, Effect::Reveal);
@@ -1511,6 +2180,163 @@ spec:
         key(&mut editor, Key::PageUp(false));
         assert_eq!(caret_line(&editor), 9);
         assert_eq!(visible(18.0 * 500.0, 180.0, 1000), 492..519);
+    }
+
+    #[test]
+    fn blocks_fold_while_the_text_is_edited_around_them() {
+        let mut editor = Editor::new(YAML);
+        let shown = |editor: &Editor| editor.lines().join("\n");
+        // Folding hides the lines and keeps them in the text.
+        editor.update(Event::Fold(2));
+        assert_eq!(editor.text(), YAML);
+        assert_eq!(editor.folded(), [2]);
+        assert!(shown(&editor).starts_with("apiVersion: v1\nkind: Pod\nmetadata:\nspec:\n"), "{}", shown(&editor));
+        assert_eq!((editor.whole_line(3), editor.shown_line(3), editor.shown_line(4)), (4, 2, 3));
+        // Typing below the fold leaves it alone.
+        editor.move_caret(3, 5);
+        key(&mut editor, Key::Enter);
+        type_text(&mut editor, "replicas: 1");
+        assert!(
+            editor.text().contains("metadata:\n  name: web\nspec:\n  replicas: 1\n  containers:"),
+            "{}",
+            editor.text()
+        );
+        assert_eq!(editor.folded(), [2]);
+        // A line added above it moves it down with its lines.
+        editor.move_caret(0, 14);
+        key(&mut editor, Key::Enter);
+        type_text(&mut editor, "x: 1");
+        assert_eq!(editor.folded(), [3]);
+        assert!(editor.text().starts_with("apiVersion: v1\nx: 1\nkind: Pod\nmetadata:\n  name: web\nspec:"));
+        // Typing on its first line opens it first; undo folds it again.
+        editor.move_caret(3, 9);
+        type_text(&mut editor, "x");
+        assert_eq!(editor.folded(), Vec::<usize>::new());
+        assert!(editor.text().contains("metadata:x\n  name: web\n"));
+        key(&mut editor, Key::Undo);
+        assert_eq!(editor.folded(), [3]);
+        assert!(editor.text().contains("metadata:\n  name: web\nspec:"));
+        // Joining the line after it onto it opens it: the line joins
+        // the last one of the block, as in the text.
+        editor.move_caret(4, 0);
+        key(&mut editor, Key::Backspace);
+        assert_eq!(editor.folded(), Vec::<usize>::new());
+        assert!(editor.text().contains("  name: webspec:"), "{}", editor.text());
+        key(&mut editor, Key::Undo);
+        assert_eq!(editor.folded(), [3]);
+
+        // Ctrl+Shift+[ folds the block the caret is in, then the one
+        // around it; the caret goes to the first line of what folded.
+        let mut editor = Editor::new(YAML);
+        editor.move_caret(7, 8);
+        assert_eq!(key(&mut editor, Key::Fold(true)).effect, Effect::Reveal);
+        assert_eq!((editor.folded(), caret(&editor)), (vec![6], (6, 15)));
+        key(&mut editor, Key::Fold(true));
+        assert_eq!((editor.folded(), caret(&editor)), (vec![5], (5, 13)), "the fold inside is forgotten");
+        assert_eq!(editor.text(), YAML);
+        key(&mut editor, Key::Fold(false));
+        assert_eq!(editor.folded(), Vec::<usize>::new());
+        assert_eq!(shown(&editor), YAML);
+        // A line that heads nothing does not fold.
+        editor.move_caret(0, 0);
+        assert_eq!(key(&mut editor, Key::Fold(true)).effect, Effect::None);
+
+        // A problem in a folded block is marked on its first line, and
+        // going to it opens the block.
+        let mut editor = Editor::with_assist("a:\n  b: bad\nc: 1\n", Fake);
+        editor.update(Event::Fold(0));
+        assert_eq!(editor.shown_line(editor.problems()[0].line), 0);
+        editor.move_caret(1, 0);
+        key(&mut editor, Key::Problem(true));
+        assert_eq!((editor.folded(), caret(&editor)), (Vec::new(), (1, 2)));
+        // Lines moved by Tab under a fold are opened first.
+        let mut editor = Editor::new(YAML);
+        editor.update(Event::Fold(2));
+        select(&mut editor, (2, 0), (3, 2));
+        key(&mut editor, Key::Tab);
+        assert!(editor.text().contains("  metadata:\n    name: web\n  spec:\n"), "{}", editor.text());
+    }
+
+    #[test]
+    fn find_walks_the_matches_and_replaces_them() {
+        const TEXT: &str = "name: web\nlabels:\n  app: web\n  tier: Web\n";
+        let mut editor = Editor::new(TEXT);
+        let find = |editor: &mut Editor, event: FindEvent| editor.update(Event::Find(event));
+        let hand = |editor: &Editor| editor.match_in_hand().map(|at| at + 1);
+        let count = |editor: &Editor| editor.find.as_ref().map_or(0, |find| find.matches.len());
+        assert_eq!(key(&mut editor, Key::Find(false)).effect, Effect::Focus(FIND_ID));
+        assert!(editor.is_finding());
+        find(&mut editor, FindEvent::Query("web".into()));
+        assert_eq!(count(&editor), 3, "whatever the case");
+        find(&mut editor, FindEvent::Case);
+        assert_eq!(count(&editor), 2);
+        find(&mut editor, FindEvent::Case);
+        // Next from the caret, round at the end; previous the other way.
+        assert_eq!(find(&mut editor, FindEvent::Next).effect, Effect::Reveal);
+        assert_eq!((hand(&editor), editor.content.selection().as_deref()), (Some(1), Some("web")));
+        key(&mut editor, Key::Match(true));
+        key(&mut editor, Key::Match(true));
+        assert_eq!((hand(&editor), editor.content.selection().as_deref()), (Some(3), Some("Web")));
+        key(&mut editor, Key::Match(true));
+        assert_eq!(hand(&editor), Some(1));
+        key(&mut editor, Key::Match(false));
+        assert_eq!(hand(&editor), Some(3));
+        // A match in a folded block counts, and going to it opens it.
+        key(&mut editor, Key::Match(true));
+        editor.update(Event::Fold(1));
+        assert_eq!((editor.folded(), count(&editor)), (vec![1], 3));
+        key(&mut editor, Key::Match(true));
+        assert_eq!((editor.folded(), hand(&editor), caret(&editor)), (Vec::new(), Some(2), (2, 10)));
+        // Replace changes the match in hand and goes on to the next.
+        find(&mut editor, FindEvent::Replacement("api".into()));
+        assert!(find(&mut editor, FindEvent::Replace).edited);
+        assert_eq!(editor.text(), "name: web\nlabels:\n  app: api\n  tier: Web\n");
+        assert_eq!((count(&editor), hand(&editor)), (2, Some(2)));
+        // Replace all is one step of the history.
+        assert!(find(&mut editor, FindEvent::ReplaceAll).edited);
+        assert_eq!(editor.text(), "name: api\nlabels:\n  app: api\n  tier: api\n");
+        assert_eq!(editor.find.as_ref().and_then(|find| find.said.as_deref()), Some("Replaced 2"));
+        key(&mut editor, Key::Undo);
+        assert_eq!(editor.text(), "name: web\nlabels:\n  app: api\n  tier: Web\n");
+        // Nothing to find: nowhere to go, nothing to replace.
+        find(&mut editor, FindEvent::Query("zzz".into()));
+        assert_eq!(find(&mut editor, FindEvent::Next).effect, Effect::None);
+        assert!(!find(&mut editor, FindEvent::ReplaceAll).edited);
+        // Escape closes the bar and the text has the keyboard again.
+        assert_eq!(key(&mut editor, Key::Close).effect, Effect::Focus(EDITOR_ID));
+        assert!(!editor.is_finding());
+        // The application's Escape, from the same key, closes nothing
+        // more; one pressed in the bar's own field closes the bar.
+        assert_eq!(editor.dismiss(), Effect::None);
+        key(&mut editor, Key::Find(false));
+        assert_eq!(editor.dismiss(), Effect::Focus(EDITOR_ID));
+        assert!(!editor.is_finding());
+        // What is selected when the bar opens is the search.
+        select(&mut editor, (3, 2), (3, 6));
+        key(&mut editor, Key::Find(true));
+        let bar = editor.find.as_ref().unwrap();
+        assert_eq!((bar.query.as_str(), bar.replacing, bar.matches.len()), ("tier", true, 1));
+        // Ctrl+S asks for the view's own action and changes nothing.
+        let saved = key(&mut editor, Key::Save);
+        assert!(saved.save && !saved.edited);
+    }
+
+    #[test]
+    fn what_the_server_refused_is_marked_until_the_text_changes() {
+        let mut editor = Editor::with_assist(YAML, Fake);
+        editor.update(Event::Fold(4));
+        let remark = Problem { line: 7, severity: Severity::Warning, message: "Invalid value".into() };
+        assert_eq!(editor.remark(vec![remark]), Effect::Reveal);
+        assert_eq!(sentence(&editor.problems()[editor.shown]), "Error on line 8: Server: Invalid value");
+        assert!(!editor.has_errors(), "the server's word does not keep the text from being sent again");
+        assert_eq!((editor.folded(), caret(&editor)), (Vec::new(), (7, 6)), "its block is opened");
+        type_text(&mut editor, "x");
+        assert_eq!(editor.problems(), []);
+        assert_eq!(editor.remark(Vec::new()), Effect::None);
+    }
+
+    fn pairs(editor: &Editor) -> impl Iterator<Item = (usize, Severity)> + '_ {
+        editor.problems().iter().map(|problem| (problem.line, problem.severity))
     }
 
     fn caret_line(editor: &Editor) -> usize {

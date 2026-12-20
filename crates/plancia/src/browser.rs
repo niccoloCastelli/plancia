@@ -2071,6 +2071,10 @@ impl Browser {
                 if outcome.edited && edit.state != EditState::Applying {
                     edit.state = EditState::Editing;
                 }
+                // Ctrl+S is Apply, when Apply can be pressed.
+                if outcome.save && !edit.editor.has_errors() {
+                    return self.edit(EditEvent::Apply);
+                }
                 Effect::Editor(outcome.effect)
             }
             (event @ (EditEvent::Validate | EditEvent::Apply), Some(edit))
@@ -2137,9 +2141,11 @@ impl Browser {
         dry_run: bool,
         result: Result<Arc<DynamicObject>, String>,
         now: i64,
-    ) {
-        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else { return };
-        let Some(edit) = &mut detail.edit else { return };
+    ) -> Effect {
+        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else {
+            return Effect::None;
+        };
+        let Some(edit) = &mut detail.edit else { return Effect::None };
         match result {
             Ok(_) if dry_run => edit.state = EditState::Checked,
             Ok(object) => {
@@ -2149,9 +2155,25 @@ impl Browser {
             }
             Err(error) => {
                 edit.editor.lock(false);
+                // The fields the server names are marked on their lines.
+                let remarks = plancia_core::assist::refusals(edit.editor.text(), &error)
+                    .into_iter()
+                    .map(|finding| editor::Problem {
+                        line: finding.line,
+                        severity: editor::Severity::Error,
+                        message: finding.message,
+                    })
+                    .collect();
                 edit.state = EditState::Failed(error);
+                return Effect::Editor(edit.editor.remark(remarks));
             }
         }
+        Effect::None
+    }
+
+    /// The editor of the YAML being edited, to change it.
+    pub fn editor_mut(&mut self) -> Option<&mut Editor> {
+        self.detail.as_mut().and_then(|detail| detail.edit.as_mut()).map(|edit| &mut edit.editor)
     }
 
     /// The operations asked for came back: say how they went.

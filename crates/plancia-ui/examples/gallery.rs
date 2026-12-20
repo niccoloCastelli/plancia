@@ -133,13 +133,15 @@ impl plancia_ui::editor::Assist for Sample {
     }
 }
 
-/// The editor of the Editor page as it opens: the caret after the key
-/// being typed, with the list of hints open.
+/// The editor of the Editor page as it opens: a folded block, the caret
+/// after the key being typed, with the list of hints open.
 fn sample_editor() -> plancia_ui::editor::Editor {
     use plancia_ui::editor::{Editor, Event, Key};
     let mut editor = Editor::with_assist(EDITED, Sample);
+    // The metadata block is folded: it hides one line.
+    editor.update(Event::Fold(2));
     let line = EDITED.lines().position(|line| line.trim() == "li").unwrap_or(0);
-    editor.move_caret(line, EDITED.lines().nth(line).map_or(0, str::len));
+    editor.move_caret(line - 1, EDITED.lines().nth(line).map_or(0, str::len));
     editor.update(Event::Key(Key::Hints));
     editor
 }
@@ -967,7 +969,8 @@ impl Gallery {
         let t = self.theme();
         let said = widget::muted(
             t,
-            "Enter, Tab and Shift+Tab indent. Ctrl+Space lists what fits, F8 goes to the next problem, Ctrl+Z undoes.",
+            "Enter, Tab and Shift+Tab indent. Ctrl+Space lists what fits, F8 goes to the next problem, Ctrl+Z undoes, \
+             Ctrl+F finds, Ctrl+H replaces.",
         );
         let editor = container(plancia_ui::editor::view(t, &self.editor, Message::Editor)).height(Length::Fill);
         column![widget::title(t, "Editor"), said, editor].spacing(SPACE_4).padding(SPACE_5).into()

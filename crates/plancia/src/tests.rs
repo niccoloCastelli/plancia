@@ -3341,6 +3341,69 @@ fn the_yaml_editor_offers_the_fields_of_the_kind_and_marks_what_is_wrong() {
     assert_ne!(app.shell.focus.current(), before);
 }
 
+/// Ctrl+S in the editor applies, and what the server refuses is marked
+/// on the lines of the fields it names until the text changes.
+#[test]
+fn ctrl_s_applies_and_a_refusal_points_at_its_lines() {
+    use crate::browser::{EditEvent, EditState};
+    use iced::widget::text_editor::{Action as Text, Edit as Change, Motion};
+    use plancia_ui::editor::{Event as Typed, Key, Severity};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster().writable()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    select_row(&runtime, &mut app, id, 0);
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+    let state =
+        |app: &App| app.tab(id).unwrap().browser.detail.as_ref().unwrap().edit.as_ref().map(|e| e.state.clone());
+    let act = |app: &mut App, action: Action| {
+        let (section, now) = (app.tab(id).unwrap().section, app.now);
+        app.tabs.iter_mut().find(|tab| tab.id == id).unwrap().browser.act(section, action, Vec::new(), now)
+    };
+    let typed = |event: Typed| Action::Edit(EditEvent::Editor(event));
+
+    // The server refuses, naming a field: its line is marked, the strip
+    // says the server's words, and Apply can still be pressed.
+    let (kind, key) = {
+        let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+        (detail.kind.clone(), detail.key.clone())
+    };
+    let refusal = "ConfigMap \"settings\" is invalid: data.a: Invalid value: \"1\": too short".to_string();
+    let effect = app.tabs[0].browser.applied(&kind, &key, false, Err(refusal.clone()), 0);
+    assert_eq!(effect, Effect::Editor(plancia_ui::editor::Effect::Reveal));
+    assert_eq!(state(&app), Some(EditState::Failed(refusal)));
+    let editor = app.tabs[0].browser.editor().unwrap();
+    let line = editor.text().lines().position(|line| line.trim_start().starts_with("a:")).unwrap();
+    let problems = editor.problems();
+    assert_eq!((problems.len(), problems[0].line, problems[0].severity), (1, line, Severity::Error));
+    assert_eq!(problems[0].message, "Server: Invalid value: \"1\": too short");
+    assert!(!editor.has_errors());
+    assert_eq!(editor.content().cursor().position.line, line, "the caret is on it");
+    shows(&app, &[&format!("Error on line {}: Server: Invalid value: \"1\": too short", line + 1)]);
+
+    // A change takes the marks away; Ctrl+S then sends the text.
+    let _ = act(&mut app, typed(Typed::Action(Text::Move(Motion::DocumentEnd))));
+    for c in "immutable: false".chars() {
+        let _ = act(&mut app, typed(Typed::Action(Text::Edit(Change::Insert(c)))));
+    }
+    assert_eq!(app.tabs[0].browser.editor().unwrap().problems(), []);
+    let sent = act(&mut app, typed(Typed::Key(Key::Save)));
+    assert!(matches!(&sent, Effect::ApplyYaml(_, _, text, false) if text.contains("immutable: false")), "{sent:?}");
+    assert_eq!(state(&app), Some(EditState::Applying));
+    perform(&runtime, &mut app, id, sent);
+    assert_eq!(state(&app), None);
+    assert_eq!(server.object("configmaps", Some("shop"), "settings").unwrap()["immutable"], json!(false));
+
+    // With text that is not YAML Ctrl+S does nothing, as Apply.
+    act_on(&runtime, &mut app, id, Action::Edit(EditEvent::Begin));
+    let _ = act(&mut app, typed(Typed::Action(Text::Move(Motion::DocumentEnd))));
+    for c in "data: [".chars() {
+        let _ = act(&mut app, typed(Typed::Action(Text::Edit(Change::Insert(c)))));
+    }
+    assert_eq!(act(&mut app, typed(Typed::Key(Key::Save))), Effect::Editor(plancia_ui::editor::Effect::None));
+    assert_eq!(state(&app), Some(EditState::Editing));
+}
+
 /// Draws the YAML editor in both themes into `target/snapshots/` for a
 /// human to look at: a warning, an error below it, and the list of hints
 /// open under the caret. Not compared, as the other screens.
@@ -3376,6 +3439,8 @@ fn the_yaml_editor_renders_in_both_themes() -> Result<(), Error> {
         let mut edit = |event: Typed| {
             let _ = app.update(Message::Browse(id, Action::Edit(EditEvent::Editor(event))));
         };
+        // The metadata block folded.
+        edit(Typed::Fold(2));
         edit(Typed::Action(Text::Move(Motion::DocumentEnd)));
         // A field the kind does not have, then a line that is not YAML,
         // then an empty line where the fields that fit are asked for.

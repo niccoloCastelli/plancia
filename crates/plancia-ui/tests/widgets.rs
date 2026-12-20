@@ -1387,6 +1387,11 @@ fn the_editor_page_shows_a_warning_an_error_and_the_open_list() -> Result<(), Er
     ui.find("Error on line 15: mapping values are not allowed in this context")?;
     ui.find("1 error, 1 warning")?;
     ui.find("Ln 12, Col 13")?;
+    // The metadata block is folded: its first line says how much it
+    // hides, and the numbers go on with the text's own.
+    ui.find("\u{2026} 1 line")?;
+    assert_eq!(gallery.editor.folded(), [2]);
+    assert!(ui.find("4").is_err(), "the hidden line has no number");
     // The list is under the caret's line: its first row sits just below
     // line 12, and starts where the word does.
     let number = ui.find("12")?.bounds();
@@ -1426,5 +1431,49 @@ fn the_editor_page_shows_a_warning_an_error_and_the_open_list() -> Result<(), Er
     ui.find(
         "Periodic probe of container liveness. Container will be restarted if the probe fails. Cannot be updated.",
     )?;
+    Ok(())
+}
+
+/// The find bar on the Editor page, in both themes: the matches, the
+/// count, and the replace row. The pictures land in `target/snapshots/`.
+#[test]
+fn the_editor_page_finds_and_replaces() -> Result<(), Error> {
+    use plancia_ui::editor::{Event, FindEvent, Key};
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    let nav = gallery::NAV.iter().position(|page| *page == "Editor").unwrap();
+    for kind in [ThemeKind::Dark, ThemeKind::Light] {
+        let mut gallery = Gallery { kind, nav, ..Gallery::default() };
+        gallery.update(Message::Editor(Event::Key(Key::Find(true))));
+        gallery.update(Message::Editor(Event::Find(FindEvent::Query("coredns".into()))));
+        assert_eq!(gallery.editor_effect, plancia_ui::editor::Effect::None);
+        {
+            let mut ui = simulator(gallery.view());
+            // One of the four is in the folded block: it counts.
+            ui.find("4 results")?;
+            for shown in ["Aa", "Replace", "Replace all"] {
+                ui.find(shown)?;
+            }
+        }
+        gallery.update(Message::Editor(Event::Find(FindEvent::Next)));
+        let mut ui = simulator(gallery.view());
+        // After the last match the first, in the folded block, which opens.
+        ui.find("1 of 4")?;
+        assert_eq!(gallery.editor.folded(), Vec::<usize>::new());
+        let snapshot = ui.snapshot(&gallery.theme().iced_theme())?;
+        let file = format!("gallery-{kind:?}-find-bar").to_lowercase();
+        for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stale.file_name().to_string_lossy().starts_with(&format!("{file}-")) {
+                let _ = std::fs::remove_file(stale.path());
+            }
+        }
+        assert!(snapshot.matches_image(dir.join(&file))?);
+        drop(ui);
+        // Replace all, and nothing is left to find.
+        gallery.update(Message::Editor(Event::Find(FindEvent::Replacement("dns".into()))));
+        gallery.update(Message::Editor(Event::Find(FindEvent::ReplaceAll)));
+        assert!(!gallery.editor.text().contains("coredns") && gallery.editor.text().contains("name: dns"));
+        let mut ui = simulator(gallery.view());
+        ui.find("Replaced 4")?;
+    }
     Ok(())
 }

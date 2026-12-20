@@ -58,12 +58,16 @@ pub struct Entry {
     pub dash: Option<usize>,
     /// What follows the colon (or the dash), comment and all.
     pub value: String,
+    /// Which entry of its list each `Step::Item` of `parent` is, in order.
+    pub items: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
 struct Frame {
     column: usize,
     step: Step,
+    /// For an item: which entry of its list it is.
+    index: usize,
 }
 
 /// Reads YAML line by line and keeps the place of the line in hand.
@@ -149,14 +153,24 @@ impl Walker {
     /// is the item before it. The key at the same column stays: a list
     /// may be written flush with its key.
     fn item(&mut self, column: usize) {
+        let mut index = 0;
         while self
             .stack
             .last()
             .is_some_and(|top| top.column > column || (top.column == column && top.step == Step::Item))
         {
-            self.stack.pop();
+            // The item before this one, at the same place: this is the next.
+            if let Some(Frame { column: at, step: Step::Item, index: before }) = self.stack.pop()
+                && at == column
+            {
+                index = before + 1;
+            }
         }
-        self.stack.push(Frame { column, step: Step::Item });
+        self.stack.push(Frame { column, step: Step::Item, index });
+    }
+
+    fn items(&self) -> Vec<usize> {
+        self.stack.iter().filter(|frame| frame.step == Step::Item).map(|frame| frame.index).collect()
     }
 
     /// A key starts at `column`: what was at that depth or deeper is over.
@@ -224,7 +238,14 @@ impl Walker {
             rest = after;
         }
         if rest.is_empty() || rest.starts_with('#') {
-            return Some(Entry { parent: self.path(), key: None, column, dash, value: String::new() });
+            return Some(Entry {
+                parent: self.path(),
+                key: None,
+                column,
+                dash,
+                value: String::new(),
+                items: self.items(),
+            });
         }
         let flow = rest.starts_with(['{', '[']);
         match key_end(rest).filter(|_| !flow && !rest.starts_with("? ")) {
@@ -232,8 +253,9 @@ impl Walker {
                 self.key(column);
                 let key = unquote(&rest[..end]).to_string();
                 let value = rest[end + 1..].trim_start().to_string();
-                let entry = Entry { parent: self.path(), key: Some(key.clone()), column, dash, value };
-                self.stack.push(Frame { column, step: Step::Key(key) });
+                let entry =
+                    Entry { parent: self.path(), key: Some(key.clone()), column, dash, value, items: self.items() };
+                self.stack.push(Frame { column, step: Step::Key(key), index: 0 });
                 if opens_block(&entry.value) {
                     self.block = Some(column);
                 } else {
@@ -247,7 +269,14 @@ impl Walker {
                 } else {
                     self.scan(&format!(" {rest}"));
                 }
-                Some(Entry { parent: self.path(), key: None, column, dash, value: rest.to_string() })
+                Some(Entry {
+                    parent: self.path(),
+                    key: None,
+                    column,
+                    dash,
+                    value: rest.to_string(),
+                    items: self.items(),
+                })
             }
         }
     }
@@ -381,6 +410,111 @@ pub fn check(text: &str, schema: Option<&Schema>) -> Vec<Finding> {
             }
         }
     }
+    findings
+}
+
+/// The place of a line as the API server writes it in its messages:
+/// `spec.template.spec.containers[0].image`.
+fn written(entry: &Entry) -> String {
+    let mut place = String::new();
+    let mut items = entry.items.iter();
+    for step in entry.parent.iter().chain(entry.key.as_ref().map(|key| Step::Key(key.clone())).iter()) {
+        match step {
+            Step::Key(key) => {
+                if !place.is_empty() {
+                    place.push('.');
+                }
+                place.push_str(key);
+            }
+            Step::Item => place.push_str(&format!("[{}]", items.next().copied().unwrap_or(0))),
+        }
+    }
+    place
+}
+
+/// The fields a refusal of the API server names, each with what the
+/// server says about it: `spec.replicas: Invalid value: -1: must be...`,
+/// `unknown field "spec.replica"`.
+fn named_fields(message: &str) -> Vec<(String, String)> {
+    let is_path = |word: &str| {
+        word.contains(['.', '['])
+            && word.starts_with(|c: char| c.is_ascii_alphabetic())
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]/".contains(c))
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    // "field: what is wrong with it", one after the other.
+    let mut said: Option<(String, Vec<&str>)> = None;
+    for word in message.split_whitespace() {
+        let path = word.strip_suffix(':').map(|path| path.trim_start_matches('[')).filter(|path| is_path(path));
+        match (path, &mut said) {
+            (Some(path), _) => {
+                found.extend(said.take().map(|(path, words)| (path, words.join(" "))));
+                said = Some((path.to_string(), Vec::new()));
+            }
+            (None, Some((_, words))) => words.push(word),
+            (None, None) => {}
+        }
+    }
+    found.extend(said.map(|(path, words)| (path, words.join(" "))));
+    for (_, sentence) in &mut found {
+        *sentence = sentence.trim_end_matches([',', ']', '.']).to_string();
+    }
+    // `unknown field "a.b"`, `duplicate field "a.b"`: the field in quotes.
+    let mut rest = message;
+    while let Some(at) = rest.find(" field \"") {
+        let kind = rest[..at].rsplit(' ').next().unwrap_or_default();
+        let tail = &rest[at + 8..];
+        let Some(end) = tail.find('"') else { break };
+        if matches!(kind, "unknown" | "duplicate") {
+            found.push((tail[..end].to_string(), format!("{kind} field")));
+        }
+        rest = &tail[end + 1..];
+    }
+    found
+}
+
+/// The lines a refusal of the API server is about: each field it names
+/// that the text has, or the nearest block around a field the text does
+/// not have (a required one that is missing), with what the server says.
+pub fn refusals(text: &str, message: &str) -> Vec<Finding> {
+    let named = named_fields(message);
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let places: Vec<(usize, String)> = outline(text)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(line, entry)| {
+            let entry = entry?;
+            // A line that starts an entry of a list is also the place of
+            // that entry: a field it lacks is said there.
+            let item = entry.dash.map(|_| (line, written(&Entry { key: None, ..entry.clone() })));
+            let field = entry.key.is_some().then(|| (line, written(&entry)));
+            Some(item.into_iter().chain(field))
+        })
+        .flatten()
+        .collect();
+    let mut findings: Vec<Finding> = Vec::new();
+    for (path, sentence) in named {
+        // The line whose place is the field, or the longest part of it.
+        let within =
+            |place: &str| path.strip_prefix(place).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']));
+        let Some((line, place)) = places.iter().filter(|(_, place)| within(place)).max_by_key(|(_, place)| place.len())
+        else {
+            continue;
+        };
+        let missing = path.len() > place.len();
+        let field = path.rsplit(['.', ']']).next().unwrap_or(&path);
+        let message = match (missing, sentence.is_empty()) {
+            (true, _) => format!("{}: {sentence}", path[place.len()..].trim_start_matches('.')),
+            (false, true) => format!("{field} was refused"),
+            (false, false) => sentence,
+        };
+        if !findings.iter().any(|finding| finding.line == *line && finding.message == message) {
+            findings.push(Finding { line: *line, error: true, message });
+        }
+    }
+    findings.sort_by_key(|finding| finding.line);
     findings
 }
 
@@ -711,6 +845,60 @@ other: 1
         assert_eq!(check("spec:\n  replicas: \"3\"\n", Some(&schema)).len(), 1, "a number in quotes is text");
         assert_eq!(nearest("Replicas", ["paused", "replicas"].into_iter()), Some("replicas"));
         assert_eq!(nearest("x", ["a", "b"].into_iter()), None, "one letter is not a slip of another");
+    }
+
+    #[test]
+    fn what_the_server_refuses_is_found_on_its_lines() {
+        let line_of = |text: &str| YAML.lines().position(|line| line.trim() == text).unwrap();
+        // One field, as the API server words an invalid object.
+        let one =
+            "Deployment.apps \"web\" is invalid: spec.replicas: Invalid value: -1: must be greater than or equal to 0";
+        assert_eq!(
+            refusals(YAML, one),
+            [Finding {
+                line: line_of("replicas: 3"),
+                error: true,
+                message: "Invalid value: -1: must be greater than or equal to 0".into()
+            }]
+        );
+        // Several, in brackets; an entry of a list by its number; a
+        // field that is missing, on the line of the block it belongs in.
+        let several = "Deployment.apps \"web\" is invalid: [spec.template.spec.containers[1].imagePullPolicy: \
+                       Unsupported value: \"Sometimes\": supported values: \"Always\", \"IfNotPresent\", \"Never\", \
+                       spec.template.spec.containers[1].image: Required value, spec.selector: Required value]";
+        let found = refusals(YAML, several);
+        let said: Vec<(usize, &str)> = found.iter().map(|finding| (finding.line, finding.message.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                (line_of("spec:"), "selector: Required value"),
+                (line_of("- name: proxy"), "image: Required value"),
+                (
+                    line_of("imagePullPolicy: Always"),
+                    "Unsupported value: \"Sometimes\": supported values: \"Always\", \"IfNotPresent\", \"Never\""
+                ),
+            ]
+        );
+        // What strict decoding says of fields it does not know.
+        let strict = "Deployment in version \"v1\" cannot be handled as a Deployment: strict decoding error: \
+                      unknown field \"spec.replica\", unknown field \"spec.template.spec.containers[0].imag\"";
+        let found = refusals(&YAML.replace("replicas: 3", "replica: 3"), strict);
+        let said: Vec<(usize, &str)> = found.iter().map(|finding| (finding.line, finding.message.as_str())).collect();
+        assert_eq!(said, [(8, "unknown field"), (line_of("- name: web"), "imag: unknown field")]);
+        // A key with dots in it, and a message that names nothing.
+        let label = "metadata.labels.quoted key: Invalid value";
+        assert_eq!(
+            refusals(YAML, "metadata.labels.app: Invalid value: \"web\": too short")[0].line,
+            line_of("app: web")
+        );
+        assert_eq!(refusals(YAML, label), []);
+        assert_eq!(refusals(YAML, "the server could not find the requested resource"), []);
+        assert_eq!(refusals(YAML, "admission webhook \"x.example.com\" denied the request: no"), []);
+        // The entries of a list are counted.
+        let entry = |line: &str| entry_of(YAML, line);
+        assert_eq!(written(&entry("        - name: proxy")), "spec.template.spec.containers[1].name");
+        assert_eq!(written(&entry("          image: web:1 # the front")), "spec.template.spec.containers[0].image");
+        assert_eq!(entry("            - \"80\"").items, [0, 1]);
     }
 
     fn labels(suggestions: &Suggestions) -> Vec<&str> {

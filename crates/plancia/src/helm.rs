@@ -107,7 +107,7 @@ pub enum Ask {
     Upgrade {
         chart: String,
         version: String,
-        values: plancia_ui::editor::Editor,
+        values: Box<plancia_ui::editor::Editor>,
     },
 }
 
@@ -556,10 +556,10 @@ impl Helm {
                         // name is a start, the repository is for the user.
                         chart: release.chart.clone(),
                         version: release.chart_version.clone(),
-                        values: plancia_ui::editor::Editor::with_assist(
+                        values: Box::new(plancia_ui::editor::Editor::with_assist(
                             &plancia_helm::to_yaml(&release.values),
                             crate::assist::Yaml::plain(),
-                        ),
+                        )),
                     });
                 }
             }

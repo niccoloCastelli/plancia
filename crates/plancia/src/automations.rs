@@ -1025,6 +1025,10 @@ impl Automations {
                     if outcome.edited {
                         editor.error = Automation::parse(&editor.text()).err();
                     }
+                    // Ctrl+S is Save, when Save can be pressed.
+                    if outcome.save && editor.is_dirty() && editor.error.is_none() {
+                        return self.update(Event::Save, now);
+                    }
                     return Effect::Editor(outcome.effect);
                 }
             }

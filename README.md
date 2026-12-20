@@ -86,8 +86,10 @@ it: see [Build and run](#build-and-run).
   the kind from the cluster's own OpenAPI documents, custom resources
   included: it lists the fields that fit while a key is typed (Ctrl+Space
   anywhere), the values a field names after its colon, and warns of
-  fields the kind does not have. Automations and Helm values are written
-  in the same editor.
+  fields the kind does not have. Blocks fold while editing, Ctrl+F finds
+  and Ctrl+H replaces, Ctrl+S applies, and when the server refuses the
+  text the fields it names are marked on their lines. Automations and Helm
+  values are written in the same editor.
 - ConfigMaps and Secrets list their data; a Secret's values show only when
   asked. Events has its own section, and the side panel lists the events
   about its object.

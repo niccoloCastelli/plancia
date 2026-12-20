@@ -64,6 +64,10 @@ pub enum Command {
     EditorUndo,
     /// Reserved: the YAML editor goes to the next problem.
     EditorProblem,
+    /// Reserved: the YAML editor opens its find bar with the replace row.
+    EditorReplace,
+    /// Reserved: the YAML editor applies, or saves an automation.
+    EditorSave,
 }
 
 /// One row of the registry.
@@ -122,6 +126,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "F8",
         "In the YAML editor: go to the next problem (Shift+F8 the previous). Tab indents there; Escape gives the keyboard back",
     ),
+    reserved(
+        Command::EditorReplace,
+        "Ctrl+H",
+        "In the YAML editor: find and replace (Ctrl+F finds; F3 the next match)",
+    ),
+    reserved(Command::EditorSave, "Ctrl+S", "In the YAML editor: apply, or save the automation"),
     shortcut(
         Command::CloseDockTab,
         "Ctrl+W",

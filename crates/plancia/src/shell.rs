@@ -1236,7 +1236,9 @@ impl App {
             | Command::UnfoldYaml
             | Command::EditorHints
             | Command::EditorUndo
-            | Command::EditorProblem => Task::none(),
+            | Command::EditorProblem
+            | Command::EditorReplace
+            | Command::EditorSave => Task::none(),
         }
     }
 

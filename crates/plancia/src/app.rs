@@ -1125,10 +1125,11 @@ impl App {
                 Task::none()
             }
             Message::Applied(id, connection, kind, key, dry_run, result) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
-                    tab.browser.applied(&kind, &key, dry_run, result.map_err(|err| err.to_string()), self.now);
-                }
-                Task::none()
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                let effect = tab.browser.applied(&kind, &key, dry_run, result.map_err(|err| err.to_string()), self.now);
+                self.run(id, effect)
             }
             Message::Operated(id, connection, operation, outcomes) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
@@ -1232,6 +1233,17 @@ impl App {
             }
             Message::Dismiss => {
                 // The menus were closed above; without one, close the dialog.
+                // Escape in the find bar of an editor closes the bar.
+                let Active::Cluster(id) = self.active else { return Task::none() };
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Task::none() };
+                let editors =
+                    [tab.browser.editor_mut(), tab.automations.editor.as_mut().map(|editor| &mut editor.code)];
+                for editor in editors.into_iter().flatten() {
+                    let effect = editor.dismiss();
+                    if effect != plancia_ui::editor::Effect::None {
+                        return editor.task(effect);
+                    }
+                }
                 Task::none()
             }
             Message::ImportKubeconfig => Task::perform(
