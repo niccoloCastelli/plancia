@@ -19,6 +19,8 @@ mod dock;
 mod dock_view;
 mod fleet;
 mod fleet_view;
+mod forwards;
+mod forwards_view;
 mod helm;
 mod helm_view;
 mod icons;

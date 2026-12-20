@@ -32,6 +32,7 @@ use crate::shell::star_id;
 
 mod ecosystem;
 mod fleet;
+mod forwards;
 mod logs;
 mod palette;
 mod protect;
@@ -309,14 +310,17 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             "Autoscaling",
             "Access Control",
             "Custom Resources",
-            "Automations"
+            "Automations",
+            "Port forwards"
         ]
     );
-    // What a cluster may not have is not in its menu until it says it has it.
-    let shown: Vec<&str> = Section::ALL.iter().filter(|s| !s.is_integration()).map(|s| s.label()).collect();
+    // What a cluster may not have is not in its menu until it says it has
+    // it, and Port forwards is an entry of the Network group, which is closed.
+    let shown: Vec<&str> =
+        Section::ALL.iter().filter(|s| !s.is_integration() && s.inside().is_none()).map(|s| s.label()).collect();
     assert_eq!(shown.len(), 14);
     shows(&app, &shown);
-    hides(&app, &["Flux", "cert-manager", "Gateway API"]);
+    hides(&app, &["Flux", "cert-manager", "Gateway API", "Port forwards"]);
     for section in Section::ALL {
         let _ = app.update(Message::SelectSection(id, section));
         let mut ui = simulator(&app);
@@ -335,6 +339,11 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
                 assert!(ui.find("Nowhere to keep automations").is_ok());
                 assert!(!section.browses());
             }
+            // So are the saved port-forwards.
+            None if section == Section::PortForwards => {
+                assert!(ui.find("No port forwards").is_ok());
+                assert!(!section.browses());
+            }
             None => {
                 assert!(section.browses());
                 assert!(ui.find("Waiting for the connection...").is_ok(), "{section:?}");
@@ -342,7 +351,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 17, "every section is built");
+    assert_eq!(built.len(), 18, "every section is built");
 }
 
 #[test]
@@ -4197,6 +4206,8 @@ fn the_dock_height_survives_a_restart() {
 /// show on the pod and above every list of the cluster, and can be stopped.
 #[test]
 fn ports_of_a_pod_are_forwarded_listed_and_stopped() {
+    use crate::forwards::Event;
+    use plancia_core::forward::Target;
     let runtime = Runtime::new().unwrap();
     let mut pod = sample_pod(0);
     pod["metadata"]["name"] = json!("web-0");
@@ -4211,12 +4222,16 @@ fn ports_of_a_pod_are_forwarded_listed_and_stopped() {
     shows(&app, &["Ports", "8080/TCP http (web)", "Forward"]);
     let section = app.tab(id).unwrap().section;
     let effect = app.tabs[0].browser.act(section, Action::Forward(8080), Vec::new(), 0);
-    let key = ObjKey::new(Some("shop"), "web-0");
-    assert_eq!(effect, Effect::Forward(key.clone(), 8080));
+    let target = Target::pod("shop", "web-0");
+    assert_eq!(effect, Effect::Forward(target.clone(), 8080, "http".to_string()));
 
-    // The forward is up: it shows where to connect, on the pod and above the list.
-    let forward = plancia_core::Forward::idle(key, 8080, 41234);
-    let _ = app.update(Message::Forwarded(id, app.connection(id), Ok(forward)));
+    // The button starts it; while the port is being taken it says so.
+    let _ = app.update(Message::Browse(id, Action::Forward(8080)));
+    assert_eq!(app.tab(id).unwrap().forwards.entries[0].state, crate::forwards::State::Starting);
+    // The forward is up: it shows where to connect, on the pod and above
+    // the list, with a way to open it, to stop it and to save it.
+    let forward = plancia_core::Forward::idle(target, 8080, 41234);
+    let _ = app.update(Message::Forwards(id, Event::Started(0, 1, Ok(forward))));
     shows(
         &app,
         &[
@@ -4224,19 +4239,24 @@ fn ports_of_a_pod_are_forwarded_listed_and_stopped() {
             "Forwarding",
             "localhost:41234 \u{2192} web-0:8080",
             "localhost:41234",
+            "Save",
         ],
     );
     // The same port is not forwarded twice.
-    assert_eq!(app.tabs[0].browser.act(section, Action::Forward(8080), Vec::new(), 0), Effect::None);
+    let _ = app.update(Message::Browse(id, Action::Forward(8080)));
+    assert_eq!(app.tab(id).unwrap().forwards.entries.len(), 1);
     let _ = app.update(Message::CloseDetail(id));
-    let _ = app.update(Message::Browse(id, Action::StopForward(0)));
-    assert!(app.tab(id).unwrap().browser.forwards.is_empty());
+    let _ = app.update(Message::Forwards(id, Event::Stop(0)));
+    assert!(app.tab(id).unwrap().forwards.entries.is_empty());
     shows(&app, &["Stopped forwarding localhost:41234"]);
     hides(&app, &["localhost:41234 \u{2192} web-0:8080"]);
     // One that cannot start says why.
+    select_row(&runtime, &mut app, id, 0);
+    let _ = app.update(Message::Browse(id, Action::Forward(8080)));
     let refused = SessionError::Forbidden { action: "forward a port to shop/web-0".into(), message: String::new() };
-    let _ = app.update(Message::Forwarded(id, app.connection(id), Err(refused)));
+    let _ = app.update(Message::Forwards(id, Event::Started(1, 1, Err(refused.to_string()))));
     shows_notice(&app, "Not allowed to forward a port to shop/web-0 (403 Forbidden)");
+    shows(&app, &["Failed"]);
 }
 
 // ---------------------------------------------------------------------

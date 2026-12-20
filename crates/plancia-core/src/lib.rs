@@ -76,11 +76,12 @@ pub use session::{
     ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ObjectEvent, ServerVersion, SessionError,
 };
 pub use settings::{
-    ClusterGuard, ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings, ThemeChoice, TitleBar,
+    ClusterForwards, ClusterGuard, ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings,
+    ThemeChoice, TitleBar,
 };
 
 pub use discovery::{ApiCatalog, ResourceKind};
-pub use forward::Forward;
+pub use forward::{Forward, SavedForward};
 pub use gate::Gate;
 pub use kube::api::DynamicObject;
 pub use logs::pattern::{Colour, FieldFilter, Highlight, Marker, Pattern, SavedSearch};

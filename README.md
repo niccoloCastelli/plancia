@@ -302,7 +302,7 @@ iced's headless simulator. The UI tests also write pictures of each screen
 to `target/snapshots/`. Set `ICED_TEST_BACKEND=tiny-skia` to run them without
 a GPU.
 
-The write operations, logs, exec and port-forward also have tests against
+The write operations, logs, exec and port-forwards also have tests against
 a real cluster, which run only when `PLANCIA_LIVE_CONTEXT` names a context
 of a throwaway cluster (they change it); the top of
 `crates/plancia-core/tests/live.rs` says what the cluster needs.
