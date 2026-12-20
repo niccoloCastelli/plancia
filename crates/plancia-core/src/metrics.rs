@@ -103,6 +103,22 @@ impl ClusterSession {
         Ok(metrics)
     }
 
+    /// What the nodes use now, from metrics-server, by node name: the
+    /// part of [`ClusterSession::metrics`] that says how full the cluster
+    /// is, without the reading of every pod.
+    pub async fn node_metrics(&self) -> Result<HashMap<String, Usage>, SessionError> {
+        let nodes: Api<DynamicObject> = Api::all_with(self.client.clone(), &metrics_resource("NodeMetrics", "nodes"));
+        let params = ListParams::default();
+        let nodes = bounded(&self.server, self.options.request_timeout, nodes.list(&params))
+            .await?
+            .map_err(|err| classify(err, &self.server, "read the metrics of the nodes"))?;
+        Ok(nodes
+            .items
+            .iter()
+            .map(|node| (node.metadata.name.clone().unwrap_or_default(), usage_of(&node.data)))
+            .collect())
+    }
+
     /// The readiness checks of the API server (`/readyz?verbose`). An API
     /// server that is not ready answers with an error that names the
     /// checks that failed.

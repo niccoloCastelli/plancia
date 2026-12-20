@@ -191,6 +191,7 @@ Every name in the mapping below is bundled.
 | Import kubeconfig | import |
 | Quit | log-out |
 | Clusters (View menu) | boxes |
+| Fleet (cluster bar, View menu, command palette) | heart-pulse |
 | About | info |
 | Close cluster | unplug |
 | Open cluster | plug-zap |

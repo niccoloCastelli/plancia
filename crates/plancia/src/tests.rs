@@ -31,6 +31,7 @@ use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
 mod ecosystem;
+mod fleet;
 mod logs;
 mod palette;
 mod tray;

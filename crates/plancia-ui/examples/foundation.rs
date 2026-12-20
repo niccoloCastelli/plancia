@@ -28,7 +28,7 @@ pub const WINDOW: iced::Size = iced::Size::new(1000.0, 1330.0);
 /// How wide the left menu of the page is drawn.
 pub const NESTED_WIDTH: f32 = 208.0;
 /// How tall the cluster bars of the page are drawn.
-pub const BAR_HEIGHT: f32 = 340.0;
+pub const BAR_HEIGHT: f32 = 380.0;
 
 fn tile(name: &'static str, favourite: bool, status: Status, state: &'static str) -> ClusterTile<Message> {
     ClusterTile {
@@ -353,6 +353,9 @@ impl Foundation {
         let actions = ClusterBarActions {
             on_home: Message::Pressed("Clusters"),
             home_active: false,
+            on_fleet: Some(Message::Pressed("Fleet")),
+            fleet_active: false,
+            fleet_shortcut: Some("Ctrl+Shift+F".to_string()),
             on_add: Some(Message::Pressed("Add cluster")),
             on_settings: Some(Message::Pressed("Settings")),
             settings_shortcut: Some("Ctrl+,".to_string()),

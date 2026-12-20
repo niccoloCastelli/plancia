@@ -27,7 +27,13 @@ fn share(part: i64, whole: i64) -> f32 {
 
 /// The gauge of CPU or memory of a node or of the cluster: usage against
 /// what can be allocated, with requests and limits marked.
-fn resource_gauge(label: &str, capacity: &Capacity, memory: bool, words: fn(i64) -> String, unit: &str) -> Gauge {
+pub(crate) fn resource_gauge(
+    label: &str,
+    capacity: &Capacity,
+    memory: bool,
+    words: fn(i64) -> String,
+    unit: &str,
+) -> Gauge {
     let pick = |usage: &plancia_core::Usage| if memory { usage.memory } else { usage.cpu };
     let whole = pick(&capacity.allocatable);
     let (requests, limits) = (pick(&capacity.requests), pick(&capacity.limits));
@@ -173,8 +179,8 @@ impl App {
             (_, Some(failing)) => (Status::Error, format!("{} checks fail", failing.len())),
             (Some(Ok(_)), None) => (Status::Unknown, "Unknown".to_string()),
         };
-        let ready = overview.nodes.iter().filter(|node| node.ready).count();
-        let nodes = match (ready, overview.nodes.len()) {
+        let health = overview.health();
+        let nodes = match (health.ready(), health.nodes) {
             (_, 0) => (Status::Unknown, "None seen".to_string()),
             (ready, all) if ready == all => (Status::Ok, format!("{all} ready")),
             (ready, all) => (Status::Error, format!("{ready} of {all} ready")),

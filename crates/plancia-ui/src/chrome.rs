@@ -403,6 +403,7 @@ pub fn rail_item_id(name: &str) -> String {
 
 /// The widget ids of the bar's own buttons, for tests.
 pub const RAIL_HOME_ID: &str = "rail-home";
+pub const RAIL_FLEET_ID: &str = "rail-fleet";
 pub const RAIL_ADD_ID: &str = "rail-add";
 pub const RAIL_SETTINGS_ID: &str = "rail-settings";
 
@@ -412,6 +413,12 @@ pub struct ClusterBarActions<M> {
     /// The catalog button at the top; `home_active` while it is on screen.
     pub on_home: M,
     pub home_active: bool,
+    /// The fleet button under it, with its shortcut for the tooltip;
+    /// `fleet_active` while the fleet page is on screen. The application's
+    /// bar always has it: [`cluster_list_top`] counts on it.
+    pub on_fleet: Option<M>,
+    pub fleet_active: bool,
+    pub fleet_shortcut: Option<String>,
     /// "Add cluster", under the tiles.
     pub on_add: Option<M>,
     /// Settings, at the bottom, with its shortcut for the tooltip.
@@ -429,9 +436,16 @@ const CLUSTER_DIVIDER: f32 = 24.0;
 pub const CLUSTER_LIST_ID: &str = "cluster-list";
 
 /// Where the scrolling list of tiles starts, from the top of the bar:
-/// under the catalog button and its divider, which stay put.
+/// under the catalog button, the fleet button and their divider, which
+/// stay put.
 pub fn cluster_list_top() -> f32 {
-    SPACE_2 + CLUSTER_TILE + CLUSTER_TILE_GAP + BORDER_WIDTH + CLUSTER_TILE_GAP
+    header_height(2)
+}
+
+/// The height of the top of the bar with this many buttons above the
+/// divider.
+fn header_height(buttons: usize) -> f32 {
+    SPACE_2 + buttons as f32 * (CLUSTER_TILE + CLUSTER_TILE_GAP) + BORDER_WIDTH + CLUSTER_TILE_GAP
 }
 
 /// The height of the bottom of the bar, which stays put under the tiles:
@@ -473,9 +487,10 @@ pub fn cluster_menu_y(index: usize, favourites: usize, total: usize) -> f32 {
     home + index as f32 * step + divider
 }
 
-/// [`cluster_menu_y`] for the older [`rail`], whose tiles have no divider.
+/// [`cluster_menu_y`] for the older [`rail`], whose tiles have no divider
+/// and which has no fleet button above them.
 pub fn rail_menu_y(index: usize) -> f32 {
-    cluster_menu_y(index, 0, 0)
+    cluster_menu_y(index, 0, 0) - header_height(2) + header_height(1)
 }
 
 /// A tile or button of the bar: `surface` with a `border-strong` line at
@@ -542,21 +557,32 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
     };
 
     let home = glyph_button(Icon::LayoutGrid, RAIL_HOME_ID, actions.home_active, Some(actions.on_home));
-    let header = column![
-        slot(
-            actions.home_active,
-            crate::tip::tip_at(
-                theme,
-                home,
-                text("Clusters").size(UI_SMALL).wrapping(Wrapping::None),
-                crate::tip::Position::Right,
-                std::time::Duration::ZERO,
-            )
-        ),
-        container(widget::divider_h(theme)).padding(Padding::from([0.0, SPACE_2])),
-    ]
+    let mut header = column![slot(
+        actions.home_active,
+        crate::tip::tip_at(
+            theme,
+            home,
+            text("Clusters").size(UI_SMALL).wrapping(Wrapping::None),
+            crate::tip::Position::Right,
+            std::time::Duration::ZERO,
+        )
+    )]
     .spacing(CLUSTER_TILE_GAP)
     .padding(Padding { top: SPACE_2, bottom: CLUSTER_TILE_GAP, ..Padding::ZERO });
+    // The fleet: every open cluster side by side.
+    if actions.on_fleet.is_some() {
+        let fleet = glyph_button(Icon::HeartPulse, RAIL_FLEET_ID, actions.fleet_active, actions.on_fleet);
+        let mut tip =
+            row![text("Fleet").size(UI_SMALL).wrapping(Wrapping::None)].spacing(SPACE_2).align_y(Alignment::Center);
+        if let Some(shortcut) = &actions.fleet_shortcut {
+            tip = tip.push(crate::tip::key_caps(theme, shortcut));
+        }
+        header = header.push(slot(
+            actions.fleet_active,
+            crate::tip::tip_at(theme, fleet, tip, crate::tip::Position::Right, std::time::Duration::ZERO),
+        ));
+    }
+    let header = header.push(container(widget::divider_h(theme)).padding(Padding::from([0.0, SPACE_2])));
     let mut list = column![].spacing(CLUSTER_TILE_GAP);
 
     let tiles: Vec<ClusterTile<M>> = tiles.into_iter().collect();
@@ -681,6 +707,9 @@ pub fn rail<'a, M: Clone + 'a>(
     let actions = ClusterBarActions {
         on_home,
         home_active,
+        on_fleet: None,
+        fleet_active: false,
+        fleet_shortcut: None,
         on_add: None,
         on_settings: None,
         settings_shortcut: None,

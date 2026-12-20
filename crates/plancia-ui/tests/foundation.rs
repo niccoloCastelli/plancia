@@ -255,6 +255,9 @@ fn the_cluster_bar_scrolls_its_tiles_between_fixed_buttons() -> Result<(), Error
     assert!(add.x >= 0.0 && add.x + add.width <= CLUSTER_BAR_WIDTH);
     let first = ui.find(id(chrome::rail_item_id("alpha")))?.bounds();
     assert!(first.y > home.y + home.height, "the first tile is under the catalog button");
+    // The fleet button sits between the catalog button and the tiles.
+    let fleet = ui.find(id(chrome::RAIL_FLEET_ID))?.bounds();
+    assert!(home.y + home.height < fleet.y && fleet.y + fleet.height < first.y, "{fleet:?}");
     let last = ui.find(id(chrome::rail_item_id("november")))?.bounds();
     assert!(last.y > add.y, "the last tile is past the room: the list scrolls ({last:?})");
 
