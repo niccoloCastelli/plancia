@@ -362,11 +362,8 @@ impl App {
             body = body.push(group);
         }
         let scope = overview.scope();
-        let body: Element<'a, Message> = match &scope {
-            _ if !overview.problems.is_empty() => body.into(),
-            Some(scope) => widget::muted(t, format!("Nothing is wrong in {scope} right now.")),
-            None => widget::muted(t, "Nothing is wrong right now."),
-        };
+        let body: Element<'a, Message> =
+            if overview.problems.is_empty() { widget::muted(t, overview.nothing_wrong()) } else { body.into() };
         let heading = match overview.problems.len() {
             0 => "Problems".to_string(),
             count => format!("Problems ({count})"),

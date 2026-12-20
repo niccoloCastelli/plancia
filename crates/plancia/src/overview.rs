@@ -225,6 +225,11 @@ impl Overview {
         scope_words(&self.namespaces)
     }
 
+    /// What the problems card says when nothing is wrong.
+    pub fn nothing_wrong(&self) -> String {
+        nothing_wrong_words(&self.namespaces)
+    }
+
     /// Rank the top consumers by memory or by CPU.
     pub fn rank_by_memory(&mut self, by_memory: bool, now: i64) {
         self.by_memory = by_memory;
@@ -248,6 +253,16 @@ fn scope_words(namespaces: &BTreeSet<String>) -> Option<String> {
     }
 }
 
+/// Nothing is wrong: in the cluster, in the one namespace chosen, or in
+/// the several.
+fn nothing_wrong_words(namespaces: &BTreeSet<String>) -> String {
+    match (namespaces.len(), namespaces.first()) {
+        (1, Some(name)) => format!("Nothing is wrong in {name} right now."),
+        (0, _) | (_, None) => "Nothing is wrong right now.".to_string(),
+        (count, _) => format!("Nothing is wrong in these {count} namespaces right now."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +273,11 @@ mod tests {
         assert_eq!(scope_words(&chosen(&[])), None);
         assert_eq!(scope_words(&chosen(&["shop"])).as_deref(), Some("shop"));
         assert_eq!(scope_words(&chosen(&["shop", "billing", "batch"])).as_deref(), Some("3 namespaces"));
+        assert_eq!(nothing_wrong_words(&chosen(&[])), "Nothing is wrong right now.");
+        assert_eq!(nothing_wrong_words(&chosen(&["shop"])), "Nothing is wrong in shop right now.");
+        assert_eq!(
+            nothing_wrong_words(&chosen(&["shop", "billing"])),
+            "Nothing is wrong in these 2 namespaces right now."
+        );
     }
 }

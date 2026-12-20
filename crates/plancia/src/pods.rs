@@ -100,7 +100,8 @@ impl App {
     /// The heading of a comb: what it shows and how many, "41 in 3
     /// namespaces".
     pub(crate) fn pod_comb_caption<'a>(&'a self, pods: &'a PodComb) -> Element<'a, Message> {
-        text(pods.caption()).size(UI).color(self.theme().color(T::Text)).into()
+        // Small and secondary, as the other captions of the page's cards.
+        text(pods.caption()).size(UI_SMALL).color(self.theme().color(T::TextSecondary)).into()
     }
 
     /// The comb and its legend.
