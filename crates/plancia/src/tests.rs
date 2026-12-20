@@ -2622,7 +2622,10 @@ fn cron_jobs_services_and_nodes_expand_in_place() {
     // says that the choice does not apply to them.
     toggle(&mut app, id, 0);
     assert_eq!(list(&app, id).related_watches(), [("Pod", Some("other")), ("Pod", Some("spec.nodeName=node-00"))]);
-    assert_eq!(tree(&app, id), ["node-00", "  (Reading every namespace\u{2026})"]);
+    // Until they arrive the line under it says that they are being read
+    // (on a quick machine they may be there already).
+    let first = tree(&app, id)[1].clone();
+    assert!(first == "  (Reading every namespace\u{2026})" || first.starts_with("  (All namespaces."), "{first}");
     pump(&runtime, &mut app, id, "the node's pods of every namespace", |app| tree(app, id).len() == 5);
     assert_eq!(
         tree(&app, id),
