@@ -908,6 +908,7 @@ impl App {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
                 ClusterDialog::Remove { .. } => "cluster-remove",
+                ClusterDialog::Unguard { .. } => "cluster-unguard",
             })
         } else {
             self.dialog.map(|dialog| match dialog {
@@ -1344,6 +1345,7 @@ impl App {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
                 ClusterDialog::Remove { .. } => ClusterMsg::Remove,
+                ClusterDialog::Unguard { .. } => ClusterMsg::Unguard,
             };
             let button = |message| Message::Shell(Msg::Cluster(message));
             return Some((vec![button(ClusterMsg::Close), button(confirm)], 0));
@@ -1359,7 +1361,7 @@ impl App {
     pub fn dialog_ring(&self, position: usize) -> bool {
         // A question that wants the cluster's name starts in its name
         // field, which draws its own focus: no button wears the ring.
-        let naming = self.active_tab().is_some_and(|tab| tab.name_wanted().is_some());
+        let naming = self.active_tab().is_some_and(|tab| tab.name_wanted().is_some()) || self.unguard_name().is_some();
         !naming && self.shell.focus.shows_ring(POPUP) && self.shell.dialog_button == Some(position)
     }
 
@@ -1394,7 +1396,9 @@ impl App {
             chrome::DialogOutcome::Cancel => {
                 // Escape already closes the Settings and About dialogs.
                 self.shell.shortcuts = false;
-                self.shell.cluster_dialog = None;
+                // As its Cancel button: the question of the settings
+                // dialog goes back to that dialog.
+                let _ = self.update_cluster(ClusterMsg::Close);
                 if let Active::Cluster(id) = self.active
                     && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
                 {

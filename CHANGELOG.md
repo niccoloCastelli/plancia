@@ -4,11 +4,15 @@
 
 - Protected clusters: a cluster can be marked as protected (production)
   in its settings or from the menu of its tile. Its tile is red with a
-  shield, the title bar says Protected, and deleting, draining and the
-  like ask for the cluster's name to be typed first.
+  shield and the title bar says Protected. Deleting, draining a node,
+  rolling back, uninstalling, a sync that prunes, applying edited YAML
+  and turning the protection off ask for the cluster's name to be typed
+  first; a restart, cordoning, scaling to zero and every automation ask
+  a plain question.
 - Read-only clusters: a second setting turns every change to a cluster
   off. The commands are disabled and say why, and a change that is tried
   all the same is refused before it is sent. Logs and port-forwards work.
+  Turning it off asks first.
 - Flux, cert-manager and the Gateway API each have a section of the left
   menu in a cluster that has them installed, and Autoscaling one in every
   cluster, with KEDA's kinds where KEDA is installed. Their rows open

@@ -1114,7 +1114,7 @@ impl App {
         let answer = move |event| Message::Browse(id, Action::Ask(event));
         let ring = |position| self.dialog_ring(position).then_some(position);
         Some(match tab.browser.ask.as_ref()? {
-            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm_typed(
+            Ask::Confirm { ask, .. } | Ask::Apply { ask } => plancia_ui::confirm::confirm_typed(
                 t,
                 ask,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
