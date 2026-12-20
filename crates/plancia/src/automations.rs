@@ -134,7 +134,7 @@ pub enum Shown {
 pub struct NoResource;
 
 /// What the disabled Run again says when the pointer rests on it.
-pub const NO_RESOURCE_TIP: &str = "Recorded without its resource. Start it from the resource's menu.";
+pub const NO_RESOURCE_TIP: &str = "Recorded before runs could be repeated. Start it from the resource's menu.";
 
 /// What a line of the list of runs is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

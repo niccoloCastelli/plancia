@@ -5223,7 +5223,7 @@ fn run_again_is_disabled_for_a_run_recorded_without_its_resource() {
     hover(&mut ui);
     let shown = picture(&mut ui, "shown", None);
     assert_ne!(shown, before, "the tooltip says why");
-    assert_eq!(NO_RESOURCE_TIP, "Recorded without its resource. Start it from the resource's menu.");
+    assert_eq!(NO_RESOURCE_TIP, "Recorded before runs could be repeated. Start it from the resource's menu.");
 }
 
 /// Draws the Runs view and the settings of a cluster in both themes into
