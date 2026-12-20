@@ -68,22 +68,19 @@ impl Operation {
         }
     }
 
-    /// Whether the user is asked before it runs, whatever it runs on: it
-    /// removes something, moves workloads, replaces a certificate or
-    /// stops an autoscaler.
+    /// Whether the user is asked before it runs: it removes something,
+    /// moves workloads, replaces a certificate, or stops something from
+    /// running, deploying or scaling. What sets it going again never asks.
     pub fn needs_confirmation(&self) -> bool {
         matches!(
             self,
-            Operation::Delete | Operation::Drain | Operation::Restart | Operation::Renew | Operation::HoldScaling(true)
+            Operation::Delete
+                | Operation::Drain
+                | Operation::Restart
+                | Operation::Renew
+                | Operation::Suspend(true)
+                | Operation::HoldScaling(true)
         )
-    }
-
-    /// Whether the user is asked before it runs on an object of `kind`.
-    /// Suspending asks on what Flux reconciles, where it stops changes
-    /// from being deployed; a CronJob or a Job is suspended at once, as
-    /// before. Resuming never asks.
-    pub fn asks_on(&self, kind: &ResourceKind) -> bool {
-        self.needs_confirmation() || (*self == Operation::Suspend(true) && crate::flux::suspends(kind))
     }
 
     /// The verb, for a menu row or a button: "Delete", "Restart".
@@ -138,13 +135,31 @@ impl Operation {
             Operation::Renew => {
                 "cert-manager asks the issuer for a new certificate and replaces the one in the Secret when it arrives."
             }
-            Operation::Suspend(true) => {
-                "Flux stops reconciling it: changes to its source are not applied until it is resumed. What is in the cluster stays as it is."
-            }
+            Operation::Suspend(true) => "They stop until they are resumed.",
             Operation::HoldScaling(true) => {
                 "KEDA stops scaling it and leaves it at the replicas it has now, until autoscaling is resumed."
             }
             _ => "",
+        }
+    }
+}
+
+impl Operation {
+    /// What it does to an object of `kind`, in one sentence, for the
+    /// confirmation dialog: suspending means something else for a
+    /// CronJob, a Job and what Flux reconciles.
+    pub fn sentence_on(&self, kind: &ResourceKind) -> &'static str {
+        match self {
+            Operation::Suspend(true) if kind.is("batch", "CronJob") => {
+                "No new Job is started on its schedule until it is resumed. Jobs that are running go on."
+            }
+            Operation::Suspend(true) if kind.is("batch", "Job") => {
+                "Its running pods are ended, and none are started until it is resumed."
+            }
+            Operation::Suspend(true) => {
+                "Flux stops reconciling it: changes to its source are not applied until it is resumed. What is in the cluster stays as it is."
+            }
+            _ => self.sentence(),
         }
     }
 }
@@ -509,16 +524,18 @@ mod tests {
         // something: suspending what Flux reconciles, pausing a scaler.
         // Resuming and asking Flux to look again run at once.
         assert!(Operation::Renew.needs_confirmation() && !Operation::Renew.sentence().is_empty());
-        assert!(Operation::HoldScaling(true).asks_on(&scaled) && !Operation::HoldScaling(false).asks_on(&scaled));
-        assert!(!Operation::HoldScaling(true).sentence().is_empty());
-        assert!(Operation::Suspend(true).asks_on(&kustomization) && Operation::Suspend(true).asks_on(&repository));
-        assert!(!Operation::Suspend(false).asks_on(&kustomization) && !Operation::Suspend(true).sentence().is_empty());
         assert!(
-            !Operation::Reconcile(true).asks_on(&kustomization) && !Operation::Reconcile(false).asks_on(&repository)
+            Operation::HoldScaling(true).needs_confirmation() && !Operation::HoldScaling(false).needs_confirmation()
         );
-        // A CronJob is suspended without a question, as it always was.
-        assert!(!Operation::Suspend(true).asks_on(&kind("batch", "CronJob")));
-        assert!(Operation::Delete.asks_on(&certificate));
+        assert!(!Operation::HoldScaling(true).sentence().is_empty());
+        assert!(Operation::Suspend(true).needs_confirmation() && !Operation::Suspend(false).needs_confirmation());
+        assert!(!Operation::Reconcile(true).needs_confirmation() && !Operation::Reconcile(false).needs_confirmation());
+        // Suspending says what it means for the kind it is asked on.
+        let said = |kind: &ResourceKind| Operation::Suspend(true).sentence_on(kind);
+        assert!(said(&kustomization).starts_with("Flux stops reconciling it"));
+        assert!(said(&kind("batch", "CronJob")).starts_with("No new Job is started"));
+        assert!(said(&kind("batch", "Job")).starts_with("Its running pods are ended"));
+        assert_eq!(Operation::Renew.sentence_on(&certificate), Operation::Renew.sentence());
         let paused: DynamicObject = serde_json::from_value(
             json!({"metadata": {"name": "w", "annotations": {"autoscaling.keda.sh/paused": "true"}}}),
         )

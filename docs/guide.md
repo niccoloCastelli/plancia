@@ -286,7 +286,8 @@ access alone.
   it applied (its inventory), a Helm release into what it installed, each
   with its own status and tree. The side panel of a Kustomization lists
   its whole inventory. The row menu has Reconcile, Reconcile with source,
-  Suspend and Resume; Suspend asks first.
+  Suspend and Resume; Suspend asks first, as it does for a CronJob and
+  a Job.
 - **cert-manager.** Certificates with their state, when they expire, their
   DNS names, issuer and Secret. One that has expired is red; one that is
   past its renewal time and was not renewed is amber. A Certificate opens

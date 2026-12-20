@@ -2094,6 +2094,8 @@ impl Browser {
         let (verb, sentence) = match operation {
             Operation::Scale(0) => ("Scale to zero", "Every pod is stopped until it is scaled up again."),
             Operation::Cordon(true) => ("Cordon", "No new pod is scheduled on the node. The pods on it stay."),
+            // What it means for the kind, where the selection is of one.
+            _ if same_kind => (operation.verb(), operation.sentence_on(&first.kind)),
             _ => (operation.verb(), operation.sentence()),
         };
         plancia_ui::confirm::Confirm {
@@ -2385,7 +2387,7 @@ impl Browser {
                 }
                 // A protected cluster also asks before a node is cordoned.
                 let cordon = operation == Operation::Cordon(true) && self.protect.is_protected();
-                if targets.iter().any(|target| operation.asks_on(&target.kind)) || cordon {
+                if operation.needs_confirmation() || cordon {
                     let ask = self.confirmation(operation, &targets);
                     self.ask = Some(Ask::Confirm { ask, operation, targets });
                     Effect::None

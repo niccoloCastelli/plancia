@@ -3153,6 +3153,28 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     let toasts = app.tab(id).unwrap().browser.toasts.shown();
     assert!(toasts.iter().any(|toast| toast.text.starts_with("Started job backup-manual-")), "{toasts:?}");
 
+    // Suspending a CronJob asks first and says what stops; Cancel leaves
+    // it running, and resuming needs no question.
+    let suspended = || server.object("cronjobs", Some("shop"), "backup").unwrap()["spec"]["suspend"].clone();
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Suspend(true))));
+    match &app.tab(id).unwrap().browser.ask {
+        Some(crate::browser::Ask::Confirm { ask, .. }) => {
+            assert_eq!(ask.title, "Suspend CronJob backup?");
+            assert!(ask.sentence.starts_with("No new Job is started on its schedule"), "{}", ask.sentence);
+        }
+        other => panic!("suspending should ask: {other:?}"),
+    }
+    shows(&app, &["Suspend CronJob backup?", "Cancel"]);
+    act_on(&runtime, &mut app, id, Action::Ask(crate::browser::AskEvent::Cancel));
+    assert!(suspended().is_null(), "nothing was suspended");
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Suspend(true))));
+    act_on(&runtime, &mut app, id, Action::Ask(crate::browser::AskEvent::Confirm));
+    assert_eq!(suspended(), true);
+    pump(&runtime, &mut app, id, "the suspended CronJob", |app| menu_labels(app, id).contains(&"Resume".to_string()));
+    act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Suspend(false))));
+    assert!(app.tab(id).unwrap().browser.ask.is_none(), "resuming does not ask");
+    assert_eq!(suspended(), false);
+
     // A cluster that only reads refuses; the toast says what and why.
     let reader = runtime.block_on(FakeApiServer::start(shop_cluster()));
     let (mut app, id) = connected(&runtime, &reader);

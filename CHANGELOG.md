@@ -23,6 +23,7 @@
 - New commands in the row menu: Reconcile, Reconcile with source, Suspend
   and Resume for Flux; Renew for a Certificate; Pause and Resume
   autoscaling for KEDA. Suspend, Renew and Pause ask first.
+- Suspending a CronJob or a Job asks first too.
 - The autoscalers moved from Config to Autoscaling.
 - The log viewer reads a log for a range of time: the last lines, the
   last minutes or hours, everything, or between two moments.
