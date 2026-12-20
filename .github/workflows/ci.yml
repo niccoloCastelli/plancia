@@ -30,15 +30,18 @@ jobs:
   # The targets of docs/spec.md for 1.0, measured on a cluster of 5,000
   # pods served by the fake API server (scripts/budget.sh). The runner has
   # no graphics card and shares its processors, so the app draws with the
-  # software renderer under xvfb and the two times get more room than on
-  # a desk; the memory limit is the target itself.
+  # software renderer under xvfb: the two times get much more room than
+  # on a desk, where the script's own limits apply, and catch only what
+  # goes badly wrong. Without a graphics driver the app holds about 95 MB
+  # here (147 MB on a desk), so the memory limit is lower than the target
+  # to keep the same distance from it.
   budget:
     runs-on: ubuntu-latest
     env:
       ICED_BACKEND: tiny-skia
-      PLANCIA_BUDGET_FIRST_FRAME_MS: 2000
-      PLANCIA_BUDGET_LIST_MS: 6000
-      PLANCIA_BUDGET_MEMORY_MB: 150
+      PLANCIA_BUDGET_FIRST_FRAME_MS: 6000
+      PLANCIA_BUDGET_LIST_MS: 9000
+      PLANCIA_BUDGET_MEMORY_MB: 110
     steps:
       - uses: actions/checkout@v4
       - name: Install the system packages iced needs, and a display
@@ -52,11 +55,14 @@ jobs:
           key: budget
       - run: xvfb-run -a scripts/budget.sh
 
-  # macOS comes after Linux: the workspace builds and its tests pass there.
+  # macOS comes after Linux: everything builds there, and the tests of
+  # the crates under the app pass. The app's own tests press the keys as
+  # Linux names them (Ctrl where macOS has Cmd), so they run on Linux only.
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - run: cargo build --workspace --all-targets
+      - run: cargo test --workspace --exclude plancia

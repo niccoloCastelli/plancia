@@ -40,8 +40,8 @@ icon, so the task switcher shows the Plancia icon for its window.
 The macOS app is not signed with an Apple developer identity. The first
 time, macOS refuses to open it: open **System Settings, Privacy &
 Security**, and press **Open Anyway** next to the line about Plancia. The
-macOS build of 1.0 is compiled and tested by the build service; the Linux
-build is the one used every day.
+macOS build of 1.0 is compiled by the build service and was not yet tried
+on a Mac by hand; the Linux build is the one used every day.
 
 To build it yourself you need Rust 1.95 or newer:
 
