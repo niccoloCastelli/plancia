@@ -674,6 +674,33 @@ fn toasts_stack_and_can_be_dismissed() {
     assert_eq!(gallery.toasts.shown().len(), 1);
 }
 
+/// A notice too long for one line is not cut: its text goes on to the
+/// next line, up to three, and the toast is taller, never wider.
+#[test]
+fn a_long_toast_wraps_and_grows_taller() {
+    use plancia_ui::toast::{self, Kind};
+    let mut gallery = Gallery { nav: 2, ..Gallery::default() };
+    gallery.toasts.push(Kind::Success, "Copied web-1", 0);
+    let batch = "Environment on 4 resources: 3 succeeded, 1 failed.";
+    gallery.toasts.push(Kind::Failure, batch, 0);
+    let (lines, cut) = toast::lines(batch, 284.0);
+    assert_eq!((lines.len(), cut), (2, false));
+    drive(&mut gallery, |ui| {
+        let short = ui.find("Copied web-1").expect("the short one").bounds();
+        // Both lines are drawn whole, one under the other, in the same
+        // column as the short notice above.
+        let first = ui.find(lines[0].as_str()).expect("the first line").bounds();
+        let second = ui.find(lines[1].as_str()).expect("the second line").bounds();
+        assert_eq!(second.y - first.y, toast::LINE);
+        assert_eq!((first.x, second.x), (short.x, short.x), "the toast is no wider");
+        // The toast under the short one starts one gap below it, and
+        // takes two lines where the short one takes one.
+        assert_eq!(first.y - short.y, toast::height(1) + 8.0);
+        assert_eq!(toast::height(2) - toast::height(1), toast::LINE);
+        assert!(first.width <= 284.0 && second.width <= 284.0);
+    });
+}
+
 #[test]
 fn a_loading_table_shows_its_header_and_an_empty_state_its_way_on() -> Result<(), Error> {
     let columns = [Column::new("Name", ColumnWidth::Fill(1)), Column::new("Age", ColumnWidth::Fixed(80.0)).right()];

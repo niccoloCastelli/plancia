@@ -7,7 +7,7 @@
 //! unless the pointer is on it; a failure stays until it is dismissed.
 //! Toasts never take the keyboard.
 
-use iced::widget::text::Wrapping;
+use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Space, button, column, container, mouse_area, row, text};
 use iced::{Alignment, Element, Length, Padding};
 
@@ -15,7 +15,7 @@ use crate::icon::Icon;
 use crate::space::*;
 use crate::theme::{ColorToken as T, Theme};
 use crate::typography::*;
-use crate::{drawer, font, style, widget};
+use crate::{drawer, font, measure, style, widget};
 
 /// How long a success stays, in seconds.
 pub const LIFETIME: i64 = 5;
@@ -123,14 +123,41 @@ pub fn stack<'a, M: Clone + 'a>(
             Kind::Success => (Icon::CircleCheck, T::Success),
             Kind::Failure => (Icon::CircleAlert, T::Danger),
         };
+        // The text takes the room the icon, the action and the dismiss
+        // button leave, on as many lines as it needs up to three: the
+        // toast grows taller, never wider.
+        let action_width = toast
+            .action
+            .as_deref()
+            .map_or(0.0, |action| measure::width(action, UI, font::UI_MEDIUM).ceil() + 2.0 * SPACE_1 + SPACE_2);
+        let room = WIDTH - 2.0 * SPACE_3 - ICON_MD - SPACE_2 - action_width - SPACE_2 - DISMISS;
+        let (lines, cut) = lines(&toast.text, room);
+        let said = column(lines.into_iter().map(|line| {
+            text(line)
+                .size(UI)
+                .line_height(LineHeight::Absolute(LINE.into()))
+                .color(theme.color(T::Text))
+                .wrapping(Wrapping::None)
+                .into()
+        }));
+        // What did not fit in three lines is whole in a tooltip.
+        let said: Element<'a, M> = match cut {
+            true => crate::tip::tip_at(
+                theme,
+                said,
+                container(text(toast.text.as_str()).size(UI_SMALL)).max_width(WIDTH),
+                iced::widget::tooltip::Position::Top,
+                crate::tip::DELAY,
+            ),
+            false => said.into(),
+        };
+        // The icon and the buttons keep to the first line.
         let mut line = row![
-            widget::icon(theme, glyph, ICON_MD, token),
-            container(text(toast.text.as_str()).size(UI).color(theme.color(T::Text)).wrapping(Wrapping::None))
-                .width(Length::Fill)
-                .clip(true),
+            container(widget::icon(theme, glyph, ICON_MD, token)).center_y(LINE),
+            container(said).width(Length::Fill),
         ]
         .spacing(SPACE_2)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Start);
         if let Some(action) = &toast.action {
             line = line.push(
                 button(text(action.as_str()).size(UI).font(font::UI_MEDIUM))
@@ -141,8 +168,8 @@ pub fn stack<'a, M: Clone + 'a>(
         }
         line = line.push(
             button(container(widget::icon(theme, Icon::Close, ICON_XS, T::TextSecondary)).center(Length::Fill))
-                .width(20)
-                .height(20)
+                .width(DISMISS)
+                .height(DISMISS)
                 .padding(0)
                 .style(style::tag_button(theme))
                 .on_press(on_dismiss(toast.id)),
@@ -160,6 +187,62 @@ pub fn stack<'a, M: Clone + 'a>(
         .into()
 }
 
+/// The height of a line of a toast's text, and of its first row: the
+/// dismiss button's.
+pub const LINE: f32 = 20.0;
+
+/// The side of the dismiss button.
+const DISMISS: f32 = 20.0;
+
+/// The most lines the text of a toast takes.
+pub const MAX_LINES: usize = 3;
+
+/// The height of a toast whose text takes this many lines.
+pub fn height(lines: usize) -> f32 {
+    2.0 * SPACE_2 + LINE * lines.clamp(1, MAX_LINES) as f32
+}
+
+/// The text of a toast as the lines it takes in `room` pixels: broken
+/// between words, a word longer than a line between its letters. Text
+/// that needs more than [`MAX_LINES`] ends its last line with an
+/// ellipsis; the flag says so.
+pub fn lines(content: &str, room: f32) -> (Vec<String>, bool) {
+    let fits = |line: &str| measure::width(line, UI, font::UI) <= room;
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in content.split_whitespace() {
+        let joined = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if fits(&joined) {
+            line = joined;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        // A word of its own on the line, in pieces when it is too long.
+        for letter in word.chars() {
+            let mut longer = line.clone();
+            longer.push(letter);
+            if !line.is_empty() && !fits(&longer) {
+                lines.push(std::mem::take(&mut line));
+                line.push(letter);
+            } else {
+                line = longer;
+            }
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    let cut = lines.len() > MAX_LINES;
+    if cut {
+        // The last line that shows says there is more.
+        let rest = lines.split_off(MAX_LINES - 1).join(" ");
+        lines.push(measure::fit(&rest, UI, font::UI, room).0);
+    }
+    (lines, cut)
+}
+
 /// An empty layer, for a view without toasts.
 pub fn none<'a, M: 'a>() -> Element<'a, M> {
     Space::new().into()
@@ -168,6 +251,37 @@ pub fn none<'a, M: 'a>() -> Element<'a, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_text_takes_up_to_three_lines_and_is_never_cut_short_of_them() {
+        let room = 284.0;
+        let wide = |line: &str| measure::width(line, UI, font::UI);
+        // A short one is one line, as it was.
+        assert_eq!(lines("Copied web-1", room), (vec!["Copied web-1".to_string()], false));
+        assert_eq!(height(1), 36.0);
+        // The notice at the end of a batch, which used to be cut.
+        let batch = "Environment on 4 resources: 3 succeeded, 1 failed.";
+        let (broken, cut) = lines(batch, room);
+        assert_eq!((broken.len(), cut), (2, false));
+        assert_eq!(broken.join(" "), batch, "every word is there");
+        assert!(broken.iter().all(|line| wide(line) <= room), "{broken:?}");
+        assert_eq!(height(broken.len()), 56.0, "the toast is taller");
+        // A word longer than a line is broken, not cut.
+        let name = "plancia-live-options-with-a-very-long-name-that-goes-on-and-on-5cf85fd84d-xpwvq";
+        let (broken, cut) = lines(name, room);
+        assert!(!cut && broken.len() >= 2 && broken.concat() == name, "{broken:?}");
+        // More than three lines: three show, the last ends with an
+        // ellipsis, and the caller is told so that it can show the rest.
+        let long = "Failed: the container cannot start: CreateContainerConfigError failed to sync secret cache: \
+                    timed out waiting for the condition, and the pod was removed after seventy-five seconds of \
+                    waiting for the kubelet to read the Secret it names.";
+        let (broken, cut) = lines(long, room);
+        assert_eq!((broken.len(), cut), (MAX_LINES, true));
+        assert!(broken[2].ends_with('\u{2026}'), "{broken:?}");
+        assert!(broken.iter().all(|line| wide(line) <= room), "{broken:?}");
+        assert_eq!(height(9), 76.0, "never more than three lines tall");
+        assert_eq!(lines("", room).0.len(), 1, "an empty text is an empty line");
+    }
 
     #[test]
     fn successes_leave_failures_stay() {

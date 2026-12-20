@@ -66,6 +66,15 @@ fn shows(app: &App, texts: &[&str]) {
     }
 }
 
+/// A notice shows whole: on one line, or on the lines a toast breaks a
+/// long text into.
+fn shows_notice(app: &App, text: &str) {
+    let (lines, cut) = plancia_ui::toast::lines(text, 284.0);
+    assert!(!cut, "{text:?} does not fit in a toast");
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    shows(app, &lines);
+}
+
 fn hides(app: &App, texts: &[&str]) {
     let mut ui = simulator(app);
     for text in texts {
@@ -3846,7 +3855,7 @@ fn ports_of_a_pod_are_forwarded_listed_and_stopped() {
     // One that cannot start says why.
     let refused = SessionError::Forbidden { action: "forward a port to shop/web-0".into(), message: String::new() };
     let _ = app.update(Message::Forwarded(id, app.connection(id), Err(refused)));
-    shows(&app, &["Not allowed to forward a port to shop/web-0 (403 Forbidden)"]);
+    shows_notice(&app, "Not allowed to forward a port to shop/web-0 (403 Forbidden)");
 }
 
 // ---------------------------------------------------------------------
@@ -5340,7 +5349,7 @@ fn automations_are_written_copied_between_clusters_and_deleted() {
     // Where it already is, it is not overwritten.
     send(&mut app, Event::AskCopy);
     send(&mut app, Event::CopyTo(Scope::Global));
-    shows(&app, &["There is already a global automation named New automation."]);
+    shows_notice(&app, "There is already a global automation named New automation.");
 
     // The YAML goes to the clipboard, and comes back as a new automation.
     send(&mut app, Event::Pasted(Some(DNS.to_string())));
