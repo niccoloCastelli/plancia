@@ -46,11 +46,85 @@ pub struct Relation {
     /// Finding the children reads more of the parent than its metadata,
     /// so a list of parents cannot be watched as metadata only.
     pub reads_spec: bool,
+    /// The children are found in every namespace, whatever namespaces were
+    /// chosen for the cluster: the pods of a node. The text is the field
+    /// of a child that holds the parent's name, by which the server
+    /// selects them (`spec.nodeName`).
+    pub everywhere: Option<&'static str>,
+    /// The parent names its children, so they are known from the parent
+    /// alone, without looking at any object of their kind.
+    pub names: Names,
+}
+
+/// How the keys of a parent name its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    /// They do not: the children are found by looking at them.
+    No,
+    /// By name, in the parent's namespace when the child lives in one.
+    Name,
+    /// As `namespace/name`.
+    NamespacedName,
 }
 
 impl Relation {
     const fn new(group: &'static str, kind: &'static str, via: Via) -> Self {
-        Self { group, kind, via, eager: false, filter: None, reads_spec: true }
+        Self { group, kind, via, eager: false, filter: None, reads_spec: true, everywhere: None, names: Names::No }
+    }
+
+    const fn everywhere(mut self, field: &'static str) -> Self {
+        self.everywhere = Some(field);
+        self
+    }
+
+    const fn naming(mut self, names: Names) -> Self {
+        self.names = names;
+        self
+    }
+
+    /// The children the parent names, when it does: known without any
+    /// object of their kind, so they may not exist. `child_namespaced`
+    /// says whether the kind of the children lives in namespaces.
+    pub fn named(&self, parent: &DynamicObject, child_namespaced: bool) -> Option<Vec<ObjKey>> {
+        let Via::Keys { parent: keys, .. } = self.via else { return None };
+        let namespace = parent.metadata.namespace.as_deref().filter(|_| child_namespaced);
+        match self.names {
+            Names::No => None,
+            Names::Name => Some(keys(parent).iter().map(|name| ObjKey::new(namespace, name)).collect()),
+            Names::NamespacedName => Some(
+                keys(parent)
+                    .iter()
+                    .filter_map(|key| key.split_once('/'))
+                    .map(|(namespace, name)| ObjKey::new(Some(namespace), name))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Whether `child` is a child of `parent` through this relation. For
+    /// one pair; a tree asks a [`ChildIndex`] instead.
+    pub fn holds(
+        &self,
+        parent: &DynamicObject,
+        parent_namespaced: bool,
+        child: &DynamicObject,
+        child_namespaced: bool,
+    ) -> bool {
+        if parent_namespaced && child_namespaced && parent.metadata.namespace != child.metadata.namespace {
+            return false;
+        }
+        if self.filter.is_some_and(|keep| !keep(child)) {
+            return false;
+        }
+        match self.via {
+            Via::Keys { parent: of_parent, child: of_child } => {
+                let wanted = of_parent(parent);
+                of_child(child).iter().any(|key| wanted.contains(key))
+            }
+            Via::Selector(selector) => {
+                selector(parent).is_some_and(|selector| selector.matches(child.metadata.labels.as_ref()))
+            }
+        }
     }
 
     /// The parent's metadata is enough to find the children.
@@ -91,7 +165,7 @@ const OWNED_BY_CUSTOM: [(&str, &str); 10] = [
 pub fn relations(kind: &ResourceKind) -> Vec<Relation> {
     let owned = |group, kind| Relation::new(group, kind, Via::Keys { parent: uid, child: owners }).meta();
     let named = |group, kind, parent: fn(&DynamicObject) -> Vec<String>| {
-        Relation::new(group, kind, Via::Keys { parent, child: name })
+        Relation::new(group, kind, Via::Keys { parent, child: name }).naming(Names::Name)
     };
     let pods_using =
         |child: fn(&DynamicObject) -> Vec<String>| Relation::new("", "Pod", Via::Keys { parent: name, child }).meta();
@@ -125,7 +199,8 @@ pub fn relations(kind: &ResourceKind) -> Vec<Relation> {
             pods_using(pod_claims),
         ],
         ("", "PersistentVolume") => vec![
-            Relation::new("", "PersistentVolumeClaim", Via::Keys { parent: volume_claim, child: namespaced_name }),
+            Relation::new("", "PersistentVolumeClaim", Via::Keys { parent: volume_claim, child: namespaced_name })
+                .naming(Names::NamespacedName),
             named("storage.k8s.io", "StorageClass", storage_class),
         ],
         ("storage.k8s.io", "StorageClass") => vec![
@@ -138,7 +213,14 @@ pub fn relations(kind: &ResourceKind) -> Vec<Relation> {
             named("apps", "ReplicaSet", |o| scale_target(o, "ReplicaSet")),
         ],
         ("policy", "PodDisruptionBudget") => vec![Relation::new("", "Pod", Via::Selector(label_selector))],
-        ("", "Node") => vec![Relation::new("", "Pod", Via::Keys { parent: name, child: node_name }).eager().meta()],
+        // A node holds pods of every namespace: the choice of namespaces
+        // limits its roll-up, not what shows under it.
+        ("", "Node") => vec![
+            Relation::new("", "Pod", Via::Keys { parent: name, child: node_name })
+                .eager()
+                .meta()
+                .everywhere("spec.nodeName"),
+        ],
         ("", "Namespace") => vec![
             in_namespace("apps", "Deployment"),
             in_namespace("apps", "StatefulSet"),
@@ -150,11 +232,13 @@ pub fn relations(kind: &ResourceKind) -> Vec<Relation> {
         (RBAC, "RoleBinding") => vec![
             named(RBAC, "Role", |o| role_ref(o, "Role")),
             named(RBAC, "ClusterRole", |o| role_ref(o, "ClusterRole")),
-            Relation::new("", "ServiceAccount", Via::Keys { parent: subjects, child: namespaced_name }),
+            Relation::new("", "ServiceAccount", Via::Keys { parent: subjects, child: namespaced_name })
+                .naming(Names::NamespacedName),
         ],
         (RBAC, "ClusterRoleBinding") => vec![
             named(RBAC, "ClusterRole", |o| role_ref(o, "ClusterRole")),
-            Relation::new("", "ServiceAccount", Via::Keys { parent: subjects, child: namespaced_name }),
+            Relation::new("", "ServiceAccount", Via::Keys { parent: subjects, child: namespaced_name })
+                .naming(Names::NamespacedName),
         ],
         // A custom resource: whatever it owns of the kinds operators create.
         _ if kind.custom => OWNED_BY_CUSTOM.iter().map(|(group, kind)| owned(group, kind)).collect(),

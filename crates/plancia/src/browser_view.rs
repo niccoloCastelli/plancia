@@ -95,7 +95,9 @@ fn cells(list: &List, position: usize, now: i64) -> Vec<Cell<'_>> {
 }
 
 /// The name of a line in a list whose rows expand: how deep it is, its
-/// chevron, the icon of its kind, and what must show beside the name.
+/// chevron, the icon of its kind for a line under a row (the rows of the
+/// list are all of its kind, and take none), and what must show beside
+/// the name.
 fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'a> {
     let label = match name {
         CellValue::Text(name) => Cow::Borrowed(name.as_str()),
@@ -111,12 +113,16 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
         });
     }
     let (icon, kind) = match (look.container, look.kind) {
+        _ if look.depth == 0 => (None, ""),
         (Some(init), _) => (Icon::by_name("container"), if init { "Init container" } else { "Container" }),
         (None, Some(kind)) => (crate::icons::icon_of(&kind.kind, kind.custom), kind.kind.as_str()),
         (None, None) => (None, ""),
     };
+    // A line that is shown further up says so; how it stands is said there.
+    let trailing = look.trailing.filter(|_| look.again.is_none());
     let badge = match look.oom {
         0 => None,
+        _ if look.again.is_some() => None,
         _ if look.single => Some(Cow::Borrowed("OOM")),
         count => Some(Cow::Owned(format!("{count} OOM"))),
     };
@@ -127,8 +133,9 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
         kind: Cow::Borrowed(kind),
         label,
         badge,
-        status: look.trailing.map(|(level, word)| (status_of(*level), Cow::Borrowed(word.as_str()))),
+        status: trailing.map(|(level, word)| (status_of(*level), Cow::Borrowed(word.as_str()))),
         note: false,
+        aside: look.again.map(|again| (Cow::Borrowed(again.words()), Cow::Borrowed(again.explanation()))),
     })
 }
 
@@ -780,6 +787,46 @@ impl App {
         detail::side_panel(t, panel.key.name.clone(), meta, width, Message::CloseDetail(id), column![head, content])
     }
 
+    /// The Related section: the owners of the object, what it leads to
+    /// and what leads to it, each a line that opens that object in the
+    /// list of its kind. Only names show, of a Secret too.
+    fn detail_related<'a>(&'a self, id: TabId, panel: &'a Detail, room: f32) -> Element<'a, Message> {
+        use plancia_core::related::Title;
+        let t = self.theme();
+        let related = &panel.related;
+        let groups = related.groups.iter().map(|group| {
+            let caption = match &group.title {
+                Title::Owners => "Owners",
+                Title::Kind(kind) => crate::section::kind_label(kind),
+            };
+            let lines = group.targets.iter().map(|target| detail::Link {
+                icon: crate::icons::icon_of(&target.kind.kind, target.kind.custom),
+                kind: target.kind.kind.clone(),
+                name: target.key.name.clone(),
+                place: target.key.namespace.clone(),
+                on_press: Some(Message::OpenObject(
+                    id,
+                    target.kind.group.clone(),
+                    target.kind.kind.clone(),
+                    target.key.clone(),
+                )),
+            });
+            detail::links(t, caption, lines, room)
+        });
+        let mut body = column(groups).spacing(SPACE_3).width(Length::Fill);
+        // What could not be looked through is said, not left out silently.
+        for (kind, error) in related.failures() {
+            let said = format!("{} could not be read: {error}", crate::section::kind_label(kind));
+            body = body.push(widget::muted(t, widget::sentence(said)));
+        }
+        if related.loading() {
+            body = body.push(widget::muted(t, "Looking for more..."));
+        } else if related.groups.is_empty() && related.failures().is_empty() {
+            body = body.push(widget::muted(t, "Nothing related."));
+        }
+        body.into()
+    }
+
     fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         let summary = &panel.summary;
@@ -890,6 +937,7 @@ impl App {
         if panel.state == DetailState::Ready {
             sections.push(detail::section(t, "Conditions", detail::conditions(t, conditions)));
         }
+        sections.push(detail::section(t, "Related", self.detail_related(id, panel, room)));
         if panel.kind.kind != "Event" {
             let events: Element<'a, Message> = match &panel.events {
                 None => widget::muted(t, "Reading the events..."),

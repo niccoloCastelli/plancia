@@ -887,6 +887,7 @@ fn a_tree_row_reports_its_chevron_apart_from_the_row() -> Result<(), Error> {
                 badge: badge.map(Into::into),
                 status: (row == 1).then(|| (Status::Error, "CrashLoopBackOff".into())),
                 note: row == 2,
+                aside: None,
             }),
             Cell::Empty,
         ]
@@ -995,5 +996,97 @@ fn the_honeycomb_shows_its_legend_and_draws_in_both_themes() -> Result<(), Error
         let snapshot = ui.snapshot(&gallery.theme().iced_theme())?;
         assert!(snapshot.matches_image(dir.join(name))?);
     }
+    Ok(())
+}
+
+/// The resource tree page of the gallery: every kind of line a tree has.
+#[test]
+fn the_resource_tree_shows_every_kind_of_line() -> Result<(), Error> {
+    use gallery::{TREE, TREE_NODE_NOTE};
+    let mut gallery = Gallery::default();
+    gallery.update(Message::SelectNav(gallery::NAV.iter().position(|page| *page == "Resource tree").unwrap()));
+    let labels =
+        |gallery: &Gallery| -> Vec<&str> { gallery.tree_lines().iter().map(|index| TREE[*index].label).collect() };
+    // Open rows and a closed one, lines two and three levels down, the
+    // note under the node, both marks of a line that leads back, and a
+    // row with nothing under it.
+    assert_eq!(
+        labels(&gallery),
+        [
+            "settings",
+            "web-7d4b9c-x2x9p",
+            "main",
+            "settings",
+            "node-1",
+            TREE_NODE_NOTE,
+            "coredns-5c6f8d-m4k2z",
+            "web-7d4b9c-x2x9p",
+            "web-7d4b9c-k8s2m",
+            "flags",
+            "unused",
+            "Nothing related",
+        ]
+    );
+    {
+        let mut ui = simulator(gallery.view());
+        // The note has the width of the table: it shows whole, not cut
+        // to the name column.
+        for text in [TREE_NODE_NOTE, "back to start", "already shown above", "Nothing related", "1 OOM", "kube-system"]
+        {
+            ui.find(text)?;
+        }
+    }
+    // A line that leads back has no chevron: asking to open it does nothing.
+    let before = labels(&gallery);
+    for position in [3, 7] {
+        gallery.update(Message::TreeToggle(position));
+        assert_eq!(labels(&gallery), before);
+    }
+    // It is selected like any line; a note is not.
+    gallery.update(Message::TreeSelect(3));
+    assert_eq!(gallery.tree_selected, Some(3));
+    gallery.update(Message::TreeSelect(5));
+    assert_eq!(gallery.tree_selected, Some(3));
+    // The closed row opens, and the open one closes with all under it.
+    gallery.update(Message::TreeToggle(9));
+    assert!(labels(&gallery).contains(&"api-66f5d8-q7w1e"));
+    gallery.update(Message::TreeToggle(0));
+    assert_eq!(labels(&gallery), ["settings", "flags", "api-66f5d8-q7w1e", "unused", "Nothing related"]);
+    Ok(())
+}
+
+/// A row of a tree without an icon leaves no empty room for one: its name
+/// starts right after the chevron. And the lines of a links group open
+/// what they name.
+#[test]
+fn a_top_level_tree_row_gives_the_icons_room_to_the_name() -> Result<(), Error> {
+    use plancia_ui::table::{TreeCell, tree_width};
+    let with = TreeCell { icon: Some(plancia_ui::Icon::Pod), label: "web".into(), ..TreeCell::default() };
+    let without = TreeCell { icon: None, ..with.clone() };
+    assert_eq!(tree_width(&with) - tree_width(&without), plancia_ui::space::ICON_MD + plancia_ui::space::NAV_GAP);
+    // The remark of a line that leads back takes its room after the name.
+    let aside = TreeCell { aside: Some(("back to start".into(), "why".into())), ..without.clone() };
+    assert!(tree_width(&aside) > tree_width(&without));
+
+    let links = || -> Element<'_, &'static str> {
+        plancia_ui::detail::links(
+            Theme::dark(),
+            "Owners",
+            [plancia_ui::detail::Link {
+                icon: Some(plancia_ui::Icon::Deployment),
+                kind: "Deployment".into(),
+                name: "web".into(),
+                place: Some("shop".into()),
+                on_press: Some("open web"),
+            }],
+            320.0,
+        )
+    };
+    let mut ui = simulator(links());
+    for text in ["Owners", "web", "shop"] {
+        ui.find(text)?;
+    }
+    ui.click("web")?;
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), ["open web"]);
     Ok(())
 }

@@ -449,6 +449,7 @@ impl App {
                 badge,
                 status: None,
                 note: false,
+                aside: None,
             });
             let mut cells = vec![
                 name,

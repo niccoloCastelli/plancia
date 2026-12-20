@@ -24,7 +24,10 @@ use plancia_ui::{drawer, picker};
 use crate::section::Section;
 
 pub mod logs;
+mod related;
 mod tree;
+
+pub use related::Related;
 
 pub use tree::{LineId, LineRef, NOTE};
 
@@ -168,6 +171,8 @@ pub struct Detail {
     pub revealed: bool,
     /// The pods of a node, as a honeycomb: for a row of the list of nodes.
     pub pods: Option<crate::pods::PodComb>,
+    /// What the object owns, names and is used by.
+    pub related: Related,
 }
 
 impl Detail {
@@ -219,6 +224,7 @@ impl Detail {
             data: Vec::new(),
             revealed: false,
             pods: None,
+            related: Related::default(),
         }
     }
 
@@ -234,6 +240,7 @@ impl Detail {
         }
         self.version = object.metadata.resource_version.clone();
         self.summarise(kind, object, now);
+        self.related.show(object);
         self.yaml.set_source(&yaml::to_yaml(object));
         if kind.is("", "Pod") {
             self.ports = plancia_core::forward::container_ports(object);
@@ -449,13 +456,18 @@ const MEDIUM_COLUMN: (f32, f32) = (64.0, 130.0);
 const SMALL_COLUMN: f32 = 76.0;
 const SMALL_TEXT_COLUMN: f32 = 64.0;
 
-/// The room the chevron and the icon take before a name in a tree, and
-/// how much of it the least width of a name makes up for.
+/// The room the name column of a tree adds for what stands before a
+/// name, and how much of it the least width of a name makes up for. A row
+/// of the list has only its chevron there ([`TREE_CHEVRON`]), so its name
+/// has the rest; the lines under it also have their indent and an icon.
 const TREE_CHROME: f32 = 44.0;
 const TREE_NAME_SPARE: f32 = 30.0;
 
+/// The room the chevron takes before the name of a row of the list.
+const TREE_CHEVRON: f32 = plancia_ui::space::FOLD_MARKER + plancia_ui::space::NAV_GAP;
+
 fn table_columns(view: &ListView, layout: &ColumnLayout, tree: bool) -> Vec<(usize, Column)> {
-    // In a tree the chevron and the icon take room before the name.
+    // In a tree the chevron, and under a row the icon, stand before the name.
     let chrome = if tree { TREE_CHROME } else { 0.0 };
     view.columns
         .iter()
@@ -672,8 +684,8 @@ impl List {
             .max()
             .unwrap_or(0);
         let align = if self.view.columns[column].numeric { Align::Right } else { Align::Left };
-        // The name of a tree has a chevron and an icon before it.
-        let tree = if column == 0 && self.is_tree() { TREE_CHROME } else { 0.0 };
+        // The name of a row of a tree has a chevron before it.
+        let tree = if column == 0 && self.is_tree() { TREE_CHEVRON } else { 0.0 };
         plancia_ui::table::width_for(title.max(longest) + 1, align) + tree
     }
 
@@ -1752,6 +1764,9 @@ impl Browser {
         }
         let tab = self.detail.as_ref().map_or(self.detail_tab, |d| d.tab);
         let mut detail = Detail::new(line.kind.clone(), line.key.clone(), tab);
+        if let (Some(store), Api::Loaded(catalog)) = (&self.store, &self.api) {
+            detail.related = Related::open(store, catalog, line.kind, line.key.namespace.as_deref());
+        }
         detail.partial = list.is_partial(line.kind);
         detail.log_sources = list.log_sources(&line);
         if line.kind.is("", "Pod") {
@@ -1765,6 +1780,7 @@ impl Browser {
         let effect = if detail.partial {
             // Show what the list knows while the whole object is read.
             detail.summarise(line.kind, line.object, now);
+            detail.related.show(line.object);
             Effect::Fetch(line.kind.clone(), line.key.clone())
         } else {
             detail.show(line.object, now);
@@ -2568,6 +2584,10 @@ impl Browser {
         let mut effect = Effect::None;
         let mut changed = false;
         for update in updates {
+            // What the Related section of the side panel is made from.
+            if let Some(detail) = &mut self.detail {
+                detail.related.apply(update);
+            }
             if !list.apply(update) {
                 continue;
             }

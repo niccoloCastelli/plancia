@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use plancia_core::relation::{self, ChildIndex, Relation, Rollup};
 use plancia_core::{
-    ApiCatalog, CellValue, DynamicObject, Level, ListView, ObjKey, ResourceKind, ResourceStore, Scope, Update,
+    ApiCatalog, CellValue, DynamicObject, Level, ListView, ObjKey, Query, ResourceKind, ResourceStore, Scope, Update,
     WatchHandle, WatchStatus,
 };
 
@@ -28,10 +28,47 @@ use super::{List, combined};
 pub const CONTAINER: u16 = u16::MAX;
 pub const NOTE: u16 = u16::MAX - 1;
 
-/// How deep a tree goes. Relations can lead in circles (a pod, its
-/// ConfigMap, the pods that use it), which a person may follow; this only
-/// keeps a mistake from running away.
+/// How deep a tree goes. Relations lead in circles (a pod, its ConfigMap,
+/// the pods that use it); a line that is one of the objects it is under
+/// does not open ([`Again`]), so this only keeps a mistake from running
+/// away.
 const MAX_DEPTH: usize = 8;
+
+/// The key of the note that says a line shows every namespace.
+const EVERYWHERE: &str = "everywhere";
+
+/// What the note under a node says while the namespaces are narrowed.
+pub const EVERYWHERE_NOTE: &str = "All namespaces. The namespace filter does not apply here.";
+
+/// A line that is the same object as one it is under: relations led back
+/// to it. It shows, and can be selected, but does not open again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// It is the row of the list this tree started from.
+    Start,
+    /// It is another line on the way down from that row.
+    Above,
+}
+
+impl Again {
+    /// The words that follow the name of the line.
+    pub fn words(self) -> &'static str {
+        match self {
+            Again::Start => "back to start",
+            Again::Above => "already shown above",
+        }
+    }
+
+    /// And the sentence that explains them.
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Again::Start => "Back to start: this is the resource this tree started from, so it does not open again.",
+            Again::Above => {
+                "Already shown above: this resource is open further up in this tree, so it does not open again."
+            }
+        }
+    }
+}
 
 /// Identifies a line of the list: the way from a row of the list down to
 /// it, as the slot and the key of every object on the way. The same pod
@@ -115,6 +152,11 @@ pub struct Slot {
     /// leads to it.
     scope: Option<Scope>,
     statuses: Vec<WatchStatus>,
+    /// Watches beside those of `scope`, of every namespace: the pods of
+    /// each open node while the namespaces are narrowed. What they bring
+    /// is kept whatever its namespace.
+    extra: Vec<Query>,
+    extra_statuses: Vec<WatchStatus>,
     /// The objects changed since the indexes over them were built.
     dirty: bool,
     handles: Vec<WatchHandle>,
@@ -133,9 +175,20 @@ impl Slot {
             objects: HashMap::new(),
             scope: None,
             statuses: Vec::new(),
+            extra: Vec::new(),
+            extra_statuses: Vec::new(),
             dirty: false,
             handles: Vec::new(),
         }
+    }
+
+    /// The relation whose children are found in every namespace, and the
+    /// slot of their kind, when that kind lives in namespaces.
+    fn everywhere(&self, slots: &[Slot]) -> Option<(&'static str, usize)> {
+        self.relations.iter().zip(&self.children).find_map(|(relation, child)| {
+            let child = (*child)?;
+            slots[child].kind.namespaced.then_some((relation.everywhere?, child))
+        })
     }
 
     pub(super) fn is_pod(&self) -> bool {
@@ -187,6 +240,8 @@ pub struct Child {
     pub note: Option<String>,
     /// An init container, for the tooltip of its icon.
     pub init: bool,
+    /// The line is an object it is under: it does not open.
+    pub again: Option<Again>,
 }
 
 /// One line of the table.
@@ -228,6 +283,8 @@ pub struct LineLook<'a> {
     pub single: bool,
     pub note: Option<&'a str>,
     pub trailing: Option<&'a (Level, String)>,
+    /// The line is an object it is under, and so does not open.
+    pub again: Option<Again>,
 }
 
 impl List {
@@ -267,6 +324,7 @@ impl List {
     /// list rolls up, and the kinds the open rows lead to.
     pub(super) fn sync_watches(&mut self, store: &ResourceStore) {
         let mut wants: Vec<Option<Demand>> = vec![None; self.slots.len()];
+        let mut extras: Vec<Vec<Query>> = vec![Vec::new(); self.slots.len()];
         let listed = Demand { list: true, names: BTreeSet::new() };
         for (relation, child) in self.slots[0].relations.iter().zip(&self.slots[0].children) {
             if let (true, Some(child)) = (relation.eager, child) {
@@ -287,6 +345,15 @@ impl List {
         for id in self.expanded.iter().filter(|id| shown(id)) {
             let slot = id.slot() as usize;
             let Some(parent) = self.slots.get(slot) else { continue };
+            // What an open line holds in every namespace is asked for by
+            // itself while the namespaces are narrowed: the server picks
+            // the pods of that one node.
+            if let Some((field, child)) = parent.everywhere(&self.slots).filter(|_| self.narrowed()) {
+                let query = Query::with_field(self.slots[child].kind.clone(), &format!("{field}={}", id.key().name));
+                if !extras[child].contains(&query) {
+                    extras[child].push(query);
+                }
+            }
             for (relation, child) in parent.relations.iter().zip(&parent.children) {
                 let Some(child) = *child else { continue };
                 // What a kind rolls up is asked for with the kind itself.
@@ -306,7 +373,7 @@ impl List {
                 self.demand(&mut wants, child, &demand);
             }
         }
-        for (slot, want) in self.slots.iter_mut().zip(wants).skip(1) {
+        for ((slot, want), extra) in self.slots.iter_mut().zip(wants).zip(extras).skip(1) {
             let scope = want.map(|want| {
                 let mut namespaces = want.names;
                 match (want.list, self.namespaces.is_empty()) {
@@ -317,15 +384,22 @@ impl List {
                 }
                 Scope::new(&slot.kind, &namespaces, slot.view.metadata_only)
             });
-            if scope == slot.scope {
+            if scope == slot.scope && extra == slot.extra {
                 continue;
             }
             // The new watches are taken before the old ones are let go, so
             // one that both use keeps running.
-            let handles: Vec<WatchHandle> =
-                scope.iter().flat_map(|scope| &scope.queries).map(|query| store.subscribe(query.clone())).collect();
+            let queries = scope.iter().flat_map(|scope| &scope.queries).chain(&extra);
+            let handles: Vec<WatchHandle> = queries.map(|query| store.subscribe(query.clone())).collect();
             slot.objects.clear();
             slot.statuses.clear();
+            slot.extra_statuses.clear();
+            for query in &extra {
+                let (objects, status) = store.snapshot(query).unwrap_or((Vec::new(), WatchStatus::Loading));
+                slot.extra_statuses.push(status);
+                slot.objects.extend(objects.into_iter().map(|object| (ObjKey::of(&object), object)));
+            }
+            slot.extra = extra;
             for query in scope.iter().flat_map(|scope| &scope.queries) {
                 let (objects, status) = store.snapshot(query).unwrap_or((Vec::new(), WatchStatus::Loading));
                 slot.statuses.push(status);
@@ -362,11 +436,19 @@ impl List {
     pub(super) fn apply_related(&mut self, update: &Update) -> bool {
         let mut fed = false;
         for slot in self.slots.iter_mut().skip(1) {
-            let Some(scope) = &slot.scope else { continue };
-            let Some(at) = scope.queries.iter().position(|query| *query == update.query) else { continue };
+            let listed = slot.scope.as_ref().and_then(|scope| scope.queries.iter().position(|q| *q == update.query));
+            let beside = slot.extra.iter().position(|query| *query == update.query);
+            if listed.is_none() && beside.is_none() {
+                continue;
+            }
             fed = true;
+            // Only what the scope's own watches bring is held to its namespaces.
+            let keeps = |namespace: Option<&str>| match (&slot.scope, beside) {
+                (Some(scope), None) => scope.keeps(namespace),
+                _ => true,
+            };
             for object in &update.applied {
-                if scope.keeps(object.metadata.namespace.as_deref()) {
+                if keeps(object.metadata.namespace.as_deref()) {
                     slot.objects.insert(ObjKey::of(object), object.clone());
                 }
             }
@@ -374,7 +456,12 @@ impl List {
                 slot.objects.remove(key);
             }
             if let Some(status) = &update.status {
-                slot.statuses[at] = status.clone();
+                if let Some(at) = listed {
+                    slot.statuses[at] = status.clone();
+                }
+                if let Some(at) = beside {
+                    slot.extra_statuses[at] = status.clone();
+                }
             }
             slot.dirty = true;
         }
@@ -392,7 +479,8 @@ impl List {
                     continue;
                 }
                 let relation = self.slots[parent].relations[index];
-                let built = self.slots[child].scope.is_some().then(|| {
+                let watched = self.slots[child].scope.is_some() || !self.slots[child].extra.is_empty();
+                let built = watched.then(|| {
                     ChildIndex::build(
                         &relation,
                         self.slots[parent].kind.namespaced,
@@ -440,19 +528,49 @@ impl List {
         }
     }
 
+    /// Whether namespaces were chosen for the list: not all of them show.
+    fn narrowed(&self) -> bool {
+        !self.namespaces.is_empty()
+    }
+
     /// The children of an object through the relations that are indexed,
-    /// as `(relation, child slot, key)`, in relation order.
-    fn related(&self, slot: usize, object: &DynamicObject, eager_only: bool) -> Vec<(usize, ObjKey)> {
+    /// as `(child slot, key)`, in relation order. With `rolled`, only
+    /// those that are rolled up into it: through the eager relations, and
+    /// in the namespaces chosen for the list, so that a roll-up says the
+    /// same whether its line is open or not. Without, everything that
+    /// shows under it, which for a node is its pods of every namespace.
+    fn related(&self, slot: usize, object: &DynamicObject, rolled: bool) -> Vec<(usize, ObjKey)> {
         let parent = &self.slots[slot];
         let mut found = Vec::new();
         for ((relation, child), index) in parent.relations.iter().zip(&parent.children).zip(&parent.indexes) {
             if let (Some(child), Some(index)) = (child, index)
-                && (relation.eager || !eager_only)
+                && (relation.eager || !rolled)
             {
-                found.extend(index.children(relation, object).into_iter().map(|key| (*child, key)));
+                let chosen = |key: &ObjKey| {
+                    !rolled
+                        || !self.narrowed()
+                        || relation.everywhere.is_none()
+                        || key.namespace.as_ref().is_none_or(|namespace| self.namespaces.contains(namespace))
+                };
+                let children = index.children(relation, object).into_iter().filter(chosen);
+                found.extend(children.map(|key| (*child, key)));
             }
         }
         found
+    }
+
+    /// Whether a line is one of the objects on the way down to it: the
+    /// same kind and key as the row its tree started from, or as another
+    /// line it is under. `path` is the line it would be put under.
+    fn again(&self, path: &LineId, slot: usize, key: &ObjKey) -> Option<Again> {
+        let kind = &self.slots.get(slot)?.kind;
+        let same = |(above, held): &(u16, ObjKey)| {
+            held == key && self.slots.get(*above as usize).is_some_and(|above| &above.kind == kind)
+        };
+        match path.0.iter().position(same)? {
+            0 => Some(Again::Start),
+            _ => Some(Again::Above),
+        }
     }
 
     /// How the pods under an object stand: the pod itself, or the pods its
@@ -524,9 +642,47 @@ impl List {
         pods.into_iter().map(|pod| &**pod).collect()
     }
 
-    /// Whether an object can be opened.
+    /// Whether an object can be opened. While the namespaces are narrowed
+    /// a node always can: what it holds in the others is only known once
+    /// it is asked for.
     fn opens(&self, slot: usize, object: &DynamicObject) -> bool {
-        self.slots[slot].opens_blind() || !self.related(slot, object, true).is_empty()
+        let parent = &self.slots[slot];
+        parent.opens_blind()
+            || (self.narrowed() && parent.everywhere(&self.slots).is_some())
+            || !self.related(slot, object, true).is_empty()
+    }
+
+    /// The note at the head of what a line holds in every namespace,
+    /// while the namespaces are narrowed: that the choice does not apply
+    /// here, or why only the chosen ones show.
+    fn everywhere_note(&self, id: &LineId, slot: usize) -> Option<Child> {
+        let (field, child) = self.slots[slot].everywhere(&self.slots).filter(|_| self.narrowed())?;
+        let held = &self.slots[child];
+        let wanted = format!("{field}={}", id.key().name);
+        let at = held.extra.iter().position(|query| query.fields.as_deref() == Some(wanted.as_str()));
+        let note = match at.and_then(|at| held.extra_statuses.get(at)) {
+            Some(WatchStatus::Live) => EVERYWHERE_NOTE.to_string(),
+            Some(WatchStatus::Failed(error)) => {
+                format!("Only the chosen namespaces show. {}", plancia_ui::widget::sentence(error.clone()))
+            }
+            Some(WatchStatus::Loading) | None => "Reading every namespace\u{2026}".to_string(),
+        };
+        Some(self.note_line(id, EVERYWHERE, note))
+    }
+
+    /// A line that only says something.
+    fn note_line(&self, parent: &LineId, name: &str, note: String) -> Child {
+        Child {
+            id: parent.child(NOTE, ObjKey::new(None, name)),
+            toggle: None,
+            cells: vec![CellValue::Empty; self.view.columns.len()],
+            trailing: None,
+            gone: false,
+            oom: 0,
+            note: Some(note),
+            init: false,
+            again: None,
+        }
     }
 
     /// The lines under an open object, in the order they show: containers,
@@ -550,6 +706,7 @@ impl List {
             lines.extend(group);
             start = end;
         }
+        let everywhere = self.everywhere_note(id, slot);
         if lines.is_empty() {
             // Nothing to show: say whether that is all, or not known yet.
             let asked = self.slots[slot].relations.iter().zip(&self.slots[slot].children);
@@ -560,16 +717,14 @@ impl List {
                 WatchStatus::Failed(error) => plancia_ui::widget::sentence(error),
                 WatchStatus::Live => "Nothing related".to_string(),
             };
-            lines.push(Child {
-                id: id.child(NOTE, ObjKey::new(None, "")),
-                toggle: None,
-                cells: vec![CellValue::Empty; self.view.columns.len()],
-                trailing: None,
-                gone: false,
-                oom: 0,
-                note: Some(note),
-                init: false,
-            });
+            // While every namespace is still being read, its note says so.
+            let reading = everywhere.as_ref().is_some_and(|note| note.note.as_deref() != Some(EVERYWHERE_NOTE));
+            if !reading {
+                lines.push(self.note_line(id, "", note));
+            }
+        }
+        if let Some(note) = everywhere {
+            lines.insert(0, note);
         }
         lines
     }
@@ -614,9 +769,13 @@ impl List {
             cells[column] = CellValue::Status { label: label.clone(), level: *level };
         }
         let trailing = self.place_status(&mut cells, own);
+        // An object that is already on the way down to this line does not
+        // open again: the tree would have no end.
+        let again = self.again(parent, slot, &key);
         let id = parent.child(slot as u16, key);
-        let toggle = (id.depth() < MAX_DEPTH && self.opens(slot, object)).then(|| self.expanded.contains(&id));
-        Child { id, toggle, cells, trailing, gone: false, oom: rollup.oom, note: None, init: false }
+        let opens = again.is_none() && id.depth() < MAX_DEPTH && self.opens(slot, object);
+        let toggle = opens.then(|| self.expanded.contains(&id));
+        Child { id, toggle, cells, trailing, gone: false, oom: rollup.oom, note: None, init: false, again }
     }
 
     fn container_line(&self, parent: &LineId, container: &relation::Container) -> Child {
@@ -645,6 +804,7 @@ impl List {
             oom: usize::from(container.oom_killed),
             note: None,
             init: container.init,
+            again: None,
         }
     }
 
@@ -767,6 +927,7 @@ impl List {
                     single: self.slots[0].is_pod(),
                     note: None,
                     trailing: None,
+                    again: None,
                 }
             }
             Line::Child(child) => {
@@ -780,6 +941,7 @@ impl List {
                     single: slot == CONTAINER || self.slots.get(slot as usize).is_some_and(Slot::is_pod),
                     note: child.note.as_deref(),
                     trailing: child.trailing.as_ref(),
+                    again: child.again,
                 }
             }
         })
@@ -818,7 +980,12 @@ impl List {
     /// Open or close a line. The caller brings the watches and the lines
     /// up to date.
     pub(super) fn toggle(&mut self, id: LineId) {
-        if !self.expanded.remove(&id) {
+        if self.expanded.remove(&id) {
+            return;
+        }
+        // A line that is an object it is under never opens, whoever asks.
+        let repeats = id.parent().is_some_and(|parent| self.again(&parent, id.slot() as usize, id.key()).is_some());
+        if !repeats {
             self.expanded.insert(id);
         }
     }
@@ -835,8 +1002,8 @@ impl List {
         self.slots
             .iter()
             .skip(1)
-            .flat_map(|slot| slot.scope.iter().flat_map(|scope| &scope.queries))
-            .map(|query| (query.kind.kind.as_str(), query.namespace.as_deref()))
+            .flat_map(|slot| slot.scope.iter().flat_map(|scope| &scope.queries).chain(&slot.extra))
+            .map(|query| (query.kind.kind.as_str(), query.namespace.as_deref().or(query.fields.as_deref())))
             .collect()
     }
 }

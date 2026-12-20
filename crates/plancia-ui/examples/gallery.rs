@@ -23,7 +23,7 @@ use plancia_ui::{
     ColorToken as T, Icon, Status, Theme, ThemeKind, confirm, drawer, font, honeycomb, input, picker, toast,
 };
 
-pub const NAV: [&str; 10] = [
+pub const NAV: [&str; 11] = [
     "Badges",
     "Buttons",
     "Banners",
@@ -34,7 +34,82 @@ pub const NAV: [&str; 10] = [
     "Icons",
     "Navigation",
     "Empty state",
+    "Resource tree",
 ];
+
+/// A line of the sample tree on the Resource tree page.
+pub struct TreeLine {
+    /// The line it is under, by its index in [`TREE`].
+    pub parent: Option<usize>,
+    pub label: &'static str,
+    /// The kind in words and its icon; the page leaves the icon out for a
+    /// row of the list itself.
+    pub kind: &'static str,
+    pub icon: Option<Icon>,
+    pub namespace: &'static str,
+    pub status: Option<(Status, &'static str)>,
+    pub badge: Option<&'static str>,
+    /// The line only says something.
+    pub note: bool,
+    /// The line is an object it is under: these words, and why.
+    pub aside: Option<(&'static str, &'static str)>,
+}
+
+const fn tree_line(parent: Option<usize>, label: &'static str, kind: &'static str, icon: Option<Icon>) -> TreeLine {
+    TreeLine { parent, label, kind, icon, namespace: "shop", status: None, badge: None, note: false, aside: None }
+}
+
+/// What the note under a node says while namespaces are chosen.
+pub const TREE_NODE_NOTE: &str = "All namespaces. The namespace filter does not apply here.";
+const BACK_TO_START: (&str, &str) =
+    ("back to start", "Back to start: this is the resource this tree started from, so it does not open again.");
+const SHOWN_ABOVE: (&str, &str) = (
+    "already shown above",
+    "Already shown above: this resource is open further up in this tree, so it does not open again.",
+);
+
+/// The sample tree: a list of ConfigMaps whose rows open into the pods
+/// that read them. It has every kind of line: a closed row, an open one,
+/// lines two and three levels down, a row without children, the two
+/// marks of a line that leads back into its own tree, and the note under
+/// a node.
+pub const TREE: [TreeLine; 13] = [
+    tree_line(None, "settings", "ConfigMap", Some(Icon::FileCog)),
+    TreeLine {
+        status: Some((Status::Ok, "Running")),
+        ..tree_line(Some(0), "web-7d4b9c-x2x9p", "Pod", Some(Icon::Pod))
+    },
+    TreeLine {
+        status: Some((Status::Ok, "Running")),
+        ..tree_line(Some(1), "main", "Container", Some(Icon::Container))
+    },
+    TreeLine { aside: Some(BACK_TO_START), ..tree_line(Some(1), "settings", "ConfigMap", Some(Icon::FileCog)) },
+    TreeLine { namespace: "", ..tree_line(Some(1), "node-1", "Node", Some(Icon::Server)) },
+    TreeLine { note: true, ..tree_line(Some(4), TREE_NODE_NOTE, "", None) },
+    TreeLine {
+        namespace: "kube-system",
+        status: Some((Status::Ok, "Running")),
+        ..tree_line(Some(4), "coredns-5c6f8d-m4k2z", "Pod", Some(Icon::Pod))
+    },
+    TreeLine { aside: Some(SHOWN_ABOVE), ..tree_line(Some(4), "web-7d4b9c-x2x9p", "Pod", Some(Icon::Pod)) },
+    TreeLine {
+        status: Some((Status::Error, "CrashLoopBackOff")),
+        badge: Some("OOM"),
+        ..tree_line(Some(0), "web-7d4b9c-k8s2m", "Pod", Some(Icon::Pod))
+    },
+    TreeLine { badge: Some("1 OOM"), ..tree_line(None, "flags", "ConfigMap", Some(Icon::FileCog)) },
+    TreeLine {
+        status: Some((Status::Progress, "Pending")),
+        ..tree_line(Some(9), "api-66f5d8-q7w1e", "Pod", Some(Icon::Pod))
+    },
+    tree_line(None, "unused", "ConfigMap", Some(Icon::FileCog)),
+    TreeLine { note: true, ..tree_line(Some(11), "Nothing related", "", None) },
+];
+
+/// The lines of [`TREE`] that have lines under them.
+fn tree_opens(index: usize) -> bool {
+    TREE[index].aside.is_none() && TREE.iter().any(|line| line.parent == Some(index))
+}
 pub const MENUS: [&str; 3] = ["File", "View", "Help"];
 
 type GroupItems = &'static [(&'static str, Option<Icon>)];
@@ -111,6 +186,10 @@ pub enum Message {
     GroupItem(&'static str),
     /// Something happened in the pod honeycomb.
     Comb(honeycomb::Event),
+    /// The chevron of the line of the sample tree at this position.
+    TreeToggle(usize),
+    /// A line of the sample tree was pressed.
+    TreeSelect(usize),
 }
 
 /// The pods of the honeycomb on the Badges page: the 41 of the design
@@ -149,6 +228,8 @@ pub struct Gallery {
     pub nav: usize,
     pub last_pressed: Option<&'static str>,
     pub columns: Vec<Column>,
+    /// The columns of the sample tree.
+    pub tree_columns: Vec<Column>,
     pub sort: Option<Sort>,
     pub selected: Option<usize>,
     pub offset: f32,
@@ -178,6 +259,10 @@ pub struct Gallery {
     pub comb_state: honeycomb::State,
     /// The cell of the honeycomb that was opened last.
     pub comb_opened: Option<usize>,
+    /// The lines of the sample tree that are open, by index in [`TREE`],
+    /// and the one selected.
+    pub tree_open: BTreeSet<usize>,
+    pub tree_selected: Option<usize>,
 }
 
 impl Default for Gallery {
@@ -197,6 +282,11 @@ impl Default for Gallery {
                 Column::new("Status", ColumnWidth::Fill(2)),
                 Column::new("Restarts", ColumnWidth::Fixed(76.0)).right(),
                 Column::new("Age", ColumnWidth::Fixed(76.0)).right(),
+            ],
+            tree_columns: vec![
+                Column::new("Name", ColumnWidth::Fill(4)),
+                Column::new("Namespace", ColumnWidth::Fill(1)),
+                Column::new("Status", ColumnWidth::Fixed(170.0)),
             ],
             sort: None,
             selected: None,
@@ -223,6 +313,11 @@ impl Default for Gallery {
             comb: honeycomb::Comb::new(comb_cells()),
             comb_state: honeycomb::State::default(),
             comb_opened: None,
+            // Open as far as the node, so the page shows every kind of
+            // line at once; the second row is closed, the third says
+            // that it has nothing.
+            tree_open: BTreeSet::from([0, 1, 4, 11]),
+            tree_selected: None,
         }
     }
 }
@@ -268,6 +363,18 @@ impl Gallery {
             }
             Message::DockMode(mode) => self.dock_mode = mode,
             Message::SelectNav(i) => self.nav = i,
+            Message::TreeToggle(position) => {
+                if let Some(&index) = self.tree_lines().get(position).filter(|index| tree_opens(**index))
+                    && !self.tree_open.remove(&index)
+                {
+                    self.tree_open.insert(index);
+                }
+            }
+            // A line that only says something is not selected.
+            Message::TreeSelect(position) => {
+                self.tree_selected =
+                    self.tree_lines().get(position).copied().filter(|index| !TREE[*index].note).or(self.tree_selected)
+            }
             Message::Pressed(name) => self.last_pressed = Some(name),
             Message::Sort(column) => self.sort = Sort::toggled(self.sort, column),
             Message::SelectRow(row) => self.selected = Some(row),
@@ -376,6 +483,7 @@ impl Gallery {
             6 => self.chrome(),
             7 => self.icons(),
             8 => self.navigation(),
+            10 => return self.shell(sidebar, self.tree()),
             _ => {
                 let clear = widget::text_button(t, "Clear the filter", Btn::Secondary, Some(Message::Pressed("Clear")));
                 plancia_ui::empty::empty(
@@ -718,6 +826,70 @@ impl Gallery {
             table
         };
         column![widget::title(t, "Table"), toolbar, body].spacing(SPACE_4).padding(SPACE_5).into()
+    }
+
+    /// The lines of the sample tree that show, by index in [`TREE`]: the
+    /// rows, and what is under every open line.
+    pub fn tree_lines(&self) -> Vec<usize> {
+        let shows = |index: usize| {
+            let mut up = TREE[index].parent;
+            while let Some(parent) = up {
+                if !self.tree_open.contains(&parent) {
+                    return false;
+                }
+                up = TREE[parent].parent;
+            }
+            true
+        };
+        (0..TREE.len()).filter(|index| shows(*index)).collect()
+    }
+
+    /// The resource tree: the table with rows that open into what is
+    /// related to them. A row of the list has no icon (the whole list is
+    /// of one kind); the lines under it have the icon of theirs.
+    fn tree(&self) -> Element<'_, Message> {
+        use plancia_ui::table::TreeCell;
+        let t = self.theme();
+        let lines = self.tree_lines();
+        let selected = self.tree_selected.and_then(|index| lines.iter().position(|line| *line == index));
+        let shown = lines.clone();
+        let table = Table::new(t, &self.tree_columns, lines.len(), move |position| {
+            let index = shown[position];
+            let line = &TREE[index];
+            let mut depth = 0;
+            let mut up = line.parent;
+            while let Some(parent) = up {
+                depth += 1;
+                up = TREE[parent].parent;
+            }
+            // How a line under a row stands follows its name; a row has
+            // the Status column for it.
+            let name = Cell::Tree(TreeCell {
+                depth,
+                toggle: tree_opens(index).then(|| self.tree_open.contains(&index)),
+                icon: line.icon.filter(|_| depth > 0),
+                kind: Cow::Borrowed(line.kind),
+                label: Cow::Borrowed(line.label),
+                badge: line.badge.map(Cow::Borrowed),
+                status: None,
+                note: line.note,
+                aside: line.aside.map(|(words, why)| (Cow::Borrowed(words), Cow::Borrowed(why))),
+            });
+            let status = match line.status {
+                Some((status, word)) => Cell::Status(status, Cow::Borrowed(word)),
+                None => Cell::Empty,
+            };
+            vec![name, Cell::Secondary(Cow::Borrowed(line.namespace)), status]
+        })
+        .selected(selected)
+        .on_toggle(Message::TreeToggle)
+        .on_select(Message::TreeSelect)
+        .view();
+        let said = widget::muted(
+            t,
+            "Rows open into what is related to them. A line that is already on the way down does not open again.",
+        );
+        column![widget::title(t, "Resource tree"), said, table].spacing(SPACE_4).padding(SPACE_5).into()
     }
 
     fn detail_panel(&self) -> Element<'_, Message> {
