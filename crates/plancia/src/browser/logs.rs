@@ -39,6 +39,39 @@ pub enum Event {
     Wrap(bool),
     Search(String),
     Copy,
+    /// The pointer chose a place in the text: the selection starts
+    /// there, reaches there, or takes the word or the line there.
+    Pick(plancia_ui::log::Pick),
+    /// The button was released after a press in the text.
+    Release,
+    /// Select every line that shows.
+    SelectAll,
+    /// Copy the selected text.
+    CopySelection,
+}
+
+/// A place in the text: a line, by its index among the lines read, and a
+/// byte of the line as it shows (`plancia_ui::log::Line::whole`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mark {
+    pub line: u32,
+    pub offset: usize,
+}
+
+/// The selected text: from where it started to where it reaches, which
+/// may be before. It names lines by what was read, not by where they
+/// show, so lines that arrive leave it where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: Mark,
+    pub cursor: Mark,
+}
+
+impl Selection {
+    /// The first and the last place, in reading order.
+    pub fn ends(&self) -> (Mark, Mark) {
+        (self.anchor.min(self.cursor), self.anchor.max(self.cursor))
+    }
 }
 
 #[derive(Debug)]
@@ -63,6 +96,11 @@ pub struct Logs {
     pub ended: bool,
     /// The first failure of each source that has one.
     pub failures: Vec<String>,
+    /// The text selected with the pointer, if any.
+    pub selection: Option<Selection>,
+    /// The button is down after a press in the text: the view stays
+    /// where it is, and a move of the pointer extends the selection.
+    pub dragging: bool,
 }
 
 impl Logs {
@@ -84,6 +122,8 @@ impl Logs {
             generation: 0,
             ended: false,
             failures: Vec::new(),
+            selection: None,
+            dragging: false,
         }
     }
 
@@ -101,6 +141,12 @@ impl Logs {
         self.ended = false;
         self.failures.clear();
         self.offset = 0.0;
+        self.unselect();
+    }
+
+    fn unselect(&mut self) {
+        self.selection = None;
+        self.dragging = false;
     }
 
     fn matches(&self, line: &LogLine) -> bool {
@@ -151,6 +197,20 @@ impl Logs {
         if self.lines.len() > MAX_LINES {
             self.lines.drain(..DROP);
             self.refilter();
+            // The selection moves up with its lines; what of it was in
+            // the lines that went is gone.
+            let shift = |mark: Mark| match mark.line.checked_sub(DROP as u32) {
+                Some(line) => Mark { line, ..mark },
+                None => Mark { line: 0, offset: 0 },
+            };
+            self.selection = self.selection.and_then(|selection| {
+                let (_, last) = selection.ends();
+                (last.line >= DROP as u32)
+                    .then(|| Selection { anchor: shift(selection.anchor), cursor: shift(selection.cursor) })
+            });
+            if self.selection.is_none() {
+                self.dragging = false;
+            }
         }
     }
 
@@ -177,6 +237,87 @@ impl Logs {
     /// The shown line at a position: its source and the line.
     pub fn line(&self, position: usize) -> Option<&(u16, LogLine)> {
         self.shown.get(position).map(|&at| &self.lines[at as usize])
+    }
+
+    /// The shown line at a position as the view draws it: its time of
+    /// day when times show, its source when several are read, its text.
+    pub fn shown(&self, position: usize) -> Option<plancia_ui::log::Line<'_>> {
+        let (source, line) = self.line(position)?;
+        Some(plancia_ui::log::Line {
+            clock: self.timestamps.then(|| line.clock()).filter(|clock| !clock.is_empty()),
+            source: self.label(*source).map(std::borrow::Cow::Owned),
+            text: &line.text,
+        })
+    }
+
+    /// The selected bytes of the shown line at a position, if any.
+    pub fn selected_in(&self, position: usize) -> Option<std::ops::Range<usize>> {
+        let (first, last) = self.selection?.ends();
+        let at = *self.shown.get(position)?;
+        if at < first.line || at > last.line || first == last {
+            return None;
+        }
+        let start = if at == first.line { first.offset } else { 0 };
+        let end = if at == last.line { last.offset } else { usize::MAX };
+        // A line selected from its start to beyond its end is whole;
+        // an empty one between two others still counts as selected.
+        Some(start..end)
+    }
+
+    /// The selected text as it shows: whole lines between the first and
+    /// the last, which are cut where the selection starts and ends.
+    pub fn selected_text(&self) -> Option<String> {
+        let (first, last) = self.selection.filter(|selection| selection.anchor != selection.cursor)?.ends();
+        let from = self.shown.partition_point(|&at| at < first.line);
+        let mut text = String::new();
+        for position in from..self.shown.len() {
+            let at = self.shown[position];
+            if at > last.line {
+                break;
+            }
+            let whole = self.shown(position)?.whole();
+            let start = if at == first.line { plancia_ui::log::floor_boundary(&whole, first.offset) } else { 0 };
+            let end = if at == last.line { plancia_ui::log::floor_boundary(&whole, last.offset) } else { whole.len() };
+            if position > from {
+                text.push('\n');
+            }
+            text.push_str(&whole[start.min(end)..end]);
+        }
+        Some(text)
+    }
+
+    /// What a pick of the pointer does to the selection.
+    fn pick(&mut self, pick: plancia_ui::log::Pick) {
+        use plancia_ui::log::PickKind;
+        let Some(&line) = self.shown.get(pick.line) else { return };
+        let whole = self.shown(pick.line).map(|shown| shown.whole()).unwrap_or_default();
+        let mark = Mark { line, offset: plancia_ui::log::floor_boundary(&whole, pick.offset) };
+        match pick.kind {
+            PickKind::Press => {
+                self.selection = Some(Selection { anchor: mark, cursor: mark });
+                self.dragging = true;
+            }
+            // Shift and a press, or a move while the button is down,
+            // reach from where the selection began.
+            PickKind::Extend => {
+                if let Some(selection) = &mut self.selection {
+                    selection.cursor = mark;
+                }
+            }
+            PickKind::Word => {
+                let word = plancia_ui::log::word_at(&whole, mark.offset);
+                self.selection = Some(Selection {
+                    anchor: Mark { line, offset: word.start },
+                    cursor: Mark { line, offset: word.end },
+                });
+                self.dragging = false;
+            }
+            PickKind::Line => {
+                self.selection =
+                    Some(Selection { anchor: Mark { line, offset: 0 }, cursor: Mark { line, offset: whole.len() } });
+                self.dragging = false;
+            }
+        }
     }
 
     /// The shown lines as text, for copying.
@@ -216,9 +357,12 @@ impl Logs {
                 self.restart();
                 false
             }
+            // The offsets of a selection count the line as it shows: it
+            // does not outlive a change of what shows.
             Event::Timestamps(timestamps) => {
                 self.timestamps = timestamps;
                 self.refilter();
+                self.unselect();
                 false
             }
             Event::Wrap(wrap) => {
@@ -228,9 +372,33 @@ impl Logs {
             Event::Search(search) => {
                 self.search = search;
                 self.refilter();
+                self.unselect();
                 self.follow
             }
-            Event::Copy => false,
+            Event::Copy | Event::CopySelection => false,
+            Event::Pick(pick) => {
+                self.pick(pick);
+                false
+            }
+            Event::Release => {
+                self.dragging = false;
+                // A press that went nowhere selects nothing.
+                if self.selection.is_some_and(|selection| selection.anchor == selection.cursor) {
+                    self.selection = None;
+                }
+                false
+            }
+            Event::SelectAll => {
+                self.dragging = false;
+                self.selection = match (self.shown.first(), self.shown.last()) {
+                    (Some(&first), Some(&last)) => Some(Selection {
+                        anchor: Mark { line: first, offset: 0 },
+                        cursor: Mark { line: last, offset: usize::MAX },
+                    }),
+                    _ => None,
+                };
+                false
+            }
         }
     }
 }
@@ -274,6 +442,110 @@ mod tests {
         assert_eq!((logs.total(), logs.generation, logs.options().previous), (0, before + 1, true));
         logs.receive(vec![Item::Failed("no previous container".into()), Item::Ended]);
         assert!(logs.ended && logs.failures == ["no previous container"]);
+    }
+
+    fn pick(line: usize, offset: usize, kind: plancia_ui::log::PickKind) -> Event {
+        Event::Pick(plancia_ui::log::Pick { line, offset, kind })
+    }
+
+    #[test]
+    fn text_is_selected_across_lines_and_copied_as_it_shows() {
+        use plancia_ui::log::PickKind::{Extend, Line, Press, Word};
+        let mut logs = Logs::new(vec![source("web-a", "main")]);
+        logs.update(Event::Timestamps(false));
+        logs.receive(
+            ["GET /health 200", "GET /cart 500", "", "POST /pay 502 caf\u{e9}"].map(|t| Item::Line(0, line(t))).into(),
+        );
+        assert_eq!(logs.selected_text(), None);
+
+        // A press, a drag over three lines, a release: from the middle of
+        // the first to the middle of the last, whole lines between, an
+        // empty one included.
+        logs.update(pick(0, 4, Press));
+        assert!(logs.dragging);
+        logs.update(pick(1, 3, Extend));
+        logs.update(pick(3, 9, Extend));
+        logs.update(Event::Release);
+        assert!(!logs.dragging);
+        assert_eq!(logs.selected_text().as_deref(), Some("/health 200\nGET /cart 500\n\nPOST /pay"));
+        assert_eq!(logs.selected_in(0), Some(4..usize::MAX));
+        assert_eq!(logs.selected_in(1), Some(0..usize::MAX));
+        assert_eq!(logs.selected_in(3), Some(0..9));
+        // Dragging upwards selects the same text.
+        logs.update(pick(3, 9, Press));
+        logs.update(pick(0, 4, Extend));
+        logs.update(Event::Release);
+        assert_eq!(logs.selected_text().as_deref(), Some("/health 200\nGET /cart 500\n\nPOST /pay"));
+        // Shift and a press reach from where the selection began.
+        logs.update(pick(3, 13, Extend));
+        assert_eq!(logs.selected_text().as_deref(), Some(" 502"));
+        // A press that goes nowhere selects nothing.
+        logs.update(pick(1, 2, Press));
+        logs.update(Event::Release);
+        assert_eq!((logs.selection, logs.selected_text()), (None, None));
+        // Without a selection Shift and a press, or a stray move, do nothing.
+        logs.update(pick(1, 2, Extend));
+        assert_eq!(logs.selection, None);
+
+        // A double click takes the word, a triple click the line; an
+        // offset inside a character goes back to its start.
+        logs.update(pick(1, 6, Word));
+        assert_eq!(logs.selected_text().as_deref(), Some("/cart"));
+        logs.update(pick(3, 18, Word));
+        assert_eq!(logs.selected_text().as_deref(), Some("caf\u{e9}"));
+        logs.update(pick(1, 6, Line));
+        assert_eq!(logs.selected_text().as_deref(), Some("GET /cart 500"));
+        logs.update(Event::SelectAll);
+        assert_eq!(logs.selected_text().as_deref(), Some("GET /health 200\nGET /cart 500\n\nPOST /pay 502 caf\u{e9}"));
+
+        // With times and several sources the selection is of the line as
+        // it shows: time of day, source, text.
+        let mut logs = Logs::new(vec![source("web-a", "main"), source("web-b", "main")]);
+        logs.receive(vec![Item::Line(0, line("one")), Item::Line(1, line("two"))]);
+        logs.update(pick(0, 9, Press));
+        logs.update(pick(1, 14, Extend));
+        assert_eq!(logs.selected_text().as_deref(), Some("web-a one\n10:00:00 web-b"));
+        // What shows changed: the offsets mean nothing any more.
+        logs.update(Event::Timestamps(false));
+        assert_eq!(logs.selection, None);
+        logs.update(Event::SelectAll);
+        logs.update(Event::Search("two".into()));
+        assert_eq!(logs.selection, None);
+    }
+
+    #[test]
+    fn a_selection_stays_on_its_lines_while_others_arrive_and_go() {
+        use plancia_ui::log::PickKind::{Extend, Press};
+        let mut logs = Logs::new(vec![source("web-a", "main")]);
+        logs.update(Event::Timestamps(false));
+        logs.receive((0..3000).map(|n| Item::Line(0, line(&format!("line {n}")))).collect());
+        logs.update(pick(2500, 5, Press));
+        logs.update(pick(2501, 4, Extend));
+        logs.update(Event::Release);
+        assert_eq!(logs.selected_text().as_deref(), Some("2500\nline"));
+        // Lines arrive: the selection is the same text on the same lines.
+        logs.receive((3000..9000).map(|n| Item::Line(0, line(&format!("line {n}")))).collect());
+        assert_eq!(logs.selected_text().as_deref(), Some("2500\nline"));
+        assert_eq!(logs.selected_in(2500), Some(5..usize::MAX));
+        // The oldest lines go: the selection moves up with its own.
+        logs.receive((9000..10_001).map(|n| Item::Line(0, line(&format!("line {n}")))).collect());
+        assert_eq!(logs.total(), 10_001 - DROP);
+        assert_eq!(logs.line(500).unwrap().1.text, "line 2500");
+        assert_eq!(logs.selected_text().as_deref(), Some("2500\nline"));
+        assert_eq!((logs.selected_in(500), logs.selected_in(2500)), (Some(5..usize::MAX), None));
+        // A search that is on keeps it too, as long as it stays the same.
+        // Once its lines are among those that go, it goes with them.
+        logs.receive((0..DROP + 100).map(|n| Item::Line(0, line(&format!("more {n}")))).collect());
+        assert_eq!((logs.selection, logs.selected_text()), (None, None));
+        // One that reaches back into the lines that go keeps what is left.
+        logs.update(pick(1990, 0, Press));
+        logs.update(pick(2001, 4, Extend));
+        logs.update(Event::Release);
+        let kept = logs.line(2001).unwrap().1.text.clone();
+        logs.receive((0..DROP).map(|n| Item::Line(0, line(&format!("again {n}")))).collect());
+        let text = logs.selected_text().unwrap();
+        assert!(text.starts_with(&logs.line(0).unwrap().1.text) && text.ends_with(&kept[..4]), "{text}");
+        assert_eq!(text.lines().count(), 2);
     }
 
     #[test]

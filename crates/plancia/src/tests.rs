@@ -3612,6 +3612,144 @@ fn the_dock_is_resized_by_its_top_edge_within_its_limits() {
     assert_eq!(top(&app), 800.0 - DOCK_HEIGHT);
 }
 
+/// The text of a log is selected by dragging over it and copied with
+/// Ctrl+C; the selection stays on its lines while the log goes on.
+#[test]
+fn text_of_a_log_is_selected_with_the_pointer_and_copied_with_the_keys() {
+    use crate::browser::logs::Item;
+    use iced::keyboard::{Key, Modifiers};
+    use iced::{Event, Point, mouse};
+    let mut app = app_with(&["first.yaml"]);
+    let id = open(&mut app, "alpha");
+    let source = crate::browser::logs::Source { pod: ObjKey::new(Some("shop"), "web-a"), container: "main".into() };
+    app.tabs[0].dock.open_logs("web-a".into(), vec![source]);
+    let lines = |range: std::ops::Range<usize>| -> Vec<Item> {
+        range
+            .map(|n| Item::Line(0, plancia_core::LogLine { time: String::new(), text: format!("request {n} served") }))
+            .collect()
+    };
+    let feed = |app: &mut App, items: Vec<Item>| {
+        let _ = app.update(Message::LogItems(id, app.connection(id), 1, 0, items));
+    };
+    feed(&mut app, lines(0..8));
+    // What the pointer does, as the window reports it.
+    let pointer = |app: &mut App, at: Point, events: Vec<Event>| {
+        let mut ui = simulator(app);
+        ui.point_at(at);
+        let _ = ui.simulate(events);
+        let messages: Vec<Message> = ui.into_messages().collect();
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    // Where a character of a line is on screen: 7.2 px each.
+    let place = |app: &App, text: &str, column: usize| {
+        let row = simulator(app).find(text).expect("the line").bounds();
+        Point::new(row.x + 7.2 * column as f32 + 1.0, row.center_y())
+    };
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let selected = |app: &App| front_log(app, id).selected_text();
+
+    // Press in the third line, drag into the fifth, let go.
+    let from = place(&app, "request 2 served", 8);
+    pointer(&mut app, from, vec![press.clone()]);
+    assert!(front_log(&app, id).dragging && app.shell.focus.is_current(crate::keys::DOCK));
+    let to = place(&app, "request 4 served", 9);
+    pointer(&mut app, to, vec![Event::Mouse(mouse::Event::CursorMoved { position: to })]);
+    assert_eq!(selected(&app).as_deref(), Some("2 served\nrequest 3 served\nrequest 4"));
+    // Lines that arrive while the button is down leave it alone.
+    feed(&mut app, lines(8..12));
+    pointer(&mut app, to, vec![release.clone()]);
+    assert!(!front_log(&app, id).dragging);
+    assert_eq!(selected(&app).as_deref(), Some("2 served\nrequest 3 served\nrequest 4"));
+    // With the button up, a move does not change it.
+    let elsewhere = place(&app, "request 6 served", 3);
+    pointer(&mut app, elsewhere, vec![Event::Mouse(mouse::Event::CursorMoved { position: elsewhere })]);
+    assert_eq!(selected(&app).as_deref(), Some("2 served\nrequest 3 served\nrequest 4"));
+
+    // Ctrl+C copies it (the toast says so); the log goes on and still follows.
+    assert!(app.tabs[0].browser.toasts.is_empty());
+    press_key(&mut app, Key::Character("c".into()), Modifiers::CTRL, false);
+    assert!(!app.tabs[0].browser.toasts.is_empty());
+    feed(&mut app, lines(12..600));
+    assert_eq!(selected(&app).as_deref(), Some("2 served\nrequest 3 served\nrequest 4"));
+    assert!(front_log(&app, id).follow);
+    // A click that goes nowhere takes the selection away.
+    let click = place(&app, "request 1 served", 2);
+    pointer(&mut app, click, vec![press.clone(), release.clone()]);
+    assert_eq!((selected(&app), front_log(&app, id).dragging), (None, false));
+    // A double click takes a word; Ctrl+A everything that shows.
+    pointer(&mut app, click, vec![press.clone(), release.clone(), press.clone(), release.clone()]);
+    assert_eq!(selected(&app).as_deref(), Some("request"));
+    press_key(&mut app, Key::Character("a".into()), Modifiers::CTRL, false);
+    assert_eq!(selected(&app).map(|text| text.lines().count()), Some(600));
+    // While a field has the keyboard the keys are the field's.
+    press_key(&mut app, Key::Character("a".into()), Modifiers::CTRL, true);
+    let wrapped = crate::dock::Event::Logs(1, crate::browser::logs::Event::Wrap(true));
+    let _ = app.update(Message::Dock(id, wrapped));
+    assert_eq!(selected(&app).map(|text| text.lines().count()), Some(600), "wrapping keeps the selection");
+}
+
+/// A log at its cap of 10,000 lines takes lines in, with text selected,
+/// and draws again without getting slow: only the lines in view are built.
+#[test]
+fn a_full_log_takes_lines_in_and_draws_quickly() {
+    use crate::browser::logs::{Event, Item, MAX_LINES};
+    use plancia_ui::log::{Pick, PickKind};
+    let mut app = app_with(&["first.yaml"]);
+    let id = open(&mut app, "alpha");
+    let source = crate::browser::logs::Source { pod: ObjKey::new(Some("shop"), "web-a"), container: "main".into() };
+    app.tabs[0].dock.open_logs("web-a".into(), vec![source]);
+    let mut next = 0;
+    let mut batch = |count: usize| -> Vec<Item> {
+        let lines = (next..next + count).map(|n| {
+            let text = format!("level=info msg=\"request {n} served\" path=/api/v1/items/{n} status=200 took=12ms");
+            Item::Line(0, plancia_core::LogLine { time: "2026-12-01T10:00:00.000Z".into(), text })
+        });
+        next += count;
+        lines.collect()
+    };
+    // What a draw of the window costs with thirty lines in the log, most
+    // of it setting the test's own renderer up: the measure to compare with.
+    let _ = app.update(Message::LogItems(id, app.connection(id), 1, 0, batch(30)));
+    let draw = |app: &App| {
+        let started = Instant::now();
+        let mut ui = simulator(app);
+        let _ = ui.find("no such text");
+        started.elapsed()
+    };
+    let rounds = 60;
+    let short: Duration = (0..rounds).map(|_| draw(&app)).sum::<Duration>() / rounds;
+
+    let _ = app.update(Message::LogItems(id, app.connection(id), 1, 0, batch(MAX_LINES - 30)));
+    let pick =
+        |line, offset, kind| Message::Dock(id, crate::dock::Event::Logs(1, Event::Pick(Pick { line, offset, kind })));
+    let _ = app.update(pick(9_000, 3, PickKind::Press));
+    let _ = app.update(pick(9_400, 20, PickKind::Extend));
+    let _ = app.update(Message::Dock(id, crate::dock::Event::Logs(1, Event::Release)));
+
+    // Sixty bursts of 512 lines, each followed by a draw of the window.
+    let (mut taking, mut drawing) = (Duration::ZERO, Duration::ZERO);
+    for _ in 0..rounds {
+        let items = batch(512);
+        let started = Instant::now();
+        let _ = app.update(Message::LogItems(id, app.connection(id), 1, 0, items));
+        taking += started.elapsed();
+        drawing += draw(&app);
+    }
+    let logs = front_log(&app, id);
+    // By now the selected lines are among those that went, and it with them.
+    assert!(logs.total() <= MAX_LINES && logs.selection.is_none());
+    let (take, full) = (taking / rounds, drawing / rounds);
+    println!("full log: {take:?} to take 512 lines in; a draw takes {full:?}, against {short:?} with 30 lines");
+    // Generous bounds for an unoptimised build on a busy machine: a frame
+    // is 16 ms and the app gets at most one burst of lines per frame; a
+    // full log draws like a short one, give or take.
+    assert!(take < Duration::from_millis(20), "taking lines in took {take:?}");
+    assert!(full < short * 2 + Duration::from_millis(20), "a draw took {full:?}, {short:?} with 30 lines");
+}
+
 /// The height the dock was dragged to is written to the settings when the
 /// drag ends, and the next start opens the dock at it.
 #[test]

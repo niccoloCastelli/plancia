@@ -1701,8 +1701,17 @@ impl App {
                 self.settings.dock_height = height;
                 return self.save_shell_settings();
             }
-            // Scrolling a log does not move the keyboard.
-            Event::Logs(_, crate::browser::logs::Event::Scrolled(_)) => {}
+            // Scrolling a log does not move the keyboard, and the press
+            // that started a selection already did.
+            Event::Logs(
+                _,
+                crate::browser::logs::Event::Scrolled(_)
+                | crate::browser::logs::Event::Release
+                | crate::browser::logs::Event::Pick(plancia_ui::log::Pick {
+                    kind: plancia_ui::log::PickKind::Extend,
+                    ..
+                }),
+            ) => {}
             _ => self.focus_dock(),
         }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
@@ -1724,7 +1733,7 @@ impl App {
             Effect::None => Task::none(),
             Effect::Copy(text) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.browser.toasts.push(plancia_ui::toast::Kind::Success, "Copied the log".to_string(), self.now);
+                    tab.browser.toasts.push(plancia_ui::toast::Kind::Success, "Copied".to_string(), self.now);
                 }
                 iced::clipboard::write(text)
             }

@@ -1019,6 +1019,27 @@ impl App {
         if let Some(task) = self.key_in_dialog(&key, captured) {
             return task;
         }
+        // A log in front of the dock, with the keyboard: Ctrl+C (also with
+        // Shift, as in a terminal) copies what is selected in it, Ctrl+A
+        // selects all of it. A text field that took the key keeps it.
+        if !captured
+            && modifiers.command()
+            && self.shell.focus.is_current(DOCK)
+            && let Key::Character(c) = key.as_ref()
+            && let Some(tab) = self.active_tab()
+            && let Some(open) = tab.dock.active_tab().filter(|_| tab.dock.shows_content())
+            && let Some(logs) = open.logs()
+        {
+            use crate::browser::logs::Event as Log;
+            let event = match c {
+                "c" | "C" if logs.selection.is_some() => Some(Log::CopySelection),
+                "a" | "A" if !modifiers.shift() => Some(Log::SelectAll),
+                _ => None,
+            };
+            if let Some(event) = event {
+                return self.run_from_keyboard(Message::Dock(tab.id, crate::dock::Event::Logs(open.id, event)));
+            }
+        }
         // The pop-ups and the shortcuts of the resource view.
         if let Some(task) = self.key_in_browser(&key, modifiers, captured) {
             return task;

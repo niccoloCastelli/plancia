@@ -3,8 +3,6 @@
 //! tab strip of `plancia_ui::widget`; this file only decides what goes in
 //! them.
 
-use std::borrow::Cow;
-
 use iced::widget::{Space, column, container, responsive, row, text};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_ui::dock::Mode;
@@ -177,19 +175,19 @@ impl App {
         let view = plancia_ui::log::log_view(
             t,
             logs.len(),
-            move |position| {
-                let (source, line) = logs.line(position).expect("a line in view");
-                plancia_ui::log::Line {
-                    clock: logs.timestamps.then(|| line.clock()).filter(|clock| !clock.is_empty()),
-                    source: logs.label(*source).map(Cow::Owned),
-                    text: &line.text,
-                }
-            },
+            move |position| logs.shown(position).expect("a line in view"),
             logs.longest,
             logs.wrap,
             logs.offset,
             crate::app::log_id(),
             move |scrolled| log(Log::Scrolled(scrolled)),
+            // The text is selected with the pointer; the log keeps what is selected.
+            Some(plancia_ui::log::Selecting {
+                range: Box::new(move |position| logs.selected_in(position)),
+                dragging: logs.dragging,
+                on_pick: Box::new(move |pick| log(Log::Pick(pick))),
+                on_release: log(Log::Release),
+            }),
         );
         column![head, view]
             .spacing(SPACE_2)

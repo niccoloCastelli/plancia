@@ -160,6 +160,121 @@ fn a_dock_lies_under_the_page_collapses_and_maximises() -> Result<(), Error> {
     Ok(())
 }
 
+/// A log of four lines, as the application would show it: `selected` are
+/// the bytes of each line that are selected, `dragging` whether the
+/// button is down.
+fn small_log<'a>(
+    selected: &'a [Option<std::ops::Range<usize>>],
+    dragging: bool,
+    wrap: bool,
+) -> Element<'a, plancia_ui::log::Pick> {
+    use plancia_ui::log::{self, Line, PickKind, Selecting};
+    const TEXTS: [&str; 4] = ["GET /health 200", "GET /cart 500", "", "POST /pay 502"];
+    log::log_view(
+        Theme::dark(),
+        TEXTS.len(),
+        |at| Line { clock: Some("10:00:00"), source: None, text: TEXTS[at] },
+        40,
+        wrap,
+        0.0,
+        iced::widget::Id::new("log"),
+        // A scroll and a release are told as picks no pointer makes.
+        |_| log::Pick { line: usize::MAX, offset: 0, kind: PickKind::Press },
+        Some(Selecting {
+            range: Box::new(move |at| selected.get(at).cloned().flatten()),
+            dragging,
+            on_pick: Box::new(|pick| pick),
+            on_release: log::Pick { line: usize::MAX, offset: 1, kind: PickKind::Press },
+        }),
+    )
+}
+
+#[test]
+fn the_pointer_picks_places_in_the_text_of_a_log() {
+    use plancia_ui::log::{Pick, PickKind};
+    use plancia_ui::space::{CODE_LINE_HEIGHT, SPACE_2, SPACE_3};
+    // Where a character of a line is: lines are 18 px tall under 8 px of
+    // padding, characters of the monospace face 7.2 px wide after 12 px.
+    let at = |line: usize, column: usize| {
+        iced::Point::new(
+            SPACE_3 + 7.2 * column as f32 + 1.0,
+            SPACE_2 + CODE_LINE_HEIGHT * line as f32 + CODE_LINE_HEIGHT / 2.0,
+        )
+    };
+    let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+    let picks =
+        |ui: Simulator<'_, Pick>| -> Vec<Pick> { ui.into_messages().filter(|pick| pick.line != usize::MAX).collect() };
+    let nothing = [None, None, None, None];
+
+    // A press says the line and the byte under the pointer, the time
+    // before the text included ("10:00:00 GET /cart 500").
+    let mut ui = simulator(small_log(&nothing, false, false));
+    ui.point_at(at(1, 13));
+    let _ = ui.simulate([press(), release()]);
+    // Right of a short line is its end; so is a press on an empty line.
+    ui.point_at(iced::Point::new(900.0, at(3, 0).y));
+    let _ = ui.simulate([press(), release()]);
+    ui.point_at(at(2, 30));
+    let _ = ui.simulate([press(), release()]);
+    // While no button is down a move says nothing.
+    let _ = ui.simulate([moved(at(0, 3))]);
+    assert_eq!(
+        picks(ui),
+        [
+            Pick { line: 1, offset: 13, kind: PickKind::Press },
+            Pick { line: 3, offset: 22, kind: PickKind::Press },
+            Pick { line: 2, offset: 9, kind: PickKind::Press },
+        ]
+    );
+
+    // The release of a click in the view is told, also when it comes
+    // together with its press.
+    let mut ui = simulator(small_log(&nothing, false, false));
+    ui.point_at(at(1, 2));
+    let _ = ui.simulate([press(), release()]);
+    let told: Vec<Pick> = ui.into_messages().collect();
+    assert_eq!(told.last(), Some(&Pick { line: usize::MAX, offset: 1, kind: PickKind::Press }));
+
+    // A second press in the same place is a double click, a third a triple.
+    let mut ui = simulator(small_log(&nothing, false, false));
+    ui.point_at(at(0, 14));
+    let _ = ui.simulate([press(), release(), press(), release(), press(), release()]);
+    let kinds: Vec<PickKind> = picks(ui).into_iter().map(|pick| pick.kind).collect();
+    assert_eq!(kinds, [PickKind::Press, PickKind::Word, PickKind::Line]);
+
+    // With Shift held a press reaches from where the selection began.
+    let mut ui = simulator(small_log(&nothing, false, false));
+    let _ = ui.simulate([Event::Keyboard(iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::SHIFT))]);
+    ui.point_at(at(3, 12));
+    let _ = ui.simulate([press()]);
+    assert_eq!(picks(ui), [Pick { line: 3, offset: 12, kind: PickKind::Extend }]);
+
+    // While the button is down, a move reaches to the line under the
+    // pointer, and the release is heard wherever the pointer is.
+    let selected = [Some(13..usize::MAX), Some(0..usize::MAX), Some(0..usize::MAX), Some(0..4)];
+    let mut ui = simulator(small_log(&selected, true, false));
+    ui.point_at(at(3, 4));
+    let _ = ui.simulate([moved(at(3, 4))]);
+    ui.point_at(iced::Point::new(5.0, 630.0));
+    let _ = ui.simulate([moved(iced::Point::new(5.0, 630.0)), release()]);
+    let messages: Vec<Pick> = ui.into_messages().collect();
+    assert_eq!(
+        messages,
+        [
+            Pick { line: 3, offset: 4, kind: PickKind::Extend },
+            Pick { line: usize::MAX, offset: 1, kind: PickKind::Press },
+        ]
+    );
+
+    // Wrapped lines are picked the same way.
+    let mut ui = simulator(small_log(&selected, false, true));
+    ui.point_at(at(1, 9));
+    let _ = ui.simulate([press()]);
+    assert_eq!(picks(ui), [Pick { line: 1, offset: 9, kind: PickKind::Press }]);
+}
+
 #[test]
 fn nav_list_reports_the_pressed_item() -> Result<(), Error> {
     let items = ["Cluster", "Nodes", "Workloads"].into_iter().enumerate().map(|(i, label)| NavItem {

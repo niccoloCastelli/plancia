@@ -287,8 +287,12 @@ impl Dock {
                 let Some(Content::Logs(logs)) = self.tab_mut(id).map(|tab| &mut tab.content) else {
                     return Effect::None;
                 };
-                if matches!(event, logs::Event::Copy) {
-                    return Effect::Copy(logs.text());
+                match event {
+                    logs::Event::Copy => return Effect::Copy(logs.text()),
+                    logs::Event::CopySelection => {
+                        return logs.selected_text().map_or(Effect::None, Effect::Copy);
+                    }
+                    _ => {}
                 }
                 if logs.update(event) && on_screen { Effect::FollowLog } else { Effect::None }
             }
@@ -310,7 +314,8 @@ impl Dock {
             return Effect::None;
         }
         logs.receive(items);
-        if logs.follow && on_screen { Effect::FollowLog } else { Effect::None }
+        // While text is being selected the view stays under the pointer.
+        if logs.follow && on_screen && !logs.dragging { Effect::FollowLog } else { Effect::None }
     }
 
     /// The connection is opened again: every log starts over, so that the
@@ -444,6 +449,21 @@ mod tests {
         dock.update(Event::Logs(1, logs::Event::Search("a2".into())), "dev");
         assert_eq!(dock.tab(1).unwrap().logs().unwrap().len(), 1);
         assert_eq!(dock.update(Event::Logs(1, logs::Event::Copy), "dev"), Effect::Copy("a2\n".into()));
+
+        // Selected text is copied as it is; lines that arrive while the
+        // button is down do not move the view from under the pointer.
+        use plancia_ui::log::{Pick, PickKind};
+        let pick = |line, offset, kind| Event::Logs(2, logs::Event::Pick(Pick { line, offset, kind }));
+        dock.update(Event::Mode(Mode::Open), "dev");
+        dock.update(Event::Select(2), "dev");
+        assert_eq!(dock.update(Event::Logs(2, logs::Event::CopySelection), "dev"), Effect::None, "nothing selected");
+        dock.update(pick(0, 1, PickKind::Press), "dev");
+        dock.update(pick(1, 1, PickKind::Extend), "dev");
+        assert_eq!(dock.log_items(2, 0, vec![line("b3")]), Effect::None, "selecting: the view stays");
+        dock.update(Event::Logs(2, logs::Event::Release), "dev");
+        assert_eq!(dock.update(Event::Logs(2, logs::Event::CopySelection), "dev"), Effect::Copy("1\nb".into()));
+        assert_eq!(dock.log_items(2, 0, vec![line("b4")]), Effect::FollowLog, "released: it follows again");
+        assert_eq!(dock.update(Event::Logs(2, logs::Event::CopySelection), "dev"), Effect::Copy("1\nb".into()));
 
         // After a reconnect every log starts over.
         dock.reconnect();
