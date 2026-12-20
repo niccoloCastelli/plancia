@@ -165,8 +165,77 @@ pub struct EnvFrom {
     pub prefix: Option<String>,
 }
 
+/// What the container may use, and what it is promised: CPU and memory
+/// as Kubernetes writes them (`100m`, `128Mi`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Resources {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "texts")]
+    pub requests: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "texts")]
+    pub limits: BTreeMap<String, String>,
+}
+
+/// A volume of a temporary pod and where its container finds it: the
+/// two things Kubernetes writes apart, in one. It is one of a claim, a
+/// ConfigMap, a Secret, an empty folder and a folder of the node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Volume {
+    /// Its name in the pod; `volume-1`, `volume-2`... when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where the container finds it.
+    pub mount_path: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub read_only: bool,
+    /// Only this path inside the volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_path: Option<String>,
+    /// The name of a PersistentVolumeClaim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_volume_claim: Option<String>,
+    /// The name of a ConfigMap: its keys are files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_map: Option<String>,
+    /// The name of a Secret: its keys are files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// An empty folder that goes with the pod.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub empty_dir: bool,
+    /// A folder of the node the pod runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_path: Option<String>,
+}
+
+impl Volume {
+    /// Its name in the pod, at this position of the list.
+    pub fn name_at(&self, at: usize) -> String {
+        self.name.clone().unwrap_or_else(|| format!("volume-{}", at + 1))
+    }
+}
+
+/// Whether a text is a quantity as Kubernetes writes one: `2`, `0.5`,
+/// `100m`, `128Mi`, `1G`, `1e3`.
+fn is_quantity(text: &str) -> bool {
+    let digits = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
+    let (number, suffix) = text.split_at(digits);
+    let exponent = suffix.strip_prefix(['e', 'E']).is_some_and(|power| power.parse::<i32>().is_ok());
+    number.parse::<f64>().is_ok()
+        && (exponent || ["", "m", "k", "M", "G", "T", "P", "E", "Ki", "Mi", "Gi", "Ti", "Pi", "Ei"].contains(&suffix))
+}
+
+/// Whether a text is a name Kubernetes takes for a volume: lower case
+/// letters, digits and `-`, 63 at most, a letter or a digit at both ends.
+fn is_label(text: &str) -> bool {
+    let inner = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    !text.is_empty() && text.len() <= 63 && text.chars().all(inner) && !text.starts_with('-') && !text.ends_with('-')
+}
+
 /// What a temporary pod gets besides its image and its command. All of
-/// it may be left out.
+/// it may be left out. A debug container, which joins a pod that exists,
+/// takes the environment only.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PodOptions {
@@ -184,11 +253,96 @@ pub struct PodOptions {
     /// The labels of the nodes it may run on.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "texts")]
     pub node_selector: BTreeMap<String, String>,
+    /// The CPU and memory the container asks for and may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Resources>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<Volume>,
 }
 
 impl PodOptions {
+    /// What a debug container cannot take: it joins a pod that exists,
+    /// which has its service account, its node and its volumes already,
+    /// and Kubernetes gives it no resources of its own.
+    fn check_debug(&self) -> Result<(), String> {
+        let set = [
+            ("serviceAccount", self.service_account.is_some()),
+            ("nodeName", self.node_name.is_some()),
+            ("nodeSelector", !self.node_selector.is_empty()),
+            ("resources", self.resources.is_some()),
+            ("volumes", !self.volumes.is_empty()),
+        ];
+        match set.iter().find(|(_, set)| *set) {
+            Some((field, _)) => Err(format!(
+                "pod.{field} is for a temporary pod: a debug container joins a pod that exists, and takes only env \
+                 and envFrom"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// What is wrong with the resources and the volumes, if something is.
+    fn check_room(&self) -> Result<(), String> {
+        let empty = |text: &str| text.trim().is_empty();
+        // A text with `{{ }}` is known only when it runs.
+        let open = |text: &str| text.contains("{{");
+        if let Some(resources) = &self.resources {
+            for (list, amounts) in [("requests", &resources.requests), ("limits", &resources.limits)] {
+                for (name, amount) in amounts {
+                    if empty(name) {
+                        return Err(format!("pod.resources.{list} has an amount without a name"));
+                    }
+                    if !open(amount) && !is_quantity(amount) {
+                        return Err(format!(
+                            "pod.resources.{list}.{name} is {amount:?}, which is not a quantity: write it as \
+                             Kubernetes does, like 500m or 128Mi"
+                        ));
+                    }
+                }
+            }
+        }
+        let (mut names, mut paths) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for (at, volume) in self.volumes.iter().enumerate() {
+            let name = volume.name_at(at);
+            if !open(&name) && !is_label(&name) {
+                return Err(format!(
+                    "{name:?} is not a name for a volume: use lower case letters, digits and -, 63 at most"
+                ));
+            }
+            if !names.insert(name.clone()) {
+                return Err(format!("two volumes are named {name}"));
+            }
+            if !open(&volume.mount_path) && !volume.mount_path.starts_with('/') {
+                return Err(format!("mountPath of volume {name} must be a path from the root, like /data"));
+            }
+            if !paths.insert(volume.mount_path.trim_end_matches('/')) {
+                return Err(format!("two volumes are mounted at {}", volume.mount_path));
+            }
+            let sources = [
+                ("persistentVolumeClaim", volume.persistent_volume_claim.as_ref()),
+                ("configMap", volume.config_map.as_ref()),
+                ("secret", volume.secret.as_ref()),
+                ("hostPath", volume.host_path.as_ref()),
+            ];
+            let named = sources.iter().filter(|(_, source)| source.is_some()).count();
+            if named + usize::from(volume.empty_dir) != 1 {
+                return Err(format!(
+                    "volume {name} needs one of persistentVolumeClaim, configMap, secret, emptyDir and hostPath"
+                ));
+            }
+            if let Some((field, _)) = sources.iter().find(|(_, source)| source.is_some_and(|source| empty(source))) {
+                return Err(format!("{field} of volume {name} is empty"));
+            }
+            if volume.host_path.as_ref().is_some_and(|path| !open(path) && !path.starts_with('/')) {
+                return Err(format!("hostPath of volume {name} must be a path from the root, like /var/log"));
+            }
+        }
+        Ok(())
+    }
+
     /// What is wrong with them, if something is.
     fn check(&self) -> Result<(), String> {
+        self.check_room()?;
         let empty = |text: &str| text.trim().is_empty();
         if self.service_account.as_deref().is_some_and(empty) {
             return Err("pod.serviceAccount is empty: name a service account or leave it out".to_string());
@@ -256,6 +410,14 @@ impl PodOptions {
             texts.extend(from.secret_ref.iter().chain(&from.config_map_ref).map(|named| &named.name));
             texts.extend(&from.prefix);
         }
+        if let Some(resources) = &self.resources {
+            texts.extend(resources.requests.values().chain(resources.limits.values()));
+        }
+        for volume in &self.volumes {
+            texts.push(&volume.mount_path);
+            let sources = volume.persistent_volume_claim.iter().chain(&volume.config_map).chain(&volume.secret);
+            texts.extend(sources.chain(&volume.host_path).chain(&volume.sub_path).chain(&volume.name));
+        }
         texts
     }
 
@@ -293,13 +455,41 @@ impl PodOptions {
         for (label, value) in &self.node_selector {
             node_selector.insert(label.clone(), scope.render(value)?);
         }
-        Ok(Self {
+        let amounts = |amounts: &BTreeMap<String, String>| -> Result<BTreeMap<String, String>, String> {
+            amounts.iter().map(|(name, amount)| Ok((name.clone(), scope.render(amount)?))).collect()
+        };
+        let resources = match &self.resources {
+            Some(resources) => {
+                Some(Resources { requests: amounts(&resources.requests)?, limits: amounts(&resources.limits)? })
+            }
+            None => None,
+        };
+        let mut volumes = Vec::new();
+        for volume in &self.volumes {
+            volumes.push(Volume {
+                name: some(&volume.name)?,
+                mount_path: scope.render(&volume.mount_path)?,
+                read_only: volume.read_only,
+                sub_path: some(&volume.sub_path)?,
+                persistent_volume_claim: some(&volume.persistent_volume_claim)?,
+                config_map: some(&volume.config_map)?,
+                secret: some(&volume.secret)?,
+                empty_dir: volume.empty_dir,
+                host_path: some(&volume.host_path)?,
+            });
+        }
+        let rendered = Self {
             service_account: some(&self.service_account)?,
             env,
             env_from,
             node_name: some(&self.node_name)?,
             node_selector,
-        })
+            resources,
+            volumes,
+        };
+        // What was open while the file was read is known now.
+        rendered.check_room()?;
+        Ok(rendered)
     }
 }
 
@@ -434,6 +624,9 @@ pub struct Plan {
     /// The runs started together on several resources share this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    /// The resource it runs on, whole: what running it again needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<Target>,
 }
 
 impl Plan {
@@ -569,11 +762,16 @@ impl Automation {
             _ => {}
         }
         if let Some(options) = &self.pod_options {
-            if self.mode != Mode::Pod {
-                return Err(format!(
-                    "pod: is what a temporary pod gets, and this runs in mode {}: use mode pod or leave it out",
-                    self.mode.word()
-                ));
+            match self.mode {
+                Mode::Pod => {}
+                Mode::Debug => options.check_debug()?,
+                Mode::Local | Mode::Exec => {
+                    return Err(format!(
+                        "pod: is what a temporary pod or a debug container gets, and this runs in mode {}: use \
+                         mode pod or debug, or leave it out",
+                        self.mode.word()
+                    ));
+                }
             }
             options.check()?;
         }
@@ -768,6 +966,7 @@ impl Automation {
             record: None,
             pod_options,
             batch: None,
+            resource: target.cloned(),
         })
     }
 }
@@ -953,7 +1152,7 @@ pod:
         assert_eq!((plain.pod_options.as_ref(), plan.pod_options.as_ref()), (None, None));
         assert_eq!(plan.place(), "In a temporary pod of busybox in default");
         let json = serde_json::to_string(&plan).unwrap();
-        assert!(!json.contains("pod_options") && !json.contains("batch"), "{json}");
+        assert!(!json.contains("pod_options") && !json.contains("batch") && !json.contains("resource"), "{json}");
         // serviceAccountName, as Kubernetes calls it, is read too.
         let named = Automation::parse(
             "name: A\nmode: pod\nimage: busybox\ncommand: [true]\npod: { serviceAccountName: reader }\n",
@@ -991,16 +1190,117 @@ pod:
                 .contains("configMapRef of entry 2 of pod.envFrom needs a name")
         );
         // A field that does not exist, and a text that names nothing.
-        assert!(wrong("  volumes: []\n").contains("volumes"));
+        assert!(wrong("  tolerations: []\n").contains("tolerations"));
         assert!(wrong("  env: [{ name: A, value: '{{ params.x }}' }]\n").contains("no parameter named x"));
         assert!(wrong("  nodeName: '{{ resource.name }}'\n").contains("needs a resource"));
         // Only a temporary pod takes them.
         let exec = "name: A\nappliesTo: [Pod]\nmode: exec\ncommand: [true]\npod: { nodeName: n1 }\n";
         assert!(Automation::parse(exec).unwrap_err().contains("this runs in mode exec"));
+        // A debug container takes the environment, and nothing of the pod's.
+        let debug = |options: &str| {
+            Automation::parse(&format!(
+                "name: A\nappliesTo: [Pod]\nmode: debug\nimage: busybox\ncommand: [sh]\npod: {options}\n"
+            ))
+        };
+        let tools = debug("{ env: [{ name: A, value: x }], envFrom: [{ configMapRef: { name: c } }] }").unwrap();
+        assert_eq!(tools.pod_options.unwrap().env[0].value.as_deref(), Some("x"));
+        for field in ["serviceAccount: a", "nodeName: n", "nodeSelector: { a: b }", "resources: { limits: { cpu: 1 } }"]
+        {
+            let error = debug(&format!("{{ {field} }}")).unwrap_err();
+            assert!(error.contains("a debug container joins a pod that exists"), "{error}");
+        }
+        assert!(debug("{ volumes: [{ mountPath: /a, emptyDir: true }] }").unwrap_err().contains("pod.volumes is for"));
+        assert!(debug("{ env: [{ name: A }, { name: A }] }").unwrap_err().contains("two environment variables"));
         // A variable without a value is an empty one, as in Kubernetes.
         assert!(
             Automation::parse("name: A\nmode: pod\nimage: b\ncommand: [true]\npod: { env: [{ name: A }] }\n").is_ok()
         );
+    }
+
+    #[test]
+    fn a_temporary_pod_takes_resources_and_volumes() {
+        let automation = Automation::parse(
+            r#"
+name: Backup
+appliesTo: [StatefulSet]
+mode: pod
+image: restic/restic:0.17.3
+command: [restic, backup, /data]
+pod:
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { cpu: 1, memory: "{{ params.memory }}" }
+  volumes:
+    - mountPath: /data
+      readOnly: true
+      persistentVolumeClaim: "data-{{ resource.name }}-0"
+    - { name: settings, mountPath: /etc/restic, configMap: restic }
+    - { mountPath: /etc/keys, secret: restic-keys, subPath: repo }
+    - { mountPath: /scratch, emptyDir: true }
+    - { mountPath: /host/log, hostPath: /var/log }
+params:
+  - { name: memory, default: 1Gi }
+"#,
+        )
+        .unwrap();
+        assert_eq!(Automation::parse(&automation.to_yaml()).unwrap(), automation, "written and read, the same");
+        let options = automation.pod_options.as_ref().unwrap();
+        assert_eq!(options.resources.as_ref().unwrap().limits["cpu"], "1", "a number is text all the same");
+        let names: Vec<String> = options.volumes.iter().enumerate().map(|(at, volume)| volume.name_at(at)).collect();
+        assert_eq!(names, ["volume-1", "settings", "volume-3", "volume-4", "volume-5"]);
+
+        let set = Target {
+            kind: "StatefulSet".into(),
+            name: "db".into(),
+            namespace: Some("shop".into()),
+            ..Target::default()
+        };
+        let values: BTreeMap<String, String> = [("memory".to_string(), "2Gi".to_string())].into();
+        let plan = automation.plan(Some(&set), "lab", &values).unwrap();
+        let options = plan.pod_options.as_ref().unwrap();
+        assert_eq!(options.volumes[0].persistent_volume_claim.as_deref(), Some("data-db-0"));
+        assert_eq!(options.resources.as_ref().unwrap().limits["memory"], "2Gi");
+        assert_eq!(plan.resource.as_ref(), Some(&set), "the resource goes with the plan, for running it again");
+        // A value that is only known when it runs is checked then.
+        let values = [("memory".to_string(), "plenty".to_string())].into();
+        let error = automation.plan(Some(&set), "lab", &values).unwrap_err();
+        assert!(error.contains("pod.resources.limits.memory is \"plenty\", which is not a quantity"), "{error}");
+
+        let wrong = |options: &str| {
+            Automation::parse(&format!("name: A\nmode: pod\nimage: busybox\ncommand: [true]\npod:\n{options}"))
+                .unwrap_err()
+        };
+        assert!(wrong("  resources: { requests: { cpu: lots } }\n").contains("which is not a quantity"));
+        assert!(wrong("  resources: { limits: { '': 1 } }\n").contains("an amount without a name"));
+        assert!(wrong("  resources: { reserve: {} }\n").contains("reserve"));
+        assert!(wrong("  volumes: [{ mountPath: data, emptyDir: true }]\n").contains("must be a path from the root"));
+        assert!(wrong("  volumes: [{ mountPath: /data }]\n").contains("volume volume-1 needs one of"));
+        assert!(wrong("  volumes: [{ mountPath: /data, emptyDir: true, secret: s }]\n").contains("needs one of"));
+        assert!(
+            wrong("  volumes: [{ mountPath: /data, configMap: '' }]\n")
+                .contains("configMap of volume volume-1 is empty")
+        );
+        assert!(
+            wrong("  volumes: [{ mountPath: /data, hostPath: var/log }]\n").contains("hostPath of volume volume-1")
+        );
+        assert!(
+            wrong("  volumes: [{ name: My_Data, mountPath: /data, emptyDir: true }]\n")
+                .contains("not a name for a volume")
+        );
+        let twice = "  volumes: [{ mountPath: /data, emptyDir: true }, { mountPath: /data/, secret: s }]\n";
+        assert!(wrong(twice).contains("two volumes are mounted at /data/"));
+        let named =
+            "  volumes: [{ name: a, mountPath: /a, emptyDir: true }, { name: a, mountPath: /b, emptyDir: true }]\n";
+        assert!(wrong(named).contains("two volumes are named a"));
+        assert!(wrong("  volumes: [{ emptyDir: true }]\n").contains("mountPath"));
+        for (text, quantity) in
+            [("2", true), ("0.5", true), ("100m", true), ("128Mi", true), ("1e3", true), ("1G", true)]
+        {
+            assert_eq!(is_quantity(text), quantity, "{text}");
+        }
+        for text in ["", "Mi", "1 Gi", "1gb", "-1", "1.2.3"] {
+            assert!(!is_quantity(text), "{text}");
+        }
     }
 
     #[test]
@@ -1056,7 +1356,7 @@ command: ["dump", "{{ params.file }}", "{{ params.lines }}"]
         let page = include_str!("../../../docs/automations.md");
         let examples: Vec<&str> =
             page.split("```yaml\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
-        assert_eq!(examples.len(), 6);
+        assert_eq!(examples.len(), 8);
         for example in &examples {
             let automation = Automation::parse(example).unwrap_or_else(|error| panic!("{error}\n{example}"));
             // Each can be planned on what it applies to.

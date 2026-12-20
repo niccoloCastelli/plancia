@@ -106,10 +106,12 @@ Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
   cluster or for one, and copied between clusters with one action. They
   are in the menu of the rows they apply to; a run is a terminal, and
   every run is recorded with its values, its exit code and what it wrote.
-  With several rows selected an automation runs on each, four at a time,
-  each with its own output and state and one summary for all. A temporary
-  Pod can be given a service account, environment variables (also from a
-  Secret or a ConfigMap) and a node. The folder is
+  With several rows selected an automation runs on each, four at a time
+  (a setting), each with its own output and state and one summary for
+  all, and can be run again on the same resources. A temporary Pod can be
+  given a service account, environment variables (also from a Secret or a
+  ConfigMap), a node, resources and volumes; a debug container the
+  environment. The folder is
   `~/.config/plancia/automations/`, so it can be kept in Git; the format
   is in [docs/automations.md](docs/automations.md).
 

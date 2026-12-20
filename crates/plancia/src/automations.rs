@@ -104,6 +104,8 @@ pub struct Batch {
     order: u64,
     pub automation: String,
     pub started: i64,
+    /// The resources, whole: what running it again needs.
+    targets: Vec<Target>,
     pub items: Vec<Item>,
     /// Which run, which wait and how each ended.
     pub state: batch::Batch,
@@ -265,6 +267,9 @@ pub struct Automations {
     next_run: u64,
     /// The time the last record was named after: no two share a file.
     last_stamp: u128,
+    /// How many runs go at the same time when an automation is started
+    /// on several resources: what the settings say.
+    pub limit: usize,
 }
 
 /// How many lines of a recorded run are put on screen.
@@ -318,9 +323,21 @@ impl Automations {
             reread: 0,
             next_run: 1,
             last_stamp: 0,
+            limit: batch::CONCURRENCY,
         };
         automations.reload();
         automations
+    }
+
+    /// The settings say how many runs go at the same time. The batches
+    /// that run follow: with more room those that wait start now, with
+    /// less no new one starts until enough have ended.
+    pub fn set_limit(&mut self, limit: usize, now: i64) {
+        self.limit = batch::limit(limit);
+        for batch in &mut self.batches {
+            batch.state.set_limit(self.limit);
+        }
+        self.settle(now);
     }
 
     /// Read the folders and the history again.
@@ -542,6 +559,18 @@ impl Automations {
         Some((lines.next()?, lines.collect()))
     }
 
+    /// The automation of a batch and the resources it ran on, in their
+    /// order: those of this tab's batch, or those the history has a
+    /// record for.
+    fn batch_targets(&self, id: &str) -> (String, Vec<Target>) {
+        if let Some(batch) = self.batch(id) {
+            return (batch.automation.clone(), batch.targets.clone());
+        }
+        let records = || self.history.iter().rev().filter(|(_, record)| record.batch.as_deref() == Some(id));
+        let name = records().next().map(|(_, record)| record.automation.clone()).unwrap_or_default();
+        (name, records().filter_map(|(_, record)| record.resource.clone()).collect())
+    }
+
     /// The batch of this tab with this id.
     pub fn batch(&self, id: &str) -> Option<&Batch> {
         self.batches.iter().find(|batch| batch.id == id)
@@ -737,7 +766,7 @@ impl Automations {
         let order = self.next_run;
         self.next_run += 1;
         let id = format!("{}-{}-{order}", now_millis(), std::process::id());
-        let mut state = batch::Batch::new(targets.len(), batch::CONCURRENCY);
+        let mut state = batch::Batch::new(targets.len(), self.limit);
         let mut items = Vec::new();
         let plans = automation.plan_each(targets, &self.context, values, offered);
         for (index, (target, plan)) in targets.iter().zip(plans).enumerate() {
@@ -759,6 +788,7 @@ impl Automations {
             order,
             automation: automation.name.clone(),
             started: now,
+            targets: targets.to_vec(),
             items,
             state,
             told: false,
@@ -1008,19 +1038,35 @@ impl Automations {
                 self.settle(now);
             }
             Event::Again => {
-                let name = match (self.live(), self.past()) {
-                    (Some(run), _) => run.plan.automation.clone(),
-                    (None, Some(record)) => record.automation.clone(),
+                // What ran, and on what: the resources of a batch, the
+                // one of a run, or none.
+                let (name, targets, on_resource) = match (&self.shown, self.live(), self.past()) {
+                    (Some(Shown::Batch(id)), ..) => {
+                        let (name, targets) = self.batch_targets(id);
+                        (name, targets, true)
+                    }
+                    (_, Some(run), _) => {
+                        let resource = run.plan.resource.iter().cloned().collect();
+                        (run.plan.automation.clone(), resource, run.plan.target.is_some())
+                    }
+                    (_, None, Some(record)) => {
+                        let resource = record.resource.iter().cloned().collect();
+                        (record.automation.clone(), resource, record.target.is_some())
+                    }
                     _ => return Effect::None,
                 };
                 let found = self.entries.iter().find(|entry| entry.is_usable() && entry.name() == name);
-                match found.and_then(|entry| entry.automation.clone().ok()) {
-                    Some(automation) if automation.is_free() => return self.begin(automation, Vec::new(), now),
-                    Some(_) => {
-                        return self.fail(format!("{name} runs on a resource: start it from the resource's menu"), now);
-                    }
-                    None => return self.fail(format!("there is no automation named {name} any more"), now),
+                let Some(automation) = found.and_then(|entry| entry.automation.clone().ok()) else {
+                    return self.fail(format!("there is no automation named {name} any more"), now);
+                };
+                if on_resource && targets.is_empty() {
+                    // A run recorded before resources were kept whole.
+                    return self.fail(format!("{name} runs on a resource: start it from the resource's menu"), now);
                 }
+                if !targets.is_empty() && !automation.applies_to_all(&targets) {
+                    return self.fail(format!("{name} no longer runs on what it ran on then"), now);
+                }
+                return self.begin(automation, targets, now);
             }
             Event::DismissToast(id) => self.toasts.dismiss(id),
             Event::HoverToast(id, hovered) => self.toasts.hover(id, hovered, now),
@@ -1237,6 +1283,84 @@ command: [dump, \"{{ params.file }}\"]
         let targets: Vec<_> = lines[1..].iter().map(|line| line.target.clone().unwrap()).collect();
         assert_eq!(targets, (0..5).map(|at| format!("Pod shop/db-{at}")).collect::<Vec<_>>(), "in their order");
         assert!(lines[1..].iter().all(|line| line.kind == LineKind::Member && matches!(line.shown, Shown::Past(_))));
+    }
+
+    #[test]
+    fn a_batch_and_a_run_on_a_resource_run_again_on_the_same_resources() {
+        let (dir, mut model, runs) = library();
+        let targets: Vec<Target> = (0..3).map(|at| pod(&format!("db-{at}"), &["postgres"])).collect();
+        let _ = model.update(Event::RunOn("Dump".into(), targets.clone()), 10);
+        let _ = model.update(Event::Confirm, 10);
+        for target in ["Pod shop/db-0", "Pod shop/db-1", "Pod shop/db-2"] {
+            end(&mut model, target, 0);
+        }
+        // Again, from the head of the batch: the same resources, asked
+        // first like any run on several.
+        assert_eq!(model.update(Event::Again, 20), Effect::None);
+        let Some(Ask::Run { targets: asked, .. }) = &model.ask else { panic!("a question") };
+        assert_eq!(asked, &targets);
+        let _ = model.update(Event::Confirm, 20);
+        assert_eq!(model.batches.len(), 2);
+        assert_eq!(model.batches[1].state.summary().to_string(), "3 running");
+        let second = model.batches[1].id.clone();
+        let _ = model.update(Event::StopBatch(second), 21);
+
+        // Again, from one resource of it: that resource alone.
+        let first = model.batches[0].id.clone();
+        let _ = model.update(Event::Open(Shown::Batch(first.clone())), 22);
+        let (_, members) = model.shown_batch().unwrap();
+        let _ = model.update(Event::Open(members[1].shown.clone()), 22);
+        let _ = model.update(Event::Again, 22);
+        let Some(Ask::Run { targets: asked, .. }) = &model.ask else { panic!("a question: Dump has a parameter") };
+        assert_eq!(asked, &targets[1..2]);
+        let _ = model.update(Event::Cancel, 22);
+
+        // Another day the batch is in the history, and runs again from
+        // there on the resources it has a record for.
+        let mut again = Automations::open(Some(dir.path().join("automations")), Some(runs.clone()), "lab");
+        let _ = again.update(Event::Open(Shown::Batch(first)), 30);
+        let _ = again.update(Event::Again, 30);
+        let Some(Ask::Run { targets: asked, .. }) = &again.ask else { panic!("a question") };
+        assert_eq!(asked, &targets);
+        let _ = again.update(Event::Cancel, 30);
+
+        // A record from before resources were kept whole says where to start.
+        let old = runs.join("000000000000001-dump.json");
+        let mut record = history::list(&runs).pop().unwrap().1;
+        record.resource = None;
+        record.batch = None;
+        record.write(&old).unwrap();
+        again.reload();
+        let _ = again.update(Event::Open(Shown::Past(old)), 31);
+        let _ = again.update(Event::Again, 31);
+        assert!(again.ask.is_none());
+        let said = again.toasts.shown().last().unwrap().text.clone();
+        assert_eq!(said, "Dump runs on a resource: start it from the resource's menu.");
+    }
+
+    #[test]
+    fn the_settings_say_how_many_run_at_a_time() {
+        let (_dir, mut model, _runs) = library();
+        assert_eq!(model.limit, 4, "the default");
+        model.set_limit(2, 10);
+        let targets: Vec<Target> = (0..6).map(|at| pod(&format!("db-{at}"), &["postgres"])).collect();
+        let _ = model.update(Event::RunOn("Dump".into(), targets), 10);
+        let _ = model.update(Event::Confirm, 10);
+        assert_eq!(running(&model), ["Pod shop/db-0", "Pod shop/db-1"]);
+        // Changed while it runs: more start at once.
+        model.set_limit(5, 11);
+        assert_eq!(running(&model).len(), 5);
+        // Fewer: what runs goes on, and the last waits until there is room.
+        model.set_limit(1, 12);
+        end(&mut model, "Pod shop/db-0", 0);
+        assert_eq!(running(&model).len(), 4);
+        assert_eq!(model.batches[0].state.summary().to_string(), "1 succeeded, 4 running, 1 waiting");
+        // A number out of range is brought within it.
+        model.set_limit(0, 13);
+        assert_eq!(model.limit, 1);
+        model.set_limit(500, 13);
+        assert_eq!(model.limit, batch::MOST);
+        assert_eq!(model.batches[0].state.summary().to_string(), "1 succeeded, 5 running");
     }
 
     #[test]

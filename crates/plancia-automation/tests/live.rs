@@ -190,6 +190,102 @@ pod:
     let left = pods.list(&ListParams::default().labels("plancia.dev/automation=live-missing")).await.unwrap();
     assert!(left.items.iter().all(|pod| pod.metadata.deletion_timestamp.is_some()), "the pod is removed");
 
+    // Resources and volumes: the files of the ConfigMap and of the
+    // Secret are where the automation says, an empty folder can be
+    // written to, and the container has its limit.
+    let yaml = format!(
+        r#"
+name: Live volumes
+mode: pod
+image: busybox:1.36
+command: 'cat /etc/app/level /etc/keys/password; echo; touch /scratch/x && ls /scratch; touch /etc/app/x 2>/dev/null || echo read-only; ls /host | head -n 1; sleep 4'
+pod:
+  resources:
+    requests: {{ cpu: 10m, memory: 16Mi }}
+    limits: {{ memory: 64Mi }}
+  volumes:
+    - {{ name: settings, mountPath: /etc/app, readOnly: true, configMap: {NAME} }}
+    - {{ mountPath: /etc/keys, secret: {NAME} }}
+    - {{ mountPath: /scratch, emptyDir: true }}
+    - {{ mountPath: /host, hostPath: /etc/rancher, readOnly: true }}
+"#
+    );
+    let plan = Automation::parse(&yaml).expect("an automation").plan(None, &context, &BTreeMap::new()).unwrap();
+    let seen = async {
+        for _ in 0..240 {
+            let found = pods.list(&ListParams::default().labels("plancia.dev/automation=live-volumes")).await.unwrap();
+            let running = found
+                .items
+                .into_iter()
+                .find(|pod| pod.status.as_ref().and_then(|status| status.phase.as_deref()) == Some("Running"));
+            if let Some(spec) = running.and_then(|pod| pod.spec) {
+                return spec.containers[0].resources.clone().unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        panic!("the pod never ran");
+    };
+    let ((written, code), resources) = tokio::join!(finish(client, &plan), seen);
+    let lines: Vec<&str> = written.lines().map(str::trim).collect();
+    assert_eq!(lines[..3], ["debugs3cret", "x", "read-only"], "{written}");
+    assert!(!lines[3].is_empty(), "the node's folder is there: {written}");
+    assert_eq!(code, 0);
+    assert_eq!(resources.limits.unwrap()["memory"].0, "64Mi");
+    assert_eq!(resources.requests.unwrap()["cpu"].0, "10m");
+
+    // A debug container gets its environment, from the file and from
+    // the Secret and the ConfigMap.
+    const HOST: &str = "plancia-live-debugged";
+    let _ = pods.delete(HOST, &DeleteParams::default().grace_period(0)).await;
+    for _ in 0..60 {
+        if pods.get_opt(HOST).await.expect("a get").is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let host = serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": HOST},
+        "spec": {"containers": [{"name": "main", "image": "busybox:1.36", "command": ["sleep", "3600"]}]},
+    });
+    pods.create(&post, &made(host)).await.expect("the pod to debug");
+    for _ in 0..240 {
+        let phase = pods.get(HOST).await.unwrap().status.and_then(|status| status.phase);
+        if phase.as_deref() == Some("Running") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let yaml = format!(
+        r#"
+name: Live debug environment
+appliesTo: [Pod]
+mode: debug
+image: busybox:1.36
+command: 'echo "$WHO|$PASSWORD|$CFG_REGION"; exit 7'
+pod:
+  env:
+    - {{ name: WHO, value: "{{{{ resource.name }}}}" }}
+    - name: PASSWORD
+      valueFrom: {{ secretKeyRef: {{ name: {NAME}, key: password }} }}
+  envFrom:
+    - configMapRef: {{ name: {NAME} }}
+      prefix: CFG_
+"#
+    );
+    let target = Target {
+        kind: "Pod".into(),
+        name: HOST.into(),
+        namespace: Some("default".into()),
+        containers: vec!["main".into()],
+        ..Target::default()
+    };
+    let plan =
+        Automation::parse(&yaml).expect("an automation").plan(Some(&target), &context, &BTreeMap::new()).unwrap();
+    let (written, code) = finish(client, &plan).await;
+    assert_eq!(written.trim(), format!("{HOST}|s3cret|eu"), "{written}");
+    assert_eq!(code, 7);
+    let _ = pods.delete(HOST, &DeleteParams::default().grace_period(0)).await;
+
     let _ = accounts.delete(NAME, &DeleteParams::default()).await;
     let _ = secrets.delete(NAME, &DeleteParams::default()).await;
     let _ = maps.delete(NAME, &DeleteParams::default()).await;

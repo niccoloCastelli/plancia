@@ -233,6 +233,10 @@ pub struct Settings {
     /// How large everything in the window is drawn, in percent of the
     /// normal size. The same for every cluster.
     pub zoom: u16,
+    /// How many runs go at the same time when an automation is started
+    /// on several resources. The same for every cluster.
+    #[serde(rename = "automation-runs")]
+    pub automation_runs: u16,
     /// Kubeconfig files added in the app, read after the default ones.
     pub kubeconfigs: Vec<PathBuf>,
     pub favourites: Vec<Favourite>,
@@ -270,6 +274,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             dock_height: 280,
             zoom: 100,
+            automation_runs: 4,
             kubeconfigs: Vec::new(),
             favourites: Vec::new(),
             clusters: Vec::new(),

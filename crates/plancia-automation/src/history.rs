@@ -43,6 +43,9 @@ pub struct Record {
     /// The runs started together on several resources share this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    /// The resource it ran on, whole: what running it again needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<crate::Target>,
 }
 
 impl Record {
@@ -61,6 +64,7 @@ impl Record {
             error: None,
             output: String::new(),
             batch: plan.batch.clone(),
+            resource: plan.resource.clone(),
         }
     }
 

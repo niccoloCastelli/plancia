@@ -537,9 +537,21 @@ impl App {
                 plancia_core::TitleBar::System => "Drawn by the desktop",
             },
         ));
+        // How many runs of an automation go at the same time.
+        let chosen = plancia_automation::batch::limit(usize::from(self.settings.automation_runs));
+        let choice =
+            |label: &'static str, runs: u16| (label, usize::from(runs) == chosen, Message::SetAutomationRuns(runs));
+        let runs =
+            detail::segmented(t, [choice("1", 1), choice("2", 2), choice("4", 4), choice("8", 8), choice("16", 16)]);
+        let runs_explain = format!(
+            "An automation started on several resources runs on {chosen} at a time; the others wait for one to \
+             end. Each run is a process here and a command or a pod in the cluster."
+        );
+        let automations = column![row![runs], widget::muted(t, runs_explain)].spacing(SPACE_3);
         let mut body = column![
             detail::section(t, "Theme", theme),
             detail::section(t, "Kubeconfig files", column![widget::muted(t, explain), files, add].spacing(SPACE_3)),
+            detail::section(t, "Automations", automations),
         ]
         .spacing(SPACE_4);
         if let Some(hidden) = self.hidden_clusters() {

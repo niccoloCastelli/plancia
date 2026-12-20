@@ -8,10 +8,24 @@
 
 use std::fmt;
 
-/// How many runs of a batch go at the same time. Each is a process, a
-/// terminal and a connection to the cluster, and a run in the cluster is
-/// a pod or an exec the API server carries.
+/// How many runs of a batch go at the same time unless the settings say
+/// otherwise. Each is a process, a terminal and a connection to the
+/// cluster, and a run in the cluster is a pod or an exec the API server
+/// carries.
 pub const CONCURRENCY: usize = 4;
+
+/// The most runs of a batch that the settings can let go at the same
+/// time.
+pub const MOST: usize = 16;
+
+/// The choices the settings offer.
+pub const CHOICES: [usize; 5] = [1, 2, 4, 8, 16];
+
+/// What a number of runs at a time from the settings comes to: at least
+/// one, [`MOST`] at most.
+pub fn limit(wanted: usize) -> usize {
+    wanted.clamp(1, MOST)
+}
 
 /// Where the run on one resource stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +69,17 @@ impl Batch {
     /// least) may go at the same time.
     pub fn new(count: usize, limit: usize) -> Self {
         Self { states: vec![State::Waiting; count], limit: limit.max(1) }
+    }
+
+    /// Let this many run at the same time from now on. Runs that go on
+    /// are not stopped by a smaller number: no new one starts until
+    /// there is room again.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.max(1);
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     pub fn len(&self) -> usize {
@@ -267,6 +292,28 @@ mod tests {
         batch.finish(9, true);
         batch.stop(9);
         assert_eq!(batch.state(9), None);
+    }
+
+    #[test]
+    fn the_number_at_a_time_can_change_while_a_batch_runs() {
+        let mut batch = Batch::new(8, 2);
+        assert_eq!(started(&mut batch), [0, 1]);
+        // More room: more start at once.
+        batch.set_limit(4);
+        assert_eq!(started(&mut batch), [2, 3]);
+        // Less room: what runs goes on, and nothing starts until two of
+        // the four have ended.
+        batch.set_limit(1);
+        assert_eq!(batch.limit(), 1);
+        batch.finish(0, true);
+        batch.finish(1, true);
+        batch.finish(2, true);
+        assert_eq!(started(&mut batch), [] as [usize; 0], "one still runs");
+        batch.finish(3, true);
+        assert_eq!(started(&mut batch), [4]);
+        // What the settings hold is brought within what can be chosen.
+        assert_eq!((limit(0), limit(3), limit(400)), (1, 3, MOST));
+        assert!(CHOICES.contains(&CONCURRENCY) && CHOICES.iter().all(|choice| limit(*choice) == *choice));
     }
 
     #[test]

@@ -248,6 +248,22 @@ fn the_dock_height_is_remembered() {
 }
 
 #[test]
+fn the_number_of_automation_runs_at_a_time_is_remembered() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.automation_runs, 4);
+    settings.automation_runs = 8;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("automation-runs = 8"), "{text}");
+    assert_eq!(Settings::load(&path).settings.automation_runs, 8);
+    // A file from before the setting existed gets the default.
+    std::fs::write(&path, "theme = \"light\"\n").unwrap();
+    assert_eq!(Settings::load(&path).settings.automation_runs, 4);
+}
+
+#[test]
 fn sidebar_width_and_collapse_are_remembered() {
     let mut settings = Settings::default();
     assert_eq!((settings.sidebar_width, settings.sidebar_collapsed), (208, false));

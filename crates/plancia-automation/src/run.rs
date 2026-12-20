@@ -34,6 +34,22 @@ const START_TIMEOUT: Duration = Duration::from_secs(180);
 const HOPELESS: [&str; 5] =
     ["ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError"];
 
+/// What the kubelet says while it cannot read a Secret or a ConfigMap of
+/// a pod yet. It happens to a pod that names one another pod named a
+/// moment ago (a run started again, the runs of a batch): the kubelet is
+/// refused until the API server knows the new pod may read it, and asks
+/// again after a pause that grows to half a minute. It passes by itself.
+const NOT_YET: &str = "failed to sync";
+
+/// How long the kubelet is given to read them.
+const PATIENCE: Duration = Duration::from_secs(75);
+
+/// Whether a container that waits for `reason` will not start: at once
+/// for what waiting does not mend, after [`PATIENCE`] for what it does.
+fn gives_up(reason: &str, message: &str, lasted: Duration) -> bool {
+    HOPELESS.contains(&reason) && (!message.contains(NOT_YET) || lasted >= PATIENCE)
+}
+
 /// A command running in the cluster.
 pub struct Remote {
     /// What is typed goes here, when the plan is interactive.
@@ -118,6 +134,8 @@ fn status_of<'a>(pod: &'a Pod, container: &str, ephemeral: bool) -> Option<&'a C
 /// Wait until a container runs or has ended. `Err` when it cannot start.
 async fn started(api: &Api<Pod>, pod: &str, container: &str, ephemeral: bool) -> Result<(), String> {
     let wait = async {
+        // Since when the kubelet says it cannot read the pod's Secrets yet.
+        let mut stuck: Option<tokio::time::Instant> = None;
         loop {
             let found = api.get(pod).await.map_err(|err| err.to_string())?;
             let phase = found.status.as_ref().and_then(|status| status.phase.clone()).unwrap_or_default();
@@ -127,8 +145,12 @@ async fn started(api: &Api<Pod>, pod: &str, container: &str, ephemeral: bool) ->
                 }
                 Some(ContainerState { waiting: Some(waiting), .. }) => {
                     let reason = waiting.reason.clone().unwrap_or_default();
-                    if HOPELESS.contains(&reason.as_str()) {
-                        let message = waiting.message.clone().unwrap_or_default();
+                    let message = waiting.message.clone().unwrap_or_default();
+                    if !message.contains(NOT_YET) {
+                        stuck = None;
+                    }
+                    let since = *stuck.get_or_insert_with(tokio::time::Instant::now);
+                    if gives_up(&reason, &message, since.elapsed()) {
                         return Err(format!("the container cannot start: {reason} {message}").trim().to_string());
                     }
                 }
@@ -211,32 +233,73 @@ pub fn pod_manifest(plan: &Plan) -> serde_json::Value {
         if !options.node_selector.is_empty() {
             spec["nodeSelector"] = json!(options.node_selector);
         }
-        // The variables are written as Kubernetes reads them.
-        let container = &mut spec["containers"][0];
-        if !options.env.is_empty() {
-            container["env"] = json!(options.env);
+        // A volume is two things in a Pod: what it is, and where the
+        // container finds it.
+        let (mut volumes, mut mounts) = (Vec::new(), Vec::new());
+        for (at, volume) in options.volumes.iter().enumerate() {
+            let name = volume.name_at(at);
+            let mut source = json!({"name": name});
+            if let Some(claim) = &volume.persistent_volume_claim {
+                source["persistentVolumeClaim"] = json!({"claimName": claim, "readOnly": volume.read_only});
+            } else if let Some(map) = &volume.config_map {
+                source["configMap"] = json!({"name": map});
+            } else if let Some(secret) = &volume.secret {
+                source["secret"] = json!({"secretName": secret});
+            } else if let Some(path) = &volume.host_path {
+                source["hostPath"] = json!({"path": path});
+            } else {
+                source["emptyDir"] = json!({});
+            }
+            volumes.push(source);
+            let mut mount = json!({"name": name, "mountPath": volume.mount_path});
+            if volume.read_only {
+                mount["readOnly"] = json!(true);
+            }
+            if let Some(sub_path) = &volume.sub_path {
+                mount["subPath"] = json!(sub_path);
+            }
+            mounts.push(mount);
         }
-        if !options.env_from.is_empty() {
-            container["envFrom"] = json!(options.env_from);
+        if !volumes.is_empty() {
+            spec["volumes"] = json!(volumes);
+        }
+        let container = &mut spec["containers"][0];
+        environment(container, options);
+        if let Some(resources) = &options.resources {
+            container["resources"] = json!(resources);
+        }
+        if !mounts.is_empty() {
+            container["volumeMounts"] = json!(mounts);
         }
     }
     manifest
 }
 
+/// Give a container the variables of the automation, written as
+/// Kubernetes reads them.
+fn environment(container: &mut serde_json::Value, options: &crate::PodOptions) {
+    if !options.env.is_empty() {
+        container["env"] = json!(options.env);
+    }
+    if !options.env_from.is_empty() {
+        container["envFrom"] = json!(options.env_from);
+    }
+}
+
 /// The patch that adds the debug container of a plan to its pod.
 pub fn debug_patch(plan: &Plan, name: &str) -> serde_json::Value {
-    json!({
-        "spec": {
-            "ephemeralContainers": [{
-                "name": name,
-                "image": plan.image,
-                "command": plan.command,
-                "stdin": plan.interactive,
-                "tty": plan.interactive,
-                "targetContainerName": plan.container,
-            }],
-        },
-    })
+    let mut container = json!({
+        "name": name,
+        "image": plan.image,
+        "command": plan.command,
+        "stdin": plan.interactive,
+        "tty": plan.interactive,
+        "targetContainerName": plan.container,
+    });
+    if let Some(options) = &plan.pod_options {
+        environment(&mut container, options);
+    }
+    json!({"spec": {"ephemeralContainers": [container]}})
 }
 
 /// Start what a plan says in the cluster. `say` is told what happens
@@ -465,6 +528,104 @@ pod:
         let from = main.env_from.as_ref().unwrap();
         assert_eq!(from[0].secret_ref.as_ref().unwrap().name, "migrate-secrets");
         assert_eq!(from[1].prefix.as_deref(), Some("APP_"));
+    }
+
+    #[test]
+    fn the_pod_gets_its_resources_and_volumes_and_a_debug_container_its_environment() {
+        let automation = Automation::parse(
+            r#"
+name: Backup
+mode: pod
+image: busybox:1.36
+command: [ls, /data]
+pod:
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  volumes:
+    - { mountPath: /data, readOnly: true, persistentVolumeClaim: data-db-0 }
+    - { name: settings, mountPath: /etc/app, configMap: app }
+    - { mountPath: /etc/keys, secret: keys, subPath: repo }
+    - { mountPath: /scratch, emptyDir: true }
+    - { mountPath: /host/log, hostPath: /var/log }
+"#,
+        )
+        .unwrap();
+        let manifest = pod_manifest(&automation.plan(None, "lab", &BTreeMap::new()).unwrap());
+        let spec = &manifest["spec"];
+        assert_eq!(
+            spec["volumes"],
+            json!([
+                {"name": "volume-1", "persistentVolumeClaim": {"claimName": "data-db-0", "readOnly": true}},
+                {"name": "settings", "configMap": {"name": "app"}},
+                {"name": "volume-3", "secret": {"secretName": "keys"}},
+                {"name": "volume-4", "emptyDir": {}},
+                {"name": "volume-5", "hostPath": {"path": "/var/log"}},
+            ])
+        );
+        let container = &spec["containers"][0];
+        assert_eq!(
+            container["volumeMounts"],
+            json!([
+                {"name": "volume-1", "mountPath": "/data", "readOnly": true},
+                {"name": "settings", "mountPath": "/etc/app"},
+                {"name": "volume-3", "mountPath": "/etc/keys", "subPath": "repo"},
+                {"name": "volume-4", "mountPath": "/scratch"},
+                {"name": "volume-5", "mountPath": "/host/log"},
+            ])
+        );
+        assert_eq!(
+            container["resources"],
+            json!({"requests": {"cpu": "250m", "memory": "256Mi"}, "limits": {"memory": "1Gi"}})
+        );
+        let typed: Pod = serde_json::from_value(manifest).unwrap();
+        let spec = typed.spec.unwrap();
+        assert_eq!(spec.volumes.as_ref().unwrap()[2].secret.as_ref().unwrap().secret_name.as_deref(), Some("keys"));
+        let limits = spec.containers[0].resources.as_ref().unwrap().limits.as_ref().unwrap();
+        assert_eq!(limits["memory"].0, "1Gi");
+
+        // A debug container gets the variables, and nothing else is added.
+        let debug = Automation::parse(
+            r#"
+name: Tools
+appliesTo: [Pod]
+mode: debug
+image: busybox
+command: [env]
+pod:
+  env:
+    - { name: TARGET, value: "{{ resource.name }}" }
+    - name: PASSWORD
+      valueFrom: { secretKeyRef: { name: db, key: password } }
+  envFrom:
+    - configMapRef: { name: tools }
+"#,
+        )
+        .unwrap();
+        let target =
+            Target { kind: "Pod".into(), name: "web-1".into(), containers: vec!["web".into()], ..Target::default() };
+        let patch = debug_patch(&debug.plan(Some(&target), "lab", &BTreeMap::new()).unwrap(), "plancia-debug-1");
+        let added = &patch["spec"]["ephemeralContainers"][0];
+        assert_eq!(added["env"][0], json!({"name": "TARGET", "value": "web-1"}));
+        assert_eq!(added["env"][1]["valueFrom"]["secretKeyRef"]["key"], "password");
+        assert_eq!(added["envFrom"], json!([{"configMapRef": {"name": "tools"}}]));
+        assert_eq!(added.as_object().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_kubelet_that_cannot_read_the_secret_yet_is_given_time() {
+        // What waiting does not mend is given up at once.
+        assert!(gives_up("ErrImagePull", "", Duration::ZERO));
+        assert!(gives_up("CreateContainerConfigError", "secret \"db\" not found", Duration::ZERO));
+        assert!(gives_up("CreateContainerConfigError", "couldn't find key password in Secret shop/db", Duration::ZERO));
+        // The kubelet still reads the pod's Secret or ConfigMap: not yet.
+        let not_yet = "failed to sync secret cache: timed out waiting for the condition";
+        assert!(!gives_up("CreateContainerConfigError", not_yet, Duration::from_secs(40)));
+        assert!(gives_up("CreateContainerConfigError", not_yet, PATIENCE));
+        let map = "failed to sync configmap cache: timed out waiting for the condition";
+        assert!(!gives_up("CreateContainerConfigError", map, Duration::ZERO));
+        // Being made is not a reason to give up, however long.
+        assert!(!gives_up("ContainerCreating", "", Duration::from_secs(120)));
     }
 
     #[test]

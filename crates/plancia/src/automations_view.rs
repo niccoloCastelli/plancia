@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, responsive, row, scrollable, stack, text};
 use iced::{Alignment, Element, Length, Padding};
-use plancia_automation::batch::{self, State};
+use plancia_automation::batch::State;
 use plancia_automation::library::{Entry, Scope};
 use plancia_automation::{Input, ParamType, Target};
 use plancia_core::object::age;
@@ -447,7 +447,7 @@ impl App {
                 }
                 (_, State::Waiting) => widget::muted(
                     t,
-                    format!("It waits for its turn: {} run at a time. It starts when one ends.", batch::CONCURRENCY),
+                    format!("It waits for its turn: {} run at a time. It starts when one ends.", batch.state.limit()),
                 ),
                 _ => widget::muted(t, "It was given up before it started."),
             };
@@ -529,15 +529,19 @@ impl App {
             plancia_ui::status::status(t, run_status(head.state), word),
             Space::new().width(Length::Fill),
             stop,
+            widget::labelled_button(
+                t,
+                Icon::by_name("rotate-cw"),
+                "Run again",
+                Btn::Secondary,
+                (!running).then(|| send(Event::Again)),
+            ),
         ]
         .spacing(SPACE_3)
         .align_y(Alignment::Center);
         let mut said = format!("On {} resources: {}.", members.len(), head.outcome);
         if running {
-            said.push_str(&format!(
-                " Up to {} run at a time; one that fails does not stop the others.",
-                batch::CONCURRENCY
-            ));
+            said.push_str(&format!(" Up to {} run at a time; one that fails does not stop the others.", model.limit));
         }
         let lines = column(members.into_iter().map(|line| {
             let target =
@@ -678,8 +682,7 @@ impl App {
                     body = body.push(widget::banner(t, Banner::Warning, said, None));
                 }
                 if several {
-                    let said =
-                        format!("Up to {} run at a time. One that fails does not stop the others.", batch::CONCURRENCY);
+                    let said = format!("Up to {} run at a time. One that fails does not stop the others.", model.limit);
                     body = body.push(widget::muted(t, said));
                 }
                 let run = preview.is_ok().then(|| send(Event::Confirm));

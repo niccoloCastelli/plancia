@@ -247,6 +247,9 @@ pub enum Message {
     Tick,
     CycleAppearance,
     SetAppearance(Appearance),
+    /// How many runs go at the same time when an automation is started
+    /// on several resources.
+    SetAutomationRuns(u16),
     SystemDark(bool),
     /// Open the title-bar menu at this index, or close the open one.
     Menu(Option<usize>),
@@ -1123,6 +1126,14 @@ impl App {
                 self.set_appearance(next)
             }
             Message::SetAppearance(appearance) => self.set_appearance(appearance),
+            Message::SetAutomationRuns(runs) => {
+                self.settings.automation_runs = runs;
+                let now = self.now;
+                for tab in &mut self.tabs {
+                    tab.automations.set_limit(usize::from(runs), now);
+                }
+                self.save_settings()
+            }
             Message::Menu(open) => {
                 self.rail_menu = None;
                 self.menu = if self.menu == open { None } else { open };
@@ -1250,7 +1261,8 @@ impl App {
             .iter()
             .map(|(kind, kept)| (kind.clone(), crate::browser::ColumnLayout::from_settings(kept)))
             .collect();
-        let automations = crate::automations::Automations::open(self.automations_dir(), self.runs_dir(), &context);
+        let mut automations = crate::automations::Automations::open(self.automations_dir(), self.runs_dir(), &context);
+        automations.set_limit(usize::from(self.settings.automation_runs), self.now);
         browser.recipes = automations.recipes();
         self.tabs.push(ClusterTab {
             id,

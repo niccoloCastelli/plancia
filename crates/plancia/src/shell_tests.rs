@@ -435,6 +435,26 @@ fn the_cluster_menu_acts_on_the_cluster_on_screen() {
 
 /// In a dialog Left and Right move between the buttons of its bottom row;
 /// focus starts on Close, so Enter closes unless the user moved.
+/// Settings says how many runs of an automation go at the same time:
+/// the choice reaches the open clusters and the next ones.
+#[test]
+fn the_settings_choose_how_many_automation_runs_go_at_a_time() {
+    let runtime = Runtime::new().unwrap();
+    let (_server, mut app, id) = connected(&runtime);
+    assert_eq!((app.settings.automation_runs, app.tab(id).unwrap().automations.limit), (4, 4));
+    let _ = app.update(Message::ShowDialog(Some(crate::app::Dialog::Settings)));
+    assert!(shows(&app, "Automations"));
+    assert!(shows(
+        &app,
+        "An automation started on several resources runs on 4 at a time; the others wait for one to end. Each run is a process here and a command or a pod in the cluster."
+    ));
+    drive(&mut app, |ui| ui.click("8").map(drop));
+    assert_eq!((app.settings.automation_runs, app.tab(id).unwrap().automations.limit), (8, 8));
+    // A number written by hand in the file is brought within range.
+    let _ = app.update(Message::SetAutomationRuns(400));
+    assert_eq!(app.tab(id).unwrap().automations.limit, 16);
+}
+
 #[test]
 fn dialog_buttons_are_walked_with_the_keyboard() {
     let mut app = app_with(&["first.yaml"]);
