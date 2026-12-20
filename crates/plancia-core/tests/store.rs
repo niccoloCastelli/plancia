@@ -369,3 +369,39 @@ async fn five_thousand_pods_load_and_stay_live() {
     server.delete("pods", Some("shop"), sample_pod(0)["metadata"]["name"].as_str().unwrap());
     mirror.until("the deletion", |m| m.len(&pods) == 4999).await;
 }
+
+/// Prometheus is found among the Services and asked through the API
+/// server; an address the user gives is asked directly.
+#[tokio::test]
+async fn prometheus_is_found_and_gives_a_day_of_history() {
+    use plancia_core::prometheus::{Source, Subject, latest_and_peak};
+    let server = FakeApiServer::start(Behaviour::default().with_prometheus("monitoring", "kps-prometheus")).await;
+    let session = connect(&server).await;
+    let source = session.find_prometheus().await.unwrap().expect("a Prometheus");
+    assert_eq!(source.label(), "monitoring/kps-prometheus:9090");
+
+    let now = 1_800_000_000;
+    let usage = session.usage_history(&source, &Subject::Cluster, 24, now).await.unwrap();
+    assert_eq!(usage.span(), 24 * 3600, "a whole day");
+    assert_eq!(usage.cpu.len(), 289, "a reading every five minutes");
+    assert_eq!(usage.cpu.last().unwrap().0, now);
+    let (latest, peak) = latest_and_peak(&usage.memory).unwrap();
+    assert!(latest == peak && latest > 1e9, "memory grew to {latest}");
+    assert!(server.requests().iter().any(|request| {
+        request.starts_with("GET /api/v1/namespaces/monitoring/services/kps-prometheus:9090/proxy/api/v1/query_range?")
+    }));
+
+    // Nothing matches: an empty history. A refusal: Prometheus's words.
+    let nobody = Subject::Pod(ObjKey::new(Some("shop"), "nothing-here"));
+    assert!(session.usage_history(&source, &nobody, 24, now).await.unwrap().is_empty());
+    let refused = session.prometheus_range(&source, "refused(", now - 60, now, 15).await.unwrap_err();
+    assert_eq!(refused, "parse error");
+    // Where it is not, that is said.
+    let elsewhere = Source::parse("monitoring/other:9090").unwrap();
+    let missing = session.prometheus_range(&elsewhere, "up", now - 60, now, 15).await.unwrap_err();
+    assert_eq!(missing, "Prometheus is not where it was looked for");
+
+    // A cluster without one finds none.
+    let bare = FakeApiServer::start(Behaviour::default()).await;
+    assert_eq!(connect(&bare).await.find_prometheus().await.unwrap(), None);
+}

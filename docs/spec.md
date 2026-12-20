@@ -218,7 +218,7 @@ Development runs in ten milestones, each ending in something usable and each wit
 
 ### Status
 
-M0 to M7 are done (20 December 2026). M8 is next.
+M0 to M8 are done (20 December 2026). M9, the 1.0 release, is next.
 
 ### Decisions made in M1
 
@@ -322,6 +322,17 @@ M0 to M7 are done (20 December 2026). M8 is next.
 - **The Automations section** has the library (name, how it runs, on what, where it is available, description) and the runs. An automation opens in a side panel as YAML that is checked while it is typed, with Run (for those that need no resource), Save, Copy to (every cluster, or one cluster of the catalog), Copy YAML and Delete. New starts from a template; Paste makes one from YAML on the clipboard. Automations that apply to a resource are in the menu of its row, after the operations.
 - **Tests.** The format, the folders, the history and the kubeconfig copy are unit tests; the app's part is tested against the fake API server (which runs nothing); the three ways of running in a cluster are in `crates/plancia-automation/tests/live.rs` against a real one when `PLANCIA_LIVE_CONTEXT` is set.
 - **Not in M7.** The command palette does not exist yet (Ctrl+K is reserved for it), so automations are not in it; they will be when it is built in M9. Automations run on one resource, not on a selection of several. A temporary pod takes only an image and a command: no service account, node, volumes or environment yet.
+
+### Decisions made in M8
+
+- **Prometheus is reached through the API server**, not through a port-forward as first planned: a range query goes to `/api/v1/namespaces/<namespace>/services/<name>:<port>/proxy/...`, the road `kubectl proxy` takes. Nothing listens on this computer, there is no forward to keep alive, and the access is what the kubeconfig gives (`get` on `services/proxy`). An address the user gives is asked directly instead.
+- **Finding it.** When a cluster connects, its Services are listed once and the likeliest Prometheus is taken: by the label `app.kubernetes.io/name: prometheus` (or the older `app: prometheus`), or by name (`prometheus`, `prometheus-...`, `...-prometheus`), on port 9090 or a port named `http-web`, `web` or `http`, a Service with an address of its own before the operator's headless one. Operators, exporters, Alertmanager and the like are left out.
+- **Saying where it is.** The settings of a cluster have a Prometheus field, kept for the cluster in `settings.toml`: empty to look for it, an address (`https://...`), a Service as `namespace/name:port`, or `off`. The dialog says what is in use, or that none was found. An address is asked without credentials; one that needs a login is not supported yet.
+- **What is asked.** Only `query_range`, for CPU as `sum(rate(container_cpu_usage_seconds_total{...}[5m]))` and memory as `sum(container_memory_working_set_bytes{...})`, which come from the kubelet's cAdvisor and are in every usual set-up. The matchers select the cluster (all containers), a node (by the `node` label, or `instance` where the set-up has no `node`), a pod (namespace and name), or the pods of a Deployment, StatefulSet, DaemonSet, ReplicaSet or Job (by the names the controller gives its pods). A day is read as 288 readings, one every five minutes. A Prometheus that has only just started has almost nothing at that step, so the last hour is read instead.
+- **Where it shows.** On the cluster page the sparklines under the CPU and memory gauges are the last 24 hours from Prometheus, drawn to their own peak, and the card says so; they are read again every five minutes. In the side panel of a Node, a Pod or a workload a Usage section shows the day of CPU and memory with the latest value and the peak. Without Prometheus the page keeps the readings of metrics-server it collects while it shows, as in M4, and the panels have no such section.
+- **Failures are said where the history would be**: Prometheus's own words when it refuses a query, that it is not where it was looked for, or that the cluster does not allow the road through the API server.
+- **Tests.** The fake API server answers range queries sent to a Service, with a full day of readings, for the app's tests. `crates/plancia-core/tests/prometheus_live.rs` reads from a real Prometheus when `PLANCIA_PROMETHEUS_CONTEXT` is set (it only reads); it was run against a Prometheus on a throwaway cluster, through the API server and at an address. That Prometheus was minutes old, so a full real day has not been looked at yet.
+- **Not in M8.** Charts with axes and a choice of time range, history for single containers and namespaces, credentials for an external address, and other stores that speak the same API under other Service names (Thanos, Mimir, VictoriaMetrics) unless their address is given.
 
 ### Where the resource views differ because of iced 0.14
 

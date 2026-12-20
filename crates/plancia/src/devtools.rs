@@ -71,6 +71,7 @@ pub fn boot(_app: &mut crate::app::App) {
                     short: String::new(),
                     favourite: false,
                     full: kind == "cluster-settings",
+                    prometheus: String::new(),
                 });
             }
             Some(("remove", context)) => {
@@ -235,6 +236,12 @@ mod enabled {
 
     pub fn list_live(tab: TabId) -> Task<Message> {
         if std::env::var_os("PLANCIA_SHOW").is_none() || BENCHING.load(Ordering::Relaxed) {
+            return Task::none();
+        }
+        // Once: a list that was live when it opened says so twice, and a
+        // second press on the selected row would close its panel.
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if DONE.swap(true, Ordering::Relaxed) {
             return Task::none();
         }
         let mut steps = Vec::new();

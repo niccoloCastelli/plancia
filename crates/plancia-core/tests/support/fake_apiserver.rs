@@ -63,6 +63,9 @@ pub struct Behaviour {
     pub metrics: Option<Vec<(String, Value)>>,
     /// Readiness checks of the API server that fail, by name.
     pub failing_checks: Vec<String>,
+    /// The Service that is Prometheus, as `namespace/name:port`: range
+    /// queries sent to it through the API server are answered.
+    pub prometheus: Option<String>,
 }
 
 impl Behaviour {
@@ -83,6 +86,18 @@ impl Behaviour {
         self
     }
 
+    /// Run Prometheus behind a Service `name` in `namespace`, on 9090.
+    pub fn with_prometheus(mut self, namespace: &str, name: &str) -> Self {
+        self.prometheus = Some(format!("{namespace}/{name}:9090"));
+        self.with_object(
+            "services",
+            json!({
+                "metadata": {"name": name, "namespace": namespace, "labels": {"app.kubernetes.io/name": "prometheus"}},
+                "spec": {"clusterIP": "10.0.0.9", "ports": [{"name": "http-web", "port": 9090}]},
+            }),
+        )
+    }
+
     /// Let the server take writes.
     pub fn writable(mut self) -> Self {
         self.writable = true;
@@ -93,6 +108,28 @@ impl Behaviour {
         self.objects.push((plural.to_string(), object));
         self
     }
+}
+
+/// What the fake Prometheus answers to a range query: a reading at every
+/// step. CPU goes up and down between 0.5 and 1 core, memory grows from
+/// 1 GiB by 1 MiB a reading; a query that names `nothing-here` matches
+/// no series.
+fn prometheus_range(query: &str, start: i64, end: i64, step: i64) -> (u16, String) {
+    let cpu = query.contains("cpu");
+    let values: Vec<Value> = (0..=(end - start) / step)
+        .map(|at| {
+            let value = match cpu {
+                true => 0.5 + (at % 11) as f64 / 20.0,
+                false => (1024 + at) as f64 * 1048576.0,
+            };
+            json!([start + at * step, value.to_string()])
+        })
+        .collect();
+    let result = match query.contains("nothing-here") {
+        true => json!([]),
+        false => json!([{"metric": {}, "values": values}]),
+    };
+    (200, json!({"status": "success", "data": {"resultType": "matrix", "result": result}}).to_string())
 }
 
 /// A pod shaped like a real one: about 3 kB of JSON with labels, owner,
@@ -613,6 +650,22 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
                 "readyz check failed\n"
             });
             (200, text)
+        }
+        // A range query to Prometheus, passed on to its Service.
+        ("GET", _, _) if path.ends_with("/proxy/api/v1/query_range") => {
+            let service = path
+                .strip_prefix("/api/v1/namespaces/")
+                .and_then(|rest| rest.strip_suffix("/proxy/api/v1/query_range"))
+                .map(|rest| rest.replacen("/services/", "/", 1));
+            let number = |name: &str| param(name).and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+            let query = param("query").unwrap_or_default();
+            if service.is_none() || service != behaviour.prometheus {
+                (404, failure(404, "NotFound", "services not found"))
+            } else if query.contains("refused") {
+                (400, json!({"status": "error", "errorType": "bad_data", "error": "parse error"}).to_string())
+            } else {
+                prometheus_range(query, number("start"), number("end"), number("step").max(1))
+            }
         }
         ("GET", _, _) if path.starts_with("/apis/metrics.k8s.io/") => match &behaviour.metrics {
             None => (404, failure(404, "NotFound", "the server could not find the requested resource")),

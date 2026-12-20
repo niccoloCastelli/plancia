@@ -13,7 +13,7 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
 **M3, Operations**, **M4, Cluster status**, **M5, Helm**, **M6, Argo CD**,
-and **M7, Automations**, are done.
+**M7, Automations**, and **M8, Prometheus**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -107,6 +107,13 @@ and **M7, Automations**, are done.
   are in the menu of the rows they apply to; a run is a terminal, and
   every run is recorded with its values, its exit code and what it wrote.
   The folder is `~/.config/plancia/automations/`, so it can be kept in Git.
+
+- Where a cluster runs Prometheus, the cluster page and the side panel of a
+  Node, a Pod or a workload show the last 24 hours of CPU and memory.
+  Plancia finds Prometheus among the Services and asks it through the API
+  server, so it needs no port-forward; the settings of a cluster can name
+  an address or a Service instead, or turn it off. Without Prometheus the
+  page shows the readings of metrics-server it collected while open.
 
 Plancia changes a cluster only when you ask it to, through one of the
 actions above, or by running an automation you wrote; browsing only gets,

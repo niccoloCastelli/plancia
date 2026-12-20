@@ -58,6 +58,15 @@ fn pods_gauge(capacity: &Capacity) -> Gauge {
     }
 }
 
+/// A stretch of history in words: hours once it is hours long, as "24
+/// hours" says more than "1d".
+pub(crate) fn span_text(seconds: i64) -> String {
+    match (seconds + 1800) / 3600 {
+        hours if hours >= 2 => format!("{hours} hours"),
+        _ => age(seconds),
+    }
+}
+
 impl App {
     /// The cards of the cluster page, or one that says what it waits for.
     pub(crate) fn overview_cards<'a>(&'a self, tab: &'a ClusterTab) -> Vec<Element<'a, Message>> {
@@ -141,7 +150,17 @@ impl App {
     fn capacity_card<'a>(&'a self, overview: &'a Overview) -> Element<'a, Message> {
         let t = self.theme();
         let cluster = &overview.cluster;
+        // A day from Prometheus where the cluster has one; else what was
+        // read from metrics-server while the page showed.
+        let long = match &overview.long {
+            Some(Ok(usage)) if usage.cpu.len() > 1 || usage.memory.len() > 1 => Some(usage),
+            _ => None,
+        };
         let note = match &overview.metrics {
+            _ if long.is_some() => {
+                let span = long.map_or(0, |usage| usage.span());
+                format!("History from Prometheus, the last {}", span_text(span))
+            }
             None => "Reading usage...".to_string(),
             Some(Ok(_)) if overview.history.len() > 1 => {
                 format!("Usage from metrics-server, the last {}", age(overview.history.span()))
@@ -155,22 +174,33 @@ impl App {
             text(note).size(UI_SMALL).color(t.color(T::TextSecondary)),
         ]
         .align_y(Alignment::Center);
-        let with_history = |gauge: Gauge, values: Vec<f32>, ceiling: i64| -> Element<'a, Message> {
+        // A day is drawn to its own peak, so that its shape shows; the
+        // readings of the page against what the cluster can give.
+        let scaled = long.is_some();
+        let with_history = move |gauge: Gauge, values: Vec<f32>, ceiling: i64| -> Element<'a, Message> {
             let mut instrument = column![chart::gauge(t, gauge)].spacing(SPACE_2).width(Length::Fill);
             if values.len() > 1 {
-                instrument = instrument.push(chart::sparkline(t, values, Some(ceiling as f32), 36.0));
+                let ceiling = (!scaled).then_some(ceiling as f32);
+                instrument = instrument.push(chart::sparkline(t, values, ceiling, 36.0));
             }
             instrument.into()
         };
         let body = row![
             with_history(
                 resource_gauge("CPU", cluster, false, cpu_text, " cores"),
-                overview.history.cpu(),
+                match long {
+                    // Cores to millicores, as the gauge counts.
+                    Some(usage) => usage.cpu.iter().map(|point| (point.1 * 1000.0) as f32).collect(),
+                    None => overview.history.cpu(),
+                },
                 cluster.allocatable.cpu
             ),
             with_history(
                 resource_gauge("Memory", cluster, true, memory_text, ""),
-                overview.history.memory(),
+                match long {
+                    Some(usage) => usage.memory.iter().map(|point| point.1 as f32).collect(),
+                    None => overview.history.memory(),
+                },
                 cluster.allocatable.memory
             ),
             column![chart::gauge(t, pods_gauge(cluster))].width(Length::Fill),

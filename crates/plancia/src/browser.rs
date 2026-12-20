@@ -206,6 +206,11 @@ pub struct Detail {
     pub logs: Option<logs::Logs>,
     /// The events about the object: not asked yet, or what came back.
     pub events: Option<Result<Vec<plancia_core::ObjectEvent>, String>>,
+    /// What the object used over the last day, from Prometheus: not
+    /// asked (the cluster has none, or no history is kept of the kind),
+    /// asked, or what came back.
+    pub usage: Option<Result<plancia_core::prometheus::Usage, String>>,
+    pub usage_asked: bool,
     /// When the events were last asked for, in Unix seconds.
     events_asked: i64,
     /// The version of the object they were asked for.
@@ -257,6 +262,8 @@ impl Detail {
             log_sources: Vec::new(),
             logs: None,
             events: None,
+            usage: None,
+            usage_asked: false,
             events_asked: 0,
             events_version: None,
             data: Vec::new(),
@@ -2546,6 +2553,27 @@ impl Browser {
         detail.events_asked = now;
         detail.events_version.clone_from(&detail.version);
         Some((detail.kind.clone(), detail.key.clone()))
+    }
+
+    /// The object in the side panel whose history Prometheus should be
+    /// asked for: once for each object, for the kinds that use something.
+    pub fn usage_due(&mut self) -> Option<(ResourceKind, ObjKey, plancia_core::prometheus::Subject)> {
+        let detail = self.detail.as_mut().filter(|detail| !detail.usage_asked)?;
+        let subject = plancia_core::prometheus::Subject::of(&detail.kind.group, &detail.kind.kind, &detail.key)?;
+        detail.usage_asked = true;
+        Some((detail.kind.clone(), detail.key.clone(), subject))
+    }
+
+    /// The history of the object in the side panel arrived.
+    pub fn usage_loaded(
+        &mut self,
+        kind: &ResourceKind,
+        key: &ObjKey,
+        result: Result<plancia_core::prometheus::Usage, String>,
+    ) {
+        if let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) {
+            detail.usage = Some(result);
+        }
     }
 
     /// The events of the object in the side panel arrived.

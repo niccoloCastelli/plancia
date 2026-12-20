@@ -3833,3 +3833,134 @@ fn automations_are_written_copied_between_clusters_and_deleted() {
     assert!(app.tab(id).unwrap().automations.editor.is_none());
     assert_eq!(app.tab(id).unwrap().automations.total(), 3);
 }
+
+/// Bring the cluster page to where it has read the cluster and its usage.
+fn read_cluster_page(runtime: &Runtime, app: &mut App, id: TabId) {
+    pump(runtime, app, id, "the nodes and pods", |app| {
+        let overview = app.tabs[0].overview.as_ref().expect("the cluster page watches");
+        ["Node", "Pod", "Deployment", "ReplicaSet", "Event"].iter().all(|kind| overview.is_live(kind))
+    });
+    poll(runtime, app, id);
+}
+
+/// Deliver what the tab's Prometheus search finds, as the app's task would.
+fn find_prometheus(runtime: &Runtime, app: &mut App, id: TabId) {
+    let session = app.tab(id).unwrap().session.clone().unwrap();
+    let found = runtime.block_on(session.find_prometheus()).map_err(|err| err.to_string());
+    let _ = app.update(Message::PrometheusFound(id, app.connection(id), found));
+}
+
+/// Deliver a day of history from the tab's Prometheus: the cluster's, or
+/// that of the object in the side panel.
+fn load_usage(runtime: &Runtime, app: &mut App, id: TabId) {
+    use plancia_core::prometheus::Subject;
+    let tab = app.tab(id).unwrap();
+    let (session, source) = (tab.session.clone().unwrap(), tab.prometheus.source().cloned().expect("a Prometheus"));
+    let of = tab.browser.detail.as_ref().map(|detail| (detail.kind.clone(), detail.key.clone()));
+    let subject = match &of {
+        Some((kind, key)) => Subject::of(&kind.group, &kind.kind, key).expect("a kind with a history"),
+        None => Subject::Cluster,
+    };
+    let usage = runtime.block_on(session.usage_history(&source, &subject, crate::app::HISTORY_HOURS, app.now));
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), of, usage));
+}
+
+/// M8: with Prometheus in the cluster, the cluster page and the pod's
+/// panel show 24 hours of CPU and memory. Without it they show what they
+/// showed before.
+#[test]
+fn prometheus_gives_the_cluster_page_and_a_pod_a_day_of_history() {
+    use crate::app::Prometheus;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(measured_shop().with_prometheus("monitoring", "prometheus")));
+    let (mut app, id) = connected(&runtime, &server);
+    // It is looked for as soon as the cluster says what it serves.
+    assert_eq!(app.tab(id).unwrap().prometheus, Prometheus::Looking);
+    read_cluster_page(&runtime, &mut app, id);
+    shows(&app, &["Usage from metrics-server"]);
+    find_prometheus(&runtime, &mut app, id);
+    let found = app.tab(id).unwrap().prometheus.source().map(|source| source.label());
+    assert_eq!(found.as_deref(), Some("monitoring/prometheus:9090"));
+
+    // The cluster page: a day, not the minutes the page has been open.
+    load_usage(&runtime, &mut app, id);
+    let long = app.tab(id).unwrap().overview.as_ref().unwrap().long.clone().unwrap().unwrap();
+    assert_eq!((long.span(), long.cpu.len()), (24 * 3600, 289));
+    shows(&app, &["History from Prometheus, the last 24 hours"]);
+    hides(&app, &["Usage from metrics-server"]);
+
+    // A pod: its panel asks once, and shows the day with its peak.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    select_row(&runtime, &mut app, id, 0);
+    let detail = |app: &App| app.tabs[0].browser.detail.as_ref().unwrap().usage.clone();
+    assert!(app.tabs[0].browser.detail.as_ref().unwrap().usage_asked);
+    assert_eq!(detail(&app), None);
+    shows(&app, &["Usage, the last 24 hours", "Asking Prometheus..."]);
+    load_usage(&runtime, &mut app, id);
+    assert_eq!(detail(&app).unwrap().unwrap().span(), 24 * 3600);
+    shows(&app, &["Usage, the last 24 hours", "CPU", "Memory", "peak 1 core", "peak 1.3 Gi"]);
+    let asked = server.requests().iter().filter(|request| request.contains("/proxy/api/v1/query_range")).count();
+    assert_eq!(asked, 4, "two queries for the cluster, two for the pod");
+
+    // A kind that uses nothing has no such section.
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    assert!(app.tabs[0].browser.detail.is_none());
+
+    // What Prometheus refuses is said where the history would be.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    select_row(&runtime, &mut app, id, 1);
+    let detail = app.tabs[0].browser.detail.as_ref().unwrap();
+    let of = Some((detail.kind.clone(), detail.key.clone()));
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), of, Err("parse error".into())));
+    shows(&app, &["Parse error."]);
+}
+
+/// Where Prometheus is can be said for a cluster: an address, a Service,
+/// or not at all. A cluster without one keeps what metrics-server gives.
+#[test]
+fn where_prometheus_is_can_be_set_for_a_cluster_or_turned_off() {
+    use crate::app::Prometheus;
+    use crate::clusters::ClusterMsg;
+    use plancia_core::prometheus::Source;
+    let cluster = |message| Message::Shell(crate::shell::Msg::Cluster(message));
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(measured_shop()));
+    let (mut app, id) = connected(&runtime, &server);
+    let context = app.tab(id).unwrap().context.clone();
+
+    // None in the cluster: nothing changes on the page, and no panel asks.
+    find_prometheus(&runtime, &mut app, id);
+    assert_eq!(app.tab(id).unwrap().prometheus, Prometheus::Missing);
+    read_cluster_page(&runtime, &mut app, id);
+    shows(&app, &["Usage from metrics-server"]);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    select_row(&runtime, &mut app, id, 0);
+    assert!(!app.tabs[0].browser.detail.as_ref().unwrap().usage_asked);
+    hides(&app, &["Usage, the last 24 hours"]);
+
+    // The settings of the cluster say where it is: an address is used as given.
+    let _ = app.update(cluster(ClusterMsg::Edit(context.clone(), true)));
+    shows(&app, &["Prometheus", "None was found among the Services of the cluster."]);
+    let _ = app.update(cluster(ClusterMsg::Prometheus("https://prometheus.example/".into())));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    let source = app.catalog.get(&context).unwrap().source.clone();
+    assert_eq!(app.settings.prometheus_of(&source, &context), "https://prometheus.example/");
+    // The task that says so is not run here; what it would deliver is.
+    let _ =
+        app.update(Message::PrometheusFound(id, app.connection(id), Ok(Source::parse("https://prometheus.example/"))));
+    assert_eq!(app.tab(id).unwrap().prometheus, Prometheus::Found(Source::Url("https://prometheus.example".into())));
+    // The open panel asks at once.
+    assert!(app.tabs[0].browser.detail.as_ref().unwrap().usage_asked);
+
+    // A Service by name, and off.
+    let _ = app.update(cluster(ClusterMsg::Edit(context.clone(), true)));
+    shows(&app, &["In use: https://prometheus.example."]);
+    let _ = app.update(cluster(ClusterMsg::Prometheus("off".into())));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    assert_eq!(app.tab(id).unwrap().prometheus, Prometheus::Off);
+    let _ = app.update(cluster(ClusterMsg::Edit(context.clone(), true)));
+    let _ = app.update(cluster(ClusterMsg::Prometheus(String::new())));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    assert_eq!(app.tab(id).unwrap().prometheus, Prometheus::Looking, "empty: it is looked for again");
+    assert_eq!(app.settings.prometheus_of(&source, &context), "");
+}

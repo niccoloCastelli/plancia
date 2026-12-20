@@ -88,6 +88,37 @@ pub enum Namespaces {
     Failed(String),
 }
 
+/// Whether a cluster has a Prometheus to ask for history.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Prometheus {
+    /// Not looked for yet: the cluster is not connected.
+    #[default]
+    Unknown,
+    Looking,
+    /// The user said not to use one.
+    Off,
+    /// The cluster has none that Plancia can find.
+    Missing,
+    Found(plancia_core::prometheus::Source),
+    /// It could not be looked for, or what the user wrote is no address.
+    Failed(String),
+}
+
+impl Prometheus {
+    pub fn source(&self) -> Option<&plancia_core::prometheus::Source> {
+        match self {
+            Prometheus::Found(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// How many hours of history Prometheus is asked for.
+pub const HISTORY_HOURS: i64 = 24;
+
+/// How often the cluster page asks Prometheus again, in seconds.
+const HISTORY_EVERY: i64 = 300;
+
 /// One open cluster. Dropping it drops the session and aborts anything
 /// still in flight for it.
 #[derive(Debug)]
@@ -109,6 +140,10 @@ pub struct ClusterTab {
     /// The automations of the cluster and their runs, for as long as the
     /// tab is open.
     pub automations: crate::automations::Automations,
+    /// Where the cluster's Prometheus is, once that is known.
+    pub prometheus: Prometheus,
+    /// When the cluster page last asked Prometheus for its history.
+    history_asked: i64,
     /// Counts connection attempts and namespace requests; a result carrying
     /// an older number is stale and ignored.
     request: u64,
@@ -172,6 +207,11 @@ pub enum Message {
     /// Something the user did in the Automations section, or with an
     /// automation in the menu of a list.
     Automations(TabId, crate::automations::Event),
+    /// The Services were searched for Prometheus.
+    PrometheusFound(TabId, u64, Result<Option<plancia_core::prometheus::Source>, String>),
+    /// A day of history arrived from Prometheus: the cluster's (`None`)
+    /// or that of the object in the side panel.
+    UsageLoaded(TabId, u64, Option<(ResourceKind, ObjKey)>, Result<plancia_core::prometheus::Usage, String>),
     /// The list of Applications scrolled to this offset.
     ArgoScrolled(TabId, f32),
     /// The list of releases scrolled to this offset.
@@ -526,6 +566,8 @@ impl App {
             | Message::Operated(..)
             | Message::LogItems(..)
             | Message::Automations(..)
+            | Message::PrometheusFound(..)
+            | Message::UsageLoaded(..)
             | Message::HelmScrolled(..)
             | Message::ArgoScrolled(..)
             | Message::Poll(_)
@@ -619,7 +661,35 @@ impl App {
                     }
                 };
                 let page = self.sync_overview(id);
-                Task::batch([self.run(id, effect), page, devtools::api_loaded(id)])
+                let prometheus = self.find_prometheus(id);
+                Task::batch([self.run(id, effect), page, prometheus, devtools::api_loaded(id)])
+            }
+            Message::PrometheusFound(id, connection, found) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                tab.prometheus = match found {
+                    Ok(Some(source)) => Prometheus::Found(source),
+                    Ok(None) => Prometheus::Missing,
+                    Err(error) => Prometheus::Failed(error),
+                };
+                // What is on screen gets its history now.
+                let history = self.cluster_history(id);
+                Task::batch([self.run(id, Effect::None), history])
+            }
+            Message::UsageLoaded(id, connection, of, usage) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                match of {
+                    None => {
+                        if let Some(overview) = &mut tab.overview {
+                            overview.long = Some(usage);
+                        }
+                    }
+                    Some((kind, key)) => tab.browser.usage_loaded(&kind, &key, usage),
+                }
+                Task::none()
             }
             Message::ColumnsLoaded(id, connection, kind, result) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
@@ -805,7 +875,11 @@ impl App {
                     }
                 }
             }
-            Message::Poll(id) => self.poll(id),
+            Message::Poll(id) => {
+                let due = self.tabs.iter().any(|t| t.id == id && self.now - t.history_asked >= HISTORY_EVERY);
+                let history = if due { self.cluster_history(id) } else { Task::none() };
+                Task::batch([self.poll(id), history])
+            }
             Message::Polled(id, connection, reading) => {
                 let now = object::now();
                 if let Some(overview) = self
@@ -1090,6 +1164,8 @@ impl App {
             helm: None,
             argo: None,
             automations,
+            prometheus: Prometheus::Unknown,
+            history_asked: 0,
             request: 0,
             in_flight: None,
             connection: 0,
@@ -1306,7 +1382,7 @@ impl App {
         match (tab.section, &tab.browser.store, &tab.browser.api) {
             (Section::Cluster, Some(store), Api::Loaded(catalog)) if tab.overview.is_none() => {
                 tab.overview = Some(crate::overview::Overview::open(store, catalog));
-                self.poll(id)
+                Task::batch([self.poll(id), self.cluster_history(id)])
             }
             (Section::Cluster, ..) => Task::none(),
             _ => {
@@ -1332,10 +1408,80 @@ impl App {
         )
     }
 
+    /// Find the Prometheus of a tab's cluster: where the user said it is,
+    /// or among the Services of the cluster.
+    pub(crate) fn find_prometheus(&mut self, id: TabId) -> Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        let Some(session) = tab.session.clone() else { return Task::none() };
+        let said = match self.catalog.get(&tab.context) {
+            Some(entry) => self.settings.prometheus_of(&entry.source, &tab.context).to_string(),
+            None => String::new(),
+        };
+        let connection = tab.connection;
+        tab.history_asked = 0;
+        match said.as_str() {
+            "" => {
+                tab.prometheus = Prometheus::Looking;
+                Task::perform(
+                    async move { session.find_prometheus().await.map_err(|err| err.to_string()) },
+                    move |found| Message::PrometheusFound(id, connection, found),
+                )
+            }
+            "off" => {
+                tab.prometheus = Prometheus::Off;
+                Task::none()
+            }
+            given => {
+                let found = plancia_core::prometheus::Source::parse(given)
+                    .map(Some)
+                    .ok_or_else(|| format!("{given} is neither an address nor namespace/service:port"));
+                Task::done(Message::PrometheusFound(id, connection, found))
+            }
+        }
+    }
+
+    /// Ask Prometheus for the cluster's last day, while the cluster page
+    /// shows and there is a Prometheus.
+    fn cluster_history(&mut self, id: TabId) -> Task<Message> {
+        let now = object::now();
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.overview.is_some()) else {
+            return Task::none();
+        };
+        let (Some(session), Some(source)) = (tab.session.clone(), tab.prometheus.source().cloned()) else {
+            return Task::none();
+        };
+        tab.history_asked = self.now;
+        let connection = tab.connection;
+        Task::perform(
+            async move {
+                let subject = plancia_core::prometheus::Subject::Cluster;
+                session.usage_history(&source, &subject, HISTORY_HOURS, now).await
+            },
+            move |usage| Message::UsageLoaded(id, connection, None, usage),
+        )
+    }
+
     /// Start what a change to a tab's browser asks for, and read the
-    /// events of the object in its side panel when they are due.
+    /// events of the object in its side panel when they are due, and its
+    /// history when the cluster has a Prometheus.
     fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         let now = self.now;
+        let usage = match self.tabs.iter_mut().find(|t| t.id == id) {
+            Some(tab) => match (tab.prometheus.source().cloned(), tab.session.clone()) {
+                (Some(source), Some(session)) => match tab.browser.usage_due() {
+                    Some((kind, key, subject)) => {
+                        let (connection, at) = (tab.connection, object::now());
+                        Task::perform(
+                            async move { session.usage_history(&source, &subject, HISTORY_HOURS, at).await },
+                            move |usage| Message::UsageLoaded(id, connection, Some((kind.clone(), key.clone())), usage),
+                        )
+                    }
+                    None => Task::none(),
+                },
+                _ => Task::none(),
+            },
+            None => Task::none(),
+        };
         let events = match self.tabs.iter_mut().find(|t| t.id == id) {
             Some(tab) => match (tab.browser.events_due(now), tab.session.clone()) {
                 (Some((kind, key)), Some(session)) => {
@@ -1352,7 +1498,7 @@ impl App {
             },
             None => Task::none(),
         };
-        Task::batch([self.run_effect(id, effect), events])
+        Task::batch([self.run_effect(id, effect), events, usage])
     }
 
     fn run_effect(&mut self, id: TabId, effect: Effect) -> Task<Message> {

@@ -54,6 +54,9 @@ pub struct Overview {
     pub metrics: Option<Result<Metrics, String>>,
     pub ready: Option<Result<Vec<ReadyCheck>, String>>,
     pub history: History,
+    /// The last day from Prometheus, when the cluster has one: what came
+    /// back the last time it was asked.
+    pub long: Option<Result<plancia_core::prometheus::Usage, String>>,
     /// The top consumers are ranked by memory instead of CPU.
     pub by_memory: bool,
     pub nodes: Vec<Capacity>,
@@ -87,6 +90,7 @@ impl Overview {
             metrics: None,
             ready: None,
             history: History::default(),
+            long: None,
             by_memory: false,
             nodes: Vec::new(),
             cluster: Capacity::default(),

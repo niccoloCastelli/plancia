@@ -321,3 +321,25 @@ fn the_arranged_order_comes_first_and_new_clusters_follow() {
     assert!(std::fs::read_to_string(&path).unwrap().contains("cluster-order"));
     assert_eq!(Settings::load(&path).settings.cluster_order, settings.cluster_order);
 }
+
+#[test]
+fn where_prometheus_is_is_kept_for_each_cluster() {
+    let file = Path::new("/home/someone/.kube/config");
+    let mut settings = Settings::default();
+    assert_eq!(settings.prometheus_of(file, "lab"), "", "not said: Plancia looks for it");
+    assert!(settings.set_prometheus(file, "lab", " monitoring/prometheus:9090 "));
+    assert!(!settings.set_prometheus(file, "lab", "monitoring/prometheus:9090"));
+    assert!(settings.set_prometheus(file, "prod", "off"));
+    assert_eq!(settings.prometheus_of(file, "lab"), "monitoring/prometheus:9090");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).settings.prometheus, settings.prometheus);
+
+    // Emptied, it is forgotten, and nothing of it stays in the file.
+    assert!(settings.set_prometheus(file, "lab", ""));
+    assert!(settings.set_prometheus(file, "prod", " "));
+    settings.save(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("prometheus"));
+}

@@ -21,13 +21,15 @@ use crate::shell::Msg;
 /// The widget ids of the fields of the cluster dialog.
 pub const NAME_ID: &str = "cluster-name";
 pub const SHORT_ID: &str = "cluster-short";
+pub const PROMETHEUS_ID: &str = "cluster-prometheus";
 
 /// The dialog of a cluster that is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClusterDialog {
     /// Rename, or the cluster's settings when `full`: the same fields,
     /// with the favourite flag and the facts about the cluster.
-    Edit { context: String, name: String, short: String, favourite: bool, full: bool },
+    /// `prometheus` is where the cluster's Prometheus is, as typed.
+    Edit { context: String, name: String, short: String, favourite: bool, full: bool, prometheus: String },
     /// Asking before the cluster leaves the bar and the catalog.
     Remove { context: String },
 }
@@ -49,6 +51,8 @@ pub enum ClusterMsg {
     Name(String),
     Short(String),
     Favourite(bool),
+    /// Where the cluster's Prometheus is, as typed.
+    Prometheus(String),
     Save,
     /// Ask before removing a context.
     AskRemove(String),
@@ -123,6 +127,9 @@ impl App {
                     name: name.to_string(),
                     short: self.cluster_short(&context).unwrap_or_default(),
                     favourite: self.is_favourite(&context),
+                    prometheus: entry
+                        .map(|e| self.settings.prometheus_of(&e.source, &context).to_string())
+                        .unwrap_or_default(),
                     context,
                     full,
                 });
@@ -140,6 +147,12 @@ impl App {
                 }
                 Task::none()
             }
+            ClusterMsg::Prometheus(value) => {
+                if let Some(ClusterDialog::Edit { prometheus, .. }) = &mut self.shell.cluster_dialog {
+                    *prometheus = value;
+                }
+                Task::none()
+            }
             ClusterMsg::Favourite(value) => {
                 if let Some(ClusterDialog::Edit { favourite, .. }) = &mut self.shell.cluster_dialog {
                     *favourite = value;
@@ -147,7 +160,7 @@ impl App {
                 Task::none()
             }
             ClusterMsg::Save => {
-                let Some(ClusterDialog::Edit { context, name, short, favourite, full }) =
+                let Some(ClusterDialog::Edit { context, name, short, favourite, full, prometheus }) =
                     self.shell.cluster_dialog.take()
                 else {
                     return Task::none();
@@ -160,7 +173,16 @@ impl App {
                     self.settings.toggle_favourite(&source, &context);
                     changed = true;
                 }
-                if changed { self.save_shell_settings() } else { Task::none() }
+                // Where Prometheus is changed: an open tab looks again.
+                let mut looked = Task::none();
+                if full && self.settings.set_prometheus(&source, &context, &prometheus) {
+                    changed = true;
+                    if let Some(id) = self.tabs.iter().find(|tab| tab.context == context).map(|tab| tab.id) {
+                        looked = self.find_prometheus(id);
+                    }
+                }
+                let saved = if changed { self.save_shell_settings() } else { Task::none() };
+                Task::batch([saved, looked])
             }
             ClusterMsg::AskRemove(context) => {
                 if self.removal(&context).is_some() {
@@ -241,8 +263,8 @@ impl App {
     /// The open dialog of a cluster.
     pub(crate) fn cluster_dialog(&self) -> Option<Element<'_, Message>> {
         match self.shell.cluster_dialog.as_ref()? {
-            ClusterDialog::Edit { context, name, short, favourite, full } => {
-                Some(self.cluster_edit_dialog(context, name, short, *favourite, *full))
+            ClusterDialog::Edit { context, name, short, favourite, full, prometheus } => {
+                Some(self.cluster_edit_dialog(context, name, short, *favourite, *full, prometheus))
             }
             ClusterDialog::Remove { context } => self.cluster_remove_dialog(context),
         }
@@ -255,6 +277,7 @@ impl App {
         short: &'a str,
         favourite: bool,
         full: bool,
+        prometheus: &'a str,
     ) -> Element<'a, Message> {
         let t = self.theme();
         let close = msg(ClusterMsg::Close);
@@ -296,6 +319,30 @@ impl App {
                 ],
             );
             body = body.push(labelled("Favourite", choice));
+            let found = match self.tabs.iter().find(|tab| tab.context == context).map(|tab| &tab.prometheus) {
+                Some(crate::app::Prometheus::Found(source)) => format!("In use: {}.", source.label()),
+                Some(crate::app::Prometheus::Missing) => {
+                    "None was found among the Services of the cluster.".to_string()
+                }
+                Some(crate::app::Prometheus::Failed(error)) => widget::sentence(format!("{error}.")),
+                _ => String::new(),
+            };
+            let said = "Leave empty to look for it in the cluster. Or give an address, a Service as \
+                        namespace/name:port, or off.";
+            let mut block = column![
+                labelled(
+                    "Prometheus",
+                    field(PROMETHEUS_ID, "looked for in the cluster", prometheus, ClusterMsg::Prometheus)
+                        .width(Length::Fill)
+                        .into()
+                ),
+                widget::muted(t, said),
+            ]
+            .spacing(SPACE_1);
+            if !found.is_empty() {
+                block = block.push(text(found).size(UI).color(t.color(T::Text)));
+            }
+            body = body.push(block);
             if let Some(entry) = self.catalog.get(context) {
                 let facts = [
                     Field::mono("Context", context),

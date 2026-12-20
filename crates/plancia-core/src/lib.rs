@@ -40,6 +40,7 @@ pub mod metrics;
 pub mod object;
 pub mod ops;
 pub mod path;
+pub mod prometheus;
 pub mod quantity;
 pub mod relation;
 pub mod session;

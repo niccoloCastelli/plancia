@@ -80,6 +80,16 @@ pub struct ClusterNamespaces {
     pub chosen: Vec<String>,
 }
 
+/// Where the Prometheus of a cluster is, when the user said: an address,
+/// a Service as `namespace/name:port`, or `off` not to look for one.
+/// Without an entry Plancia looks for it among the cluster's Services.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterPrometheus {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    pub source: String,
+}
+
 /// What the user made of the columns of a kind's list: the ones hidden
 /// and the widths set by dragging, by column title.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -133,6 +143,9 @@ pub struct Settings {
     /// The namespaces chosen for each cluster that has a choice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub namespaces: Vec<ClusterNamespaces>,
+    /// Where Prometheus is, for each cluster where the user said.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prometheus: Vec<ClusterPrometheus>,
     /// The column layout of each kind that has one, by the name `kubectl`
     /// gives the kind (`pods`, `deployments.apps`). The same for every
     /// cluster.
@@ -155,6 +168,7 @@ impl Default for Settings {
             hidden: Vec::new(),
             cluster_order: Vec::new(),
             namespaces: Vec::new(),
+            prometheus: Vec::new(),
             columns: BTreeMap::new(),
         }
     }
@@ -312,6 +326,31 @@ impl Settings {
             (Some(at), None) => drop(self.clusters.remove(at)),
             (None, Some(named)) => self.clusters.push(named),
             (None, None) => return false,
+        }
+        true
+    }
+
+    /// Where the user said the Prometheus of a cluster is; empty when
+    /// they did not.
+    pub fn prometheus_of(&self, kubeconfig: &Path, context: &str) -> &str {
+        let found = self.prometheus.iter().find(|p| p.kubeconfig == kubeconfig && p.context == context);
+        found.map_or("", |p| p.source.as_str())
+    }
+
+    /// Say where the Prometheus of a cluster is. An empty text forgets
+    /// it. Returns `false` if nothing changed.
+    pub fn set_prometheus(&mut self, kubeconfig: &Path, context: &str, source: &str) -> bool {
+        let source = source.trim();
+        if self.prometheus_of(kubeconfig, context) == source {
+            return false;
+        }
+        self.prometheus.retain(|p| !(p.kubeconfig == kubeconfig && p.context == context));
+        if !source.is_empty() {
+            self.prometheus.push(ClusterPrometheus {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                source: source.to_string(),
+            });
         }
         true
     }
