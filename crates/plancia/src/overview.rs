@@ -216,7 +216,7 @@ impl Overview {
 }
 
 /// A choice of namespaces in words: "shop" or "3 namespaces".
-pub(crate) fn scope_words(namespaces: &BTreeSet<String>) -> Option<String> {
+fn scope_words(namespaces: &BTreeSet<String>) -> Option<String> {
     match namespaces.len() {
         0 => None,
         1 => namespaces.first().cloned(),

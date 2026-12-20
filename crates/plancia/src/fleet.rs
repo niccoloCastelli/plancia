@@ -8,7 +8,7 @@
 //! opened towards a cluster that is not open, and everything is let go
 //! when the page is left.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use plancia_core::status::{self, Health};
 use plancia_core::{ApiCatalog, ConnectionState, Metrics, ResourceStore, Update, Usage};
@@ -33,6 +33,8 @@ pub enum Target {
     Failing,
     /// The list of pods, filtered to those that were OOM-killed.
     OomKilled,
+    /// The list of pods, filtered to those that are pending.
+    Pending,
 }
 
 #[derive(Debug, Clone)]
@@ -58,9 +60,6 @@ pub struct Member {
     watches: Watches,
     /// What metrics-server said last; `None` before the first answer.
     metrics: Option<Result<Metrics, String>>,
-    /// The namespaces chosen for the cluster, which the pods are counted
-    /// in; none means all.
-    namespaces: BTreeSet<String>,
     pub health: Health,
     dirty: bool,
 }
@@ -71,7 +70,6 @@ impl Member {
             connection,
             watches: Watches::open(store, catalog, &WATCHED),
             metrics: None,
-            namespaces: BTreeSet::new(),
             health: Health::default(),
             dirty: true,
         };
@@ -92,28 +90,15 @@ impl Member {
         self.refresh();
     }
 
-    /// The namespaces chosen for the cluster: the pods that fail and the
-    /// OOM kills are counted in those, as the problems of the cluster
-    /// page are. The nodes and what they hold are of the whole cluster.
-    pub fn show_namespaces(&mut self, namespaces: &BTreeSet<String>) {
-        if self.namespaces != *namespaces {
-            self.namespaces.clone_from(namespaces);
-            self.dirty = true;
-            self.refresh();
-        }
-    }
-
     fn refresh(&mut self) {
         if !std::mem::take(&mut self.dirty) {
             return;
         }
         let metrics = self.metrics.as_ref().and_then(|metrics| metrics.as_ref().ok());
         let nodes = status::node_capacities(self.watches.objects("Node"), self.watches.objects("Pod"), metrics);
-        let chosen = self
-            .watches
-            .objects("Pod")
-            .filter(|pod| status::in_namespaces(&self.namespaces, pod.metadata.namespace.as_deref()));
-        self.health = Health::of(&nodes, status::pod_counts(chosen));
+        // The pods of the whole cluster, whatever namespaces are chosen
+        // for its lists.
+        self.health = Health::of(&nodes, status::pod_counts(self.watches.objects("Pod")));
     }
 
     /// Whether the nodes and the pods have been read, or cannot be.
@@ -165,8 +150,6 @@ pub enum Standing {
         /// Why the nodes or the pods cannot be read, when they cannot:
         /// the figures are then of what could be.
         unread: Option<String>,
-        /// The namespaces the pods are counted in, in words, when not all.
-        scope: Option<String>,
     },
 }
 
@@ -196,7 +179,6 @@ impl Line {
                 health: Box::new(member.health.clone()),
                 metering: member.metering(),
                 unread: member.failure().map(str::to_string),
-                scope: crate::overview::scope_words(&member.namespaces),
             },
             (ConnectionState::Connected { .. }, _) => Standing::Reading,
             (ConnectionState::Connecting | ConnectionState::Disconnected, _) => Standing::Connecting,
@@ -206,13 +188,15 @@ impl Line {
 
     /// How much is wrong, for the order of the page: a cluster that
     /// cannot be reached or read comes first, then those with something
-    /// wrong, then the healthy ones, then those still being read.
+    /// wrong, then those with pods pending and nothing wrong, then the
+    /// healthy ones, then those still being read.
     fn rank(&self) -> u8 {
         match &self.standing {
             Standing::Unreachable(_) | Standing::Read { unread: Some(_), .. } => 0,
             Standing::Read { health, .. } if health.troubles() > 0 => 1,
-            Standing::Read { .. } => 2,
-            Standing::Connecting | Standing::Reading => 3,
+            Standing::Read { health, .. } if health.pods.pending > 0 => 2,
+            Standing::Read { .. } => 3,
+            Standing::Connecting | Standing::Reading => 4,
         }
     }
 
@@ -232,13 +216,16 @@ impl Line {
 
 /// Put the clusters with problems first: those that cannot be reached or
 /// read, then by how many nodes are not ready, then by how many pods fail
-/// or were OOM-killed. Among equals, and among the healthy, by name, so a
-/// cluster keeps its place while nothing changes.
+/// or were OOM-killed, then by how many pods are pending. Among equals,
+/// and among the healthy, by name, so a cluster keeps its place while
+/// nothing changes.
 pub fn sort(lines: &mut [Line]) {
     lines.sort_by(|a, b| {
         let troubles = |line: &Line| {
-            let health = line.health().filter(|_| line.rank() == 1);
-            health.map_or((0, 0), |health| (health.not_ready, health.pods.failing + health.pods.oom))
+            let health = line.health().filter(|_| matches!(line.rank(), 1 | 2));
+            health.map_or((0, 0, 0), |health| {
+                (health.not_ready, health.pods.failing + health.pods.oom, health.pods.pending)
+            })
         };
         a.rank()
             .cmp(&b.rank())
@@ -268,6 +255,10 @@ mod tests {
 
     use super::*;
 
+    fn waiting(pending: usize, failing: usize) -> Health {
+        Health { nodes: 3, pods: PodCounts { pending, failing, ..PodCounts::default() }, ..Health::default() }
+    }
+
     fn health(nodes: usize, not_ready: usize, failing: usize, oom: usize) -> Health {
         Health { nodes, not_ready, pods: PodCounts { failing, oom, ..PodCounts::default() }, ..Health::default() }
     }
@@ -277,7 +268,7 @@ mod tests {
     }
 
     fn read(name: &str, health: Health) -> Line {
-        line(name, Standing::Read { health: Box::new(health), metering: Metering::Read, unread: None, scope: None })
+        line(name, Standing::Read { health: Box::new(health), metering: Metering::Read, unread: None })
     }
 
     #[test]
@@ -297,10 +288,12 @@ mod tests {
                     health: Box::new(health(0, 0, 0, 0)),
                     metering: Metering::Missing,
                     unread: Some("nodes is forbidden".into()),
-                    scope: None,
                 },
             ),
             read("both", health(3, 1, 2, 2)),
+            read("queued", waiting(2, 0)),
+            read("backlog", waiting(9, 0)),
+            read("crashing-too", waiting(50, 4)),
         ];
         sort(&mut lines);
         let names: Vec<&str> = lines.iter().map(|line| line.name.as_str()).collect();
@@ -313,8 +306,13 @@ mod tests {
                 // A node that is not ready weighs more than pods; then the count of pods.
                 "both",
                 "node-down",
+                // Among equals in what fails, the one with more pods pending.
+                "crashing-too",
                 "crashing",
                 "oom",
+                // Pods pending and nothing wrong: after every problem, the most first.
+                "backlog",
+                "queued",
                 // Nothing wrong, by name whatever the case.
                 "Alpha",
                 "quiet",
@@ -324,7 +322,7 @@ mod tests {
             ]
         );
         let troubled: Vec<bool> = lines.iter().map(Line::has_problems).collect();
-        assert_eq!(troubled, [true, true, true, true, true, true, false, false, false, false]);
+        assert_eq!(troubled, [true, true, true, true, true, true, true, false, false, false, false, false, false]);
         // The order holds however the clusters came in.
         let sorted = lines.clone();
         lines.reverse();
@@ -342,7 +340,9 @@ mod tests {
             summary(&[bad(), bad(), line("c", Standing::Unreachable("x".into()))]),
             "3 clusters open, 3 with problems"
         );
-        // One that is still connecting is not a problem yet.
+        // Pods that are pending are not a problem, nor is a cluster that is
+        // still connecting.
+        assert_eq!(summary(&[read("p", waiting(3, 0))]), "1 cluster open, nothing wrong");
         assert_eq!(summary(&[line("c", Standing::Connecting)]), "1 cluster open, nothing wrong");
     }
 

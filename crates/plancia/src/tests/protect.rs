@@ -83,12 +83,114 @@ fn a_cluster_is_marked_from_its_menu_and_its_settings_and_the_file_keeps_it() {
     assert_eq!(loaded.warning, None);
     assert!(loaded.settings.is_protected(&source, "alpha") && loaded.settings.is_read_only(&source, "alpha"));
 
-    // Both off again from the menu: the gate opens at once.
+    // Off again from the menu: each asks first, and while the cluster
+    // is protected the answer wants its name. The gate opens with the yes.
     cluster(&mut app, ClusterMsg::Lock("alpha".into(), false));
-    cluster(&mut app, ClusterMsg::Protect("alpha".into(), false));
-    assert!(app.settings.guards.is_empty());
+    shows(&app, &["Allow changes to Production?", PROTECTED_ASK]);
+    cluster(&mut app, ClusterMsg::Unguard);
+    assert!(app.settings.is_read_only(&source, "alpha"), "not without the name");
+    cluster(&mut app, ClusterMsg::Typed("Production".into()));
+    cluster(&mut app, ClusterMsg::Unguard);
+    assert!(!app.settings.is_read_only(&source, "alpha") && app.settings.is_protected(&source, "alpha"));
     assert!(!app.tab(id).unwrap().gate.is_read_only());
+    cluster(&mut app, ClusterMsg::Protect("alpha".into(), false));
+    cluster(&mut app, ClusterMsg::Typed("Production".into()));
+    cluster(&mut app, ClusterMsg::Unguard);
+    assert!(app.settings.guards.is_empty());
     shows_notice(&app, "Production is no longer protected");
+}
+
+/// Turning protection off is itself guarded: from the tile's menu and
+/// from the settings dialog it asks for the cluster's name. Turning it
+/// on is one press. Read-only off asks a plain question, unless the
+/// cluster is protected too.
+#[test]
+fn taking_protection_away_asks_for_the_name_and_read_only_asks_plainly() {
+    use crate::clusters::ClusterDialog;
+    let mut app = app_with(&["first.yaml"]);
+    let source = app.catalog.get("alpha").unwrap().source.clone();
+    let protected = |app: &App| app.settings.is_protected(&source, "alpha");
+    let read_only = |app: &App| app.settings.is_read_only(&source, "alpha");
+    let asking = |app: &App| matches!(app.shell.cluster_dialog, Some(ClusterDialog::Unguard { .. }));
+
+    // On: one press, no question.
+    cluster(&mut app, ClusterMsg::Protect("alpha".into(), true));
+    assert!(protected(&app) && app.shell.cluster_dialog.is_none());
+
+    // Off from the menu: a question that wants the name. Not the button,
+    // not Enter, not a name that is nearly it.
+    cluster(&mut app, ClusterMsg::Protect("alpha".into(), false));
+    assert!(asking(&app) && protected(&app));
+    shows(&app, &["Stop protecting alpha?", PROTECTED_TITLE, PROTECTED_ASK, "Stop protecting", "Cancel"]);
+    assert!(has(&app, plancia_ui::confirm::TYPED_ID));
+    cluster(&mut app, ClusterMsg::Unguard);
+    key(&mut app, iced::keyboard::key::Named::ArrowRight);
+    key(&mut app, iced::keyboard::key::Named::Enter);
+    assert!(!app.dialog_ring(0) && !app.dialog_ring(1), "the name field has the keyboard");
+    for near in ["alph", "Alpha", "alpha "] {
+        cluster(&mut app, ClusterMsg::Typed(near.into()));
+        cluster(&mut app, ClusterMsg::Unguard);
+        assert!(asking(&app) && protected(&app), "{near:?} is not the name");
+    }
+    // Cancel leaves it protected; Escape too.
+    cluster(&mut app, ClusterMsg::Close);
+    assert!(app.shell.cluster_dialog.is_none() && protected(&app));
+    cluster(&mut app, ClusterMsg::Protect("alpha".into(), false));
+    key(&mut app, iced::keyboard::key::Named::Escape);
+    assert!(app.shell.cluster_dialog.is_none() && protected(&app));
+    // The name: it stops being protected.
+    cluster(&mut app, ClusterMsg::Protect("alpha".into(), false));
+    cluster(&mut app, ClusterMsg::Typed("alpha".into()));
+    cluster(&mut app, ClusterMsg::Unguard);
+    assert!(!protected(&app) && app.shell.cluster_dialog.is_none());
+    shows_notice(&app, "alpha is no longer protected");
+
+    // Read-only on a cluster that is not protected: on at once, off after
+    // a plain question, where Enter alone cancels and the action is one
+    // step to the right.
+    cluster(&mut app, ClusterMsg::Lock("alpha".into(), true));
+    assert!(read_only(&app) && app.shell.cluster_dialog.is_none());
+    cluster(&mut app, ClusterMsg::Lock("alpha".into(), false));
+    assert!(asking(&app) && read_only(&app));
+    shows(&app, &["Allow changes to alpha?", "Allow changes"]);
+    hides(&app, &[PROTECTED_ASK]);
+    assert!(!has(&app, plancia_ui::confirm::TYPED_ID));
+    key(&mut app, iced::keyboard::key::Named::Enter);
+    assert!(app.shell.cluster_dialog.is_none() && read_only(&app), "Enter on Cancel changes nothing");
+    cluster(&mut app, ClusterMsg::Lock("alpha".into(), false));
+    key(&mut app, iced::keyboard::key::Named::ArrowRight);
+    key(&mut app, iced::keyboard::key::Named::Enter);
+    assert!(!read_only(&app));
+
+    // The settings dialog: unticking asks on Save, with the name; a no
+    // goes back to the dialog as it was left, a yes saves all of it.
+    cluster(&mut app, ClusterMsg::Protect("alpha".into(), true));
+    cluster(&mut app, ClusterMsg::Lock("alpha".into(), true));
+    cluster(&mut app, ClusterMsg::Edit("alpha".into(), true));
+    cluster(&mut app, ClusterMsg::Short("AL".into()));
+    cluster(&mut app, ClusterMsg::Protected(false));
+    cluster(&mut app, ClusterMsg::ReadOnly(false));
+    cluster(&mut app, ClusterMsg::Save);
+    assert!(asking(&app) && protected(&app) && read_only(&app), "nothing is saved yet");
+    assert_eq!(app.cluster_short("alpha"), None);
+    shows(&app, &["Stop protecting alpha and allow changes?", PROTECTED_ASK]);
+    cluster(&mut app, ClusterMsg::Unguard);
+    assert!(asking(&app));
+    cluster(&mut app, ClusterMsg::Close);
+    assert!(matches!(
+        &app.shell.cluster_dialog,
+        Some(ClusterDialog::Edit { short, protected: false, read_only: false, .. }) if short == "AL"
+    ));
+    cluster(&mut app, ClusterMsg::Save);
+    cluster(&mut app, ClusterMsg::Typed("alpha".into()));
+    cluster(&mut app, ClusterMsg::Unguard);
+    assert!(app.shell.cluster_dialog.is_none() && !protected(&app) && !read_only(&app));
+    assert_eq!(app.cluster_short("alpha").as_deref(), Some("AL"));
+    // A Save that takes nothing away asks nothing.
+    cluster(&mut app, ClusterMsg::Edit("alpha".into(), true));
+    cluster(&mut app, ClusterMsg::Protected(true));
+    cluster(&mut app, ClusterMsg::Save);
+    assert!(app.shell.cluster_dialog.is_none() && protected(&app));
 }
 
 #[test]
@@ -161,8 +263,8 @@ fn a_protected_cluster_wants_its_name_typed_before_anything_destructive() {
     assert_eq!(writes(&server).len(), 1);
     assert!(app.tab(id).unwrap().typed.is_empty());
 
-    // Scaling to zero stops everything, so it asks once more with the
-    // name; scaling to another number does not.
+    // Scaling to zero stops everything, so it asks once more, a plain
+    // question; scaling to another number does not.
     pump(&runtime, &mut app, id, "the deletion", |app| list(app, id).total() == 1);
     server.apply(
         "deployments",
@@ -179,31 +281,35 @@ fn a_protected_cluster_wants_its_name_typed_before_anything_destructive() {
     browse(&runtime, &mut app, id, Action::Ask(AskEvent::Input("0".into())));
     confirm(&mut app);
     assert!(matches!(asks(&app), Some(Ask::Confirm { operation: Operation::Scale(0), .. })));
-    shows(
-        &app,
-        &["Scale to zero Deployment idle?", "Every pod is stopped until it is scaled up again.", PROTECTED_ASK],
-    );
-    confirm(&mut app);
-    assert_eq!(held("idle").unwrap()["spec"]["replicas"], 4);
-    let _ = app.update(Message::TypeName(id, FAKE.into()));
+    shows(&app, &["Scale to zero Deployment idle?", "Every pod is stopped until it is scaled up again."]);
+    hides(&app, &[PROTECTED_ASK]);
+    assert_eq!(app.tab(id).unwrap().name_wanted(), None);
+    assert_eq!(held("idle").unwrap()["spec"]["replicas"], 4, "asked first");
     confirm(&mut app);
     assert_eq!(held("idle").unwrap()["spec"]["replicas"], 0);
+
+    // A restart asks as on any cluster, without the name.
+    browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Restart)));
+    shows(&app, &["Restart Deployment idle?"]);
+    hides(&app, &[PROTECTED_ASK]);
+    assert_eq!(app.tab(id).unwrap().name_wanted(), None);
+    browse(&runtime, &mut app, id, Action::Ask(AskEvent::Cancel));
 
     // What stops nothing and removes nothing goes on without a question.
     browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Pause(true))));
     assert!(asks(&app).is_none());
     assert_eq!(held("idle").unwrap()["spec"]["paused"], true);
 
-    // A node: cordoning asks here (it does not on other clusters), and
-    // draining wants the name as deleting does. Uncordoning does not ask.
+    // A node: cordoning asks here (it does not on other clusters), a
+    // plain question; draining wants the name as deleting does.
+    // Uncordoning does not ask.
     open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
     let node = || server.object("nodes", None, "node-00").unwrap();
     browse(&runtime, &mut app, id, Action::Context(0));
     browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
-    shows(&app, &["Cordon Node node-00?", "No new pod is scheduled on the node. The pods on it stay.", PROTECTED_ASK]);
-    confirm(&mut app);
-    assert!(node()["spec"]["unschedulable"].is_null());
-    let _ = app.update(Message::TypeName(id, FAKE.into()));
+    shows(&app, &["Cordon Node node-00?", "No new pod is scheduled on the node. The pods on it stay."]);
+    hides(&app, &[PROTECTED_ASK]);
+    assert!(node()["spec"]["unschedulable"].is_null(), "asked first");
     confirm(&mut app);
     assert_eq!(node()["spec"]["unschedulable"], true);
     browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Drain)));
@@ -228,8 +334,36 @@ fn a_protected_cluster_wants_its_name_typed_before_anything_destructive() {
     assert!(asks(&app).is_some(), "the context name is no longer the name");
     browse(&runtime, &mut app, id, Action::Ask(AskEvent::Cancel));
 
+    // Applying edited YAML wants the name; the server's dry run does not.
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
+    select_row(&runtime, &mut app, id, 0);
+    let edit = |app: &mut App, event| send(&runtime, app, Message::Browse(id, Action::Edit(event)));
+    let stored = |server: &FakeApiServer| {
+        writes(server).iter().filter(|request| request.starts_with("PUT ") && !request.contains("dryRun")).count()
+    };
+    let _ = app.update(Message::Browse(id, Action::Edit(crate::browser::EditEvent::Begin)));
+    let settings = (list(&app, id).kind.clone(), ObjKey::new(Some("shop"), "settings"));
+    perform(&runtime, &mut app, id, Effect::FetchForEdit(settings.0, settings.1));
+    edit(&mut app, crate::browser::EditEvent::Validate);
+    assert!(asks(&app).is_none(), "a dry run is not asked about");
+    edit(&mut app, crate::browser::EditEvent::Apply);
+    assert!(matches!(asks(&app), Some(Ask::Apply { .. })));
+    assert_eq!(app.tab(id).unwrap().name_wanted(), Some("Prod EU"));
+    shows(&app, &["Apply the edited YAML of ConfigMap settings?", PROTECTED_ASK]);
+    confirm(&mut app);
+    assert!(asks(&app).is_some());
+    assert_eq!(stored(&server), 0, "{:?}", writes(&server));
+    let _ = app.update(Message::TypeName(id, "Prod EU".into()));
+    confirm(&mut app);
+    assert!(asks(&app).is_none());
+    assert_eq!(stored(&server), 1, "{:?}", writes(&server));
+    open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
+    browse(&runtime, &mut app, id, Action::Context(0));
+
     // Without the protection the same questions are confirmed as before.
     cluster(&mut app, ClusterMsg::Protect(FAKE.into(), false));
+    cluster(&mut app, ClusterMsg::Typed("Prod EU".into()));
+    cluster(&mut app, ClusterMsg::Unguard);
     browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Drain)));
     hides(&app, &[PROTECTED_ASK]);
     assert_eq!(app.tab(id).unwrap().name_wanted(), None);
@@ -310,8 +444,10 @@ fn a_read_only_cluster_offers_no_change_and_refuses_what_is_tried() {
     // Reading goes on: the list is live and a port-forward is not a write.
     assert_eq!(list(&app, id).status, WatchStatus::Live);
 
-    // Turned off, the same session writes again.
+    // Turned off, after its question, the same session writes again.
     cluster(&mut app, ClusterMsg::Lock(FAKE.into(), false));
+    assert!(app.tab(id).unwrap().gate.is_read_only(), "not before the yes");
+    cluster(&mut app, ClusterMsg::Unguard);
     perform(&runtime, &mut app, id, Effect::Operate(vec![web], Operation::Scale(3)));
     assert_eq!(server.object("deployments", Some("shop"), "web").unwrap()["spec"]["replicas"], 3);
 }
@@ -405,4 +541,97 @@ fn argo_cd_and_helm_ask_for_the_name_where_they_remove_and_stop_when_read_only()
         assert!(app.tabs[0].argo.as_ref().unwrap().ask.is_none());
     }
     assert_eq!(writes(&server).len(), before);
+}
+
+/// The bounds of a text on screen.
+fn bounds_of(app: &App, text: &str) -> iced::Rectangle {
+    let mut ui = simulator(app);
+    let found = ui.find(text).unwrap_or_else(|_| panic!("the view should show {text:?}"));
+    found.bounds()
+}
+
+/// The dialog is centred: it must keep one size whatever is typed, or it
+/// would move as the line under the field came and went.
+#[test]
+fn the_dialog_keeps_its_place_while_the_name_is_typed() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster().writable()));
+    let (mut app, id) = connected(&runtime, &server);
+    cluster(&mut app, ClusterMsg::Protect(FAKE.into(), true));
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+    browse(&runtime, &mut app, id, Action::Context(1));
+    browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Delete)));
+    let places = |app: &App| (bounds_of(app, "Delete Deployment web?"), bounds_of(app, "Cancel"));
+    let empty = places(&app);
+    for typed in ["fa", "nope", FAKE, "fakes"] {
+        let _ = app.update(Message::TypeName(id, typed.into()));
+        assert_eq!(places(&app), empty, "typing {typed:?} moved the dialog");
+    }
+    shows(&app, &[PROTECTED_WRONG]);
+}
+
+/// Draws the protected and the read-only cluster in both themes into
+/// `target/snapshots/` for a human to look at, as the other screens are.
+#[test]
+fn protected_and_read_only_clusters_render_in_both_themes() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster().writable()));
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        let mut app = App::with_catalog(Catalog::from_paths(&[server.kubeconfig(), fixture("first.yaml")]));
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        // A protected cluster that is not open, beside the one that is.
+        cluster(&mut app, ClusterMsg::Protect("alpha".into(), true));
+        let id = open(&mut app, FAKE);
+        let session = runtime.block_on(ClusterSession::connect(&app.catalog.clone(), FAKE, ConnectOptions::default()));
+        let _ = app.update(Message::Connected(id, app.pending_request(id), Ok(session.clone().unwrap())));
+        let listed = runtime.block_on(session.clone().unwrap().namespaces());
+        let _ = app.update(Message::NamespacesLoaded(id, app.pending_request(id), listed));
+        let api = runtime.block_on(session.unwrap().discover());
+        let _ = app.update(Message::ApiLoaded(id, app.connection(id), api));
+        open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+        let shot = |app: &App, name: &str| picture(app, &format!("protect-{theme}-{name}"));
+
+        cluster(&mut app, ClusterMsg::Protect(FAKE.into(), true));
+        select_row(&runtime, &mut app, id, 1);
+        shot(&app, "protected");
+        let _ = app.update(Message::RailMenu(Some(FAKE.into())));
+        shot(&app, "tile-menu");
+        let _ = app.update(Message::RailMenu(None));
+        browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Delete)));
+        shot(&app, "dialog-empty");
+        let _ = app.update(Message::TypeName(id, "fakes".into()));
+        shot(&app, "dialog-wrong-name");
+        let _ = app.update(Message::TypeName(id, FAKE.into()));
+        shot(&app, "dialog-right-name");
+        browse(&runtime, &mut app, id, Action::Ask(AskEvent::Cancel));
+
+        // Both: the lock on the red tile, both badges.
+        cluster(&mut app, ClusterMsg::Lock(FAKE.into(), true));
+        shot(&app, "protected-and-read-only");
+        // Taking the protection away asks for the name.
+        cluster(&mut app, ClusterMsg::Protect(FAKE.into(), false));
+        shot(&app, "stop-protecting");
+        cluster(&mut app, ClusterMsg::Typed(FAKE.into()));
+        cluster(&mut app, ClusterMsg::Unguard);
+        // Read-only alone: the lock on a neutral tile, the Shell button
+        // of the side panel and the commands of the row menu disabled.
+        shot(&app, "read-only");
+        browse(&runtime, &mut app, id, Action::Context(1));
+        shot(&app, "read-only-row-menu");
+        let _ = app.update(Message::ShowDetailTab(id, DetailTab::Yaml));
+        browse(&runtime, &mut app, id, Action::CloseContext);
+        shot(&app, "read-only-yaml");
+        // Allowing changes again is a plain question.
+        cluster(&mut app, ClusterMsg::Lock(FAKE.into(), false));
+        shot(&app, "allow-changes");
+        cluster(&mut app, ClusterMsg::Unguard);
+        // The plain tier on a protected cluster: a restart.
+        cluster(&mut app, ClusterMsg::Protect(FAKE.into(), true));
+        let _ = app.update(Message::ShowDetailTab(id, DetailTab::Summary));
+        browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Restart)));
+        shot(&app, "restart-plain-question");
+        browse(&runtime, &mut app, id, Action::Ask(AskEvent::Cancel));
+    }
 }

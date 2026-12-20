@@ -306,8 +306,12 @@ pub const OOM_FILTER: &str = "OOMKilled";
 
 /// What the filter of a list of pods is set to when the fleet page leads
 /// to the pods that fail (`plancia_core::status::pod_failing`): it matches
-/// those in error and those that stay pending.
+/// those in error, not those that are pending.
 pub const FAILING_FILTER: &str = "Failing";
+
+/// And to the pods that are pending (`plancia_core::status::pod_pending`):
+/// the word their status shows.
+pub const PENDING_FILTER: &str = "Pending";
 
 /// The shortest time between two readings of an object's events, in seconds.
 const EVENTS_EVERY: i64 = 5;
@@ -1024,6 +1028,9 @@ pub enum Ask {
     Confirm { ask: plancia_ui::confirm::Confirm, operation: Operation, targets: Vec<Target> },
     /// How many replicas? `text` is what is typed.
     Scale { target: Target, current: i32, text: String },
+    /// Send the edited YAML of the object in the side panel? Asked on a
+    /// protected cluster only.
+    Apply { ask: plancia_ui::confirm::Confirm },
 }
 
 /// The widget id of the field of the scale dialog.
@@ -2061,11 +2068,18 @@ impl Browser {
     }
 
     /// Whether the question on screen wants the name of the cluster
-    /// typed: every confirmation of a protected cluster. Deleting,
-    /// draining and restarting ask everywhere; cordoning and scaling to
-    /// zero ask only here.
+    /// typed, on a protected cluster: what deletes (a delete, a drain,
+    /// which evicts) and applying edited YAML, which can change anything.
+    /// The other questions are plain ones: a restart and a certificate's
+    /// renewal, which ask everywhere, and cordoning and scaling to zero,
+    /// which ask only on a protected cluster.
     pub fn guarded(&self) -> bool {
-        self.protect.is_protected() && matches!(self.ask, Some(Ask::Confirm { .. }))
+        self.protect.is_protected()
+            && match &self.ask {
+                Some(Ask::Confirm { operation, .. }) => matches!(operation, Operation::Delete | Operation::Drain),
+                Some(Ask::Apply { .. }) => true,
+                Some(Ask::Scale { .. }) | None => false,
+            }
     }
 
     /// Say that the cluster is read-only and that `what` was not done.
@@ -2117,9 +2131,10 @@ impl Browser {
                 Effect::None
             }
             (AskEvent::Confirm, Some(Ask::Confirm { operation, targets, .. })) => Effect::Operate(targets, operation),
+            (AskEvent::Confirm, Some(Ask::Apply { .. })) => self.send_yaml(false),
             (AskEvent::Confirm, Some(Ask::Scale { target, current, text })) => match text.parse::<i32>() {
                 // On a protected cluster stopping every pod is asked
-                // about once more, with the cluster's name.
+                // about once more.
                 Ok(0) if current != 0 && self.protect.is_protected() => {
                     let targets = vec![target];
                     let ask = self.confirmation(Operation::Scale(0), &targets);
@@ -2180,13 +2195,45 @@ impl Browser {
                 if !matches!(edit.state, EditState::Loading | EditState::Checking | EditState::Applying) =>
             {
                 let dry_run = matches!(event, EditEvent::Validate);
-                edit.state = if dry_run { EditState::Checking } else { EditState::Applying };
-                // What is on its way to be stored is not changed under it.
-                edit.editor.lock(!dry_run);
-                Effect::ApplyYaml(target.0, target.1, edit.editor.text().to_string(), dry_run)
+                // On a protected cluster the edited YAML is sent only
+                // after a question with the cluster's name. A dry run
+                // stores nothing and is not asked about.
+                if !dry_run && self.protect.is_protected() {
+                    let what = format!("{} {}", target.0.kind, target.1.name);
+                    self.ask = Some(Ask::Apply {
+                        ask: plancia_ui::confirm::Confirm {
+                            title: format!("Apply the edited YAML of {what}?"),
+                            namespace: target.1.namespace.clone(),
+                            cluster: self.context_name.clone(),
+                            sentence: "The object in the cluster is replaced by what the editor holds.".to_string(),
+                            objects: vec![target.1.name.clone()],
+                            action: format!("Apply to {what}"),
+                            destructive: false,
+                        },
+                    });
+                    return Effect::None;
+                }
+                self.send_yaml(dry_run)
             }
             _ => Effect::None,
         }
+    }
+
+    /// Send the YAML in the editor of the side panel: as a dry run, or to
+    /// be stored.
+    fn send_yaml(&mut self, dry_run: bool) -> Effect {
+        let Some(detail) = &mut self.detail else { return Effect::None };
+        let Some(edit) = detail
+            .edit
+            .as_mut()
+            .filter(|edit| !matches!(edit.state, EditState::Loading | EditState::Checking | EditState::Applying))
+        else {
+            return Effect::None;
+        };
+        edit.state = if dry_run { EditState::Checking } else { EditState::Applying };
+        // What is on its way to be stored is not changed under it.
+        edit.editor.lock(!dry_run);
+        Effect::ApplyYaml(detail.kind.clone(), detail.key.clone(), edit.editor.text().to_string(), dry_run)
     }
 
     /// The whole object arrived for editing.
