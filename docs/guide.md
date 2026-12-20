@@ -69,11 +69,13 @@ the kubeconfig work as they do with `kubectl`.
 - The **Fleet** page (the pulse button under Clusters in the cluster bar,
   View, Fleet, or Ctrl+Shift+F) shows every open cluster side by side,
   the ones with problems first: whether it is connected, how many nodes
-  are ready, how many pods fail, how many were OOM-killed, CPU and memory
-  in use and asked for, and the version of Kubernetes. Press a cluster's
-  name for its overview, or a figure for its nodes or for its pods
-  filtered to the ones counted. Pods are counted in the namespaces chosen
-  for that cluster. Only clusters that are open are read.
+  are ready, how many pods fail, how many were OOM-killed, how many are
+  pending, CPU and memory in use and asked for, and the version of
+  Kubernetes. Pods are those of the whole cluster. A pod that is pending
+  is not failing: it is counted on its own. Press a cluster's name for
+  its overview, or a figure for its nodes or for its pods filtered to
+  the ones counted, in every namespace. Only clusters that are open are
+  read.
 - **File, Import kubeconfig** adds another file. Only its path is kept;
   credentials stay in the file. Nothing Plancia does changes a kubeconfig
   file.
@@ -88,15 +90,22 @@ the clusters where a slip costs most. Both are Plancia's own: they are kept
 in its settings file and change nothing in the cluster or the kubeconfig.
 
 - **Protected** is for production. The tile is drawn in red with a shield
-  on its corner (a lock when it is read-only too), and the title bar shows **Protected** on every page of
-  the cluster. Whatever removes or moves things then asks for the
-  cluster's name, typed exactly as Plancia shows it, before its button can
-  be pressed: deleting anything, draining or cordoning a node, restarting
-  a workload, scaling one to zero, rolling back or uninstalling a Helm
-  release, an Argo CD rollback or a sync that prunes (a dry run does not
-  ask), and every run of an automation. Enter in the field confirms once
-  the name is right. Scaling to another number, pausing, suspending,
-  triggering a CronJob, uncordoning, applying edited YAML, a Helm upgrade
+  on its corner (a lock when it is read-only too), and the title bar shows
+  **Protected** on every page of the cluster. What is asked before a
+  change then comes in two kinds:
+  - *The cluster's name, typed exactly as Plancia shows it,* before the
+    button can be pressed: deleting anything, draining a node, rolling
+    back or uninstalling a Helm release, an Argo CD rollback or a sync
+    that prunes (a dry run does not ask), applying edited YAML (the
+    server's check, Validate, does not ask), and turning the protection
+    off. Enter in the field confirms once the name is right.
+  - *A plain question,* with Cancel first: restarting a workload,
+    cordoning a node, scaling to zero, renewing a certificate and every
+    run of an automation. Cordoning, scaling to zero and an automation
+    that asks nothing else are only asked about on a protected cluster.
+
+  Scaling to another number, pausing, suspending, triggering a CronJob,
+  uncordoning, a Helm upgrade, Flux's reconcile, pausing an autoscaler
   and stopping an Argo CD operation go on as on any cluster.
 - **Read-only** turns every change off. The commands that would change
   the cluster are disabled, with a note or a tooltip that says why: edit
@@ -110,7 +119,9 @@ in its settings file and change nothing in the cluster or the kubeconfig.
   sent, so nothing reaches the cluster even from a command that was missed.
 
 The title bar shows **Read-only** beside or instead of **Protected**; a
-cluster can be either or both. Read-only is not a permission of the
+cluster can be either or both. Turning either on is one press. Turning
+read-only off asks first: a plain question, or the cluster's name when it
+is protected as well. Read-only is not a permission of the
 cluster: `kubectl` and other tools with the same kubeconfig can still
 change it.
 

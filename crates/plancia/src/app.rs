@@ -176,8 +176,7 @@ impl ClusterTab {
     pub fn name_wanted(&self) -> Option<&str> {
         let guarded = self.browser.guarded()
             || self.helm.as_ref().is_some_and(crate::helm::Helm::guarded)
-            || self.argo.as_ref().is_some_and(crate::argo::Argo::guarded)
-            || self.automations.guarded();
+            || self.argo.as_ref().is_some_and(crate::argo::Argo::guarded);
         self.browser.protect.name.as_deref().filter(|_| guarded)
     }
 
@@ -758,6 +757,11 @@ impl App {
     /// wants the cluster's name, before the name is typed.
     fn confirm_withheld(&self, message: &Message) -> bool {
         use crate::browser::AskEvent;
+        use crate::clusters::ClusterMsg;
+        // Taking a cluster's protection away is asked the same way.
+        if matches!(message, Message::Shell(crate::shell::Msg::Cluster(ClusterMsg::Unguard))) {
+            return self.unguard_withheld();
+        }
         let id = match message {
             Message::Browse(id, Action::Ask(AskEvent::Confirm))
             | Message::Helm(id, crate::helm::Event::Confirm)
@@ -1934,11 +1938,10 @@ impl App {
         let mut joined = Vec::new();
         for tab in &self.tabs {
             let (Some(store), Api::Loaded(catalog)) = (&tab.browser.store, &tab.browser.api) else { continue };
-            let member = fleet.members.entry(tab.id).or_insert_with(|| {
+            fleet.members.entry(tab.id).or_insert_with(|| {
                 joined.push(tab.id);
                 crate::fleet::Member::open(store, catalog, tab.connection)
             });
-            member.show_namespaces(&tab.browser.namespaces);
         }
         (!joined.is_empty()).then(|| Task::batch(joined.into_iter().map(|id| self.fleet_poll(id))))
     }
@@ -1976,19 +1979,28 @@ impl App {
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Task::none() };
                 self.active = Active::Cluster(id);
                 // The list of nodes whole; the pods filtered to those
-                // that fail or were OOM-killed.
+                // that fail, were OOM-killed or are pending.
                 let (section, kind, filter) = match target {
                     Target::Overview => return self.update(Message::SelectSection(id, Section::Cluster)),
                     Target::Nodes => (Section::Nodes, "Node", ""),
                     Target::Failing => (Section::Workloads, "Pod", crate::browser::FAILING_FILTER),
                     Target::OomKilled => (Section::Workloads, "Pod", crate::browser::OOM_FILTER),
+                    Target::Pending => (Section::Workloads, "Pod", crate::browser::PENDING_FILTER),
                 };
+                // The page counts the pods of the whole cluster: the list
+                // shows every namespace, so that it holds what was counted.
+                let everywhere = if kind == "Pod" && !tab.browser.namespaces.is_empty() {
+                    self.update(Message::Browse(id, Action::ShowNamespaces(Vec::new())))
+                } else {
+                    Task::none()
+                };
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return everywhere };
                 // A cluster that cannot list the kind shows its page.
                 let Some(found) = tab.browser.catalog().and_then(|catalog| catalog.find("", kind)).cloned() else {
-                    return self.update(Message::SelectSection(id, Section::Cluster));
+                    return Task::batch([everywhere, self.update(Message::SelectSection(id, Section::Cluster))]);
                 };
                 tab.browser.filter = filter.to_string();
-                self.update(Message::OpenKind(id, section, found))
+                Task::batch([everywhere, self.update(Message::OpenKind(id, section, found))])
             }
         }
     }

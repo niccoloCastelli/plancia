@@ -30,9 +30,10 @@ pub const TOKEN_ID: &str = "cluster-prometheus-token";
 /// The two settings of the dialog's Protection section, and what stands
 /// under each.
 pub const PROTECTED_LABEL: &str = "Protected cluster";
-pub const PROTECTED_HELP: &str = "For production. The tile and the title bar are marked, and what removes or moves \
-                                  things (delete, drain, cordon, restart, scale to zero, roll back, uninstall, a \
-                                  sync that prunes, an automation) asks for the cluster's name to be typed first.";
+pub const PROTECTED_HELP: &str = "For production. The tile and the title bar are marked. Deleting, draining a node, \
+                                  rolling back, uninstalling a release, a sync that prunes, applying edited YAML \
+                                  and turning this off ask for the cluster's name to be typed first. A restart, \
+                                  cordoning, scaling to zero and every automation ask a plain question.";
 pub const READ_ONLY_LABEL: &str = "Read-only";
 pub const READ_ONLY_HELP: &str = "Plancia changes nothing in this cluster: no edit, delete, scale, restart, drain or \
                                   cordon, no Helm or Argo CD action, no automation and no shell. Logs and \
@@ -104,6 +105,12 @@ pub enum ClusterDialog {
     },
     /// Asking before the cluster leaves the bar and the catalog.
     Remove { context: String },
+    /// Asking before a cluster stops being protected or read-only:
+    /// `protected` and `read_only` are what it will be. While it is
+    /// protected the question wants its name, typed into `typed`. Asked
+    /// from the settings dialog, `draft` is that dialog as it was left:
+    /// a yes saves it, a no goes back to it.
+    Unguard { context: String, protected: bool, read_only: bool, typed: String, draft: Option<Box<ClusterDialog>> },
 }
 
 /// The checkboxes of the cluster's settings, as they stand in the dialog.
@@ -134,10 +141,15 @@ pub enum ClusterMsg {
     /// The two checkboxes of the dialog's Protection section.
     Protected(bool),
     ReadOnly(bool),
-    /// Mark a context as protected or not, or make it read-only or not,
-    /// at once: the rows of the tile's menu.
+    /// Mark a context as protected or not, or make it read-only or not:
+    /// the rows of the tile's menu. On is at once; off asks first.
     Protect(String, bool),
     Lock(String, bool),
+    /// The cluster's name, as typed into the question before it stops
+    /// being protected.
+    Typed(String),
+    /// That question was answered with yes.
+    Unguard,
     /// Where the cluster's Prometheus is, as typed.
     Prometheus(String),
     /// How the cluster's Prometheus is logged in to, and what is typed
@@ -323,73 +335,50 @@ impl App {
                 let Some(source) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
                     return Task::none();
                 };
-                let read_only = self.settings.is_read_only(&source, &context);
-                if !self.settings.set_guard(&source, &context, on, read_only) {
-                    return Task::none();
+                let (protected, read_only) =
+                    (self.settings.is_protected(&source, &context), self.settings.is_read_only(&source, &context));
+                match (protected, on) {
+                    // On at once; off only after a question.
+                    (false, true) => self.set_guard(&context, true, read_only),
+                    (true, false) => self.ask_unguard(context, false, read_only, None),
+                    _ => Task::none(),
                 }
-                let label = self.cluster_label(&context);
-                let said = if on { format!("{label} is protected") } else { format!("{label} is no longer protected") };
-                self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
-                self.save_shell_settings()
             }
             ClusterMsg::Lock(context, on) => {
                 let Some(source) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
                     return Task::none();
                 };
-                let protected = self.settings.is_protected(&source, &context);
-                if !self.settings.set_guard(&source, &context, protected, on) {
-                    return Task::none();
+                let (protected, read_only) =
+                    (self.settings.is_protected(&source, &context), self.settings.is_read_only(&source, &context));
+                match (read_only, on) {
+                    (false, true) => self.set_guard(&context, protected, true),
+                    (true, false) => self.ask_unguard(context, protected, false, None),
+                    _ => Task::none(),
                 }
-                let label = self.cluster_label(&context);
-                let said = if on { format!("{label} is read-only") } else { format!("{label} can be changed again") };
-                self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
-                self.save_shell_settings()
             }
-            ClusterMsg::Save => {
-                let Some(ClusterDialog::Edit {
-                    context,
-                    name,
-                    short,
-                    favourite,
-                    full,
-                    prometheus,
-                    login,
-                    protected,
-                    read_only,
-                }) = self.shell.cluster_dialog.take()
+            ClusterMsg::Typed(value) => {
+                if let Some(ClusterDialog::Unguard { typed, .. }) = &mut self.shell.cluster_dialog {
+                    *typed = value;
+                }
+                Task::none()
+            }
+            ClusterMsg::Unguard => {
+                // `App::confirm_withheld` let this through: the name was
+                // typed, where one is wanted.
+                let Some(ClusterDialog::Unguard { context, protected, read_only, draft, .. }) =
+                    self.shell.cluster_dialog.take()
                 else {
                     return Task::none();
                 };
-                let Some(source) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
-                    return Task::none();
-                };
-                let mut changed = self.settings.set_cluster_names(&source, &context, &name, &short);
-                if full && favourite != self.settings.is_favourite(&source, &context) {
-                    self.settings.toggle_favourite(&source, &context);
-                    changed = true;
+                match draft {
+                    Some(draft) => {
+                        self.shell.cluster_dialog = Some(*draft);
+                        self.save_cluster(true)
+                    }
+                    None => self.set_guard(&context, protected, read_only),
                 }
-                // Where Prometheus is changed, or its login: an open tab
-                // looks again, and reads what it shows again.
-                let moved = full && self.settings.set_prometheus(&source, &context, &prometheus);
-                let logged = full && self.logins.set_prometheus(&source, &context, login.login());
-                changed |= moved;
-                changed |= full && self.settings.set_guard(&source, &context, protected, read_only);
-                let mut looked = Task::none();
-                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.context == context).filter(|_| full) {
-                    let id = tab.id;
-                    tab.browser.usage_again();
-                    // Saved as it was, the charts on screen still ask
-                    // again: one that was refused draws, or says so again.
-                    looked = if moved || logged { self.find_prometheus(id) } else { self.ask_usage_again(id) };
-                }
-                if full {
-                    let said = format!("Saved settings for {}", self.cluster_label(&context));
-                    self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
-                }
-                let saved = if changed { self.save_shell_settings() } else { Task::none() };
-                let kept = if logged { self.save_logins() } else { Task::none() };
-                Task::batch([saved, kept, looked])
             }
+            ClusterMsg::Save => self.save_cluster(false),
             ClusterMsg::AskRemove(context) => {
                 if self.removal(&context).is_some() {
                     self.shell.cluster_dialog = Some(ClusterDialog::Remove { context });
@@ -415,7 +404,12 @@ impl App {
                 }
             }
             ClusterMsg::Close => {
-                self.shell.cluster_dialog = None;
+                // A no to the question of the settings dialog goes back
+                // to the dialog, as it was left.
+                self.shell.cluster_dialog = match self.shell.cluster_dialog.take() {
+                    Some(ClusterDialog::Unguard { draft: Some(draft), .. }) => Some(*draft),
+                    _ => None,
+                };
                 Task::none()
             }
             ClusterMsg::Move(context, up) => {
@@ -452,6 +446,110 @@ impl App {
         }
     }
 
+    /// Set how careful Plancia is with a cluster, say what changed, and
+    /// keep it.
+    fn set_guard(&mut self, context: &str, protected: bool, read_only: bool) -> Task<Message> {
+        let Some(source) = self.catalog.get(context).map(|entry| entry.source.clone()) else {
+            return Task::none();
+        };
+        let was = (self.settings.is_protected(&source, context), self.settings.is_read_only(&source, context));
+        if !self.settings.set_guard(&source, context, protected, read_only) {
+            return Task::none();
+        }
+        let label = self.cluster_label(context);
+        let mut say = |said: String| self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
+        match (was.0, protected) {
+            (false, true) => drop(say(format!("{label} is protected"))),
+            (true, false) => drop(say(format!("{label} is no longer protected"))),
+            _ => {}
+        }
+        match (was.1, read_only) {
+            (false, true) => drop(say(format!("{label} is read-only"))),
+            (true, false) => drop(say(format!("{label} can be changed again"))),
+            _ => {}
+        }
+        self.save_shell_settings()
+    }
+
+    /// Ask before a cluster stops being protected or read-only. While it
+    /// is protected the question wants its name, and its field takes the
+    /// keyboard.
+    fn ask_unguard(
+        &mut self,
+        context: String,
+        protected: bool,
+        read_only: bool,
+        draft: Option<Box<ClusterDialog>>,
+    ) -> Task<Message> {
+        self.shell.cluster_dialog =
+            Some(ClusterDialog::Unguard { context, protected, read_only, typed: String::new(), draft });
+        match self.unguard_name() {
+            Some(_) => operation::focus(plancia_ui::confirm::TYPED_ID),
+            None => Task::none(),
+        }
+    }
+
+    /// The name the question about a cluster's protection wants typed:
+    /// the cluster's, while it is protected. Turning read-only off on a
+    /// protected cluster wants it too; on any other it is a plain question.
+    pub(crate) fn unguard_name(&self) -> Option<String> {
+        let Some(ClusterDialog::Unguard { context, .. }) = &self.shell.cluster_dialog else { return None };
+        let entry = self.catalog.get(context)?;
+        self.settings.is_protected(&entry.source, context).then(|| self.cluster_label(context))
+    }
+
+    /// Whether that question is being confirmed before the name is typed.
+    pub(crate) fn unguard_withheld(&self) -> bool {
+        let Some(ClusterDialog::Unguard { typed, .. }) = &self.shell.cluster_dialog else { return false };
+        self.unguard_name().is_some_and(|name| !plancia_ui::confirm::is_named(&name, typed))
+    }
+
+    /// Save the settings dialog of a cluster. Unless it was `allowed`, a
+    /// dialog that takes protection or read-only away asks first.
+    fn save_cluster(&mut self, allowed: bool) -> Task<Message> {
+        let Some(dialog) = self.shell.cluster_dialog.take() else { return Task::none() };
+        let ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login, protected, read_only } =
+            dialog.clone()
+        else {
+            self.shell.cluster_dialog = Some(dialog);
+            return Task::none();
+        };
+        let Some(source) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
+            return Task::none();
+        };
+        let lowered = (self.settings.is_protected(&source, &context) && !protected)
+            || (self.settings.is_read_only(&source, &context) && !read_only);
+        if full && lowered && !allowed {
+            return self.ask_unguard(context, protected, read_only, Some(Box::new(dialog)));
+        }
+        let mut changed = self.settings.set_cluster_names(&source, &context, &name, &short);
+        if full && favourite != self.settings.is_favourite(&source, &context) {
+            self.settings.toggle_favourite(&source, &context);
+            changed = true;
+        }
+        // Where Prometheus is changed, or its login: an open tab
+        // looks again, and reads what it shows again.
+        let moved = full && self.settings.set_prometheus(&source, &context, &prometheus);
+        let logged = full && self.logins.set_prometheus(&source, &context, login.login());
+        changed |= moved;
+        changed |= full && self.settings.set_guard(&source, &context, protected, read_only);
+        let mut looked = Task::none();
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.context == context).filter(|_| full) {
+            let id = tab.id;
+            tab.browser.usage_again();
+            // Saved as it was, the charts on screen still ask
+            // again: one that was refused draws, or says so again.
+            looked = if moved || logged { self.find_prometheus(id) } else { self.ask_usage_again(id) };
+        }
+        if full {
+            let said = format!("Saved settings for {}", self.cluster_label(&context));
+            self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
+        }
+        let saved = if changed { self.save_shell_settings() } else { Task::none() };
+        let kept = if logged { self.save_logins() } else { Task::none() };
+        Task::batch([saved, kept, looked])
+    }
+
     /// Take the clusters the settings hide out of the catalog.
     pub(crate) fn drop_hidden(&mut self) {
         let settings = &self.settings;
@@ -474,7 +572,66 @@ impl App {
                 Some(self.cluster_edit_dialog(context, name, short, *full, (prometheus, login), ticks))
             }
             ClusterDialog::Remove { context } => self.cluster_remove_dialog(context),
+            ClusterDialog::Unguard { context, protected, read_only, typed, .. } => {
+                Some(self.cluster_unguard_dialog(context, *protected, *read_only, typed))
+            }
         }
+    }
+
+    fn cluster_unguard_dialog<'a>(
+        &'a self,
+        context: &'a str,
+        protected: bool,
+        read_only: bool,
+        typed: &'a str,
+    ) -> Element<'a, Message> {
+        let t = self.theme();
+        let close = msg(ClusterMsg::Close);
+        let label = self.cluster_label(context);
+        let source = self.catalog.get(context).map(|entry| entry.source.clone()).unwrap_or_default();
+        let stops = self.settings.is_protected(&source, context) && !protected;
+        let allows = self.settings.is_read_only(&source, context) && !read_only;
+        let (title, sentence, action) = unguard_words(&label, stops, allows);
+        let mut body = column![text(sentence).size(UI).color(t.color(T::Text))].spacing(SPACE_4);
+        // While the cluster is protected, the answer wants its name.
+        let named = match self.unguard_name() {
+            Some(_) => {
+                let wanted = plancia_ui::confirm::Typed {
+                    // The label is the name wanted: the dialog shows it.
+                    name: self.label_of(context),
+                    typed,
+                    on_input: Box::new(|typed| msg(ClusterMsg::Typed(typed))),
+                };
+                let ready = wanted.is_ready();
+                body = body.push(plancia_ui::confirm::typed_name(t, wanted, msg(ClusterMsg::Unguard)));
+                ready
+            }
+            None => true,
+        };
+        body = body.push(
+            row![
+                Space::new().width(Length::Fill),
+                chrome::dialog_button(t, "Cancel", Btn::Secondary, self.dialog_ring(0), Some(close.clone())),
+                chrome::dialog_button(
+                    t,
+                    action,
+                    Btn::Primary,
+                    self.dialog_ring(1),
+                    named.then(|| msg(ClusterMsg::Unguard))
+                ),
+            ]
+            .spacing(SPACE_2),
+        );
+        chrome::modal(t, chrome::dialog(t, title, 480.0, body, close.clone()), close)
+    }
+
+    /// [`App::cluster_label`] without a copy: the name given in the app,
+    /// or the context name.
+    fn label_of<'a>(&'a self, context: &'a str) -> &'a str {
+        self.catalog
+            .get(context)
+            .and_then(|entry| self.settings.cluster_name(&entry.source, context))
+            .unwrap_or(context)
     }
 
     fn cluster_edit_dialog<'a>(
@@ -700,6 +857,25 @@ impl App {
             .into()
         });
         Some(column(rows).spacing(SPACE_2).into())
+    }
+}
+
+/// The question before a cluster stops being protected (`stops`), is
+/// allowed to change again (`allows`), or both: its title, what it
+/// means in a sentence or two, and the word on its button.
+pub(crate) fn unguard_words(label: &str, stops: bool, allows: bool) -> (String, &'static str, &'static str) {
+    const STOPS: &str = "Deleting, draining, rolling back, uninstalling, a sync that prunes and applying edited YAML \
+                         will no longer ask for this cluster's name, and its tile and the title bar lose their mark.";
+    const ALLOWS: &str = "Plancia will again edit, delete, scale, restart and run in this cluster whatever it is \
+                          asked to.";
+    const BOTH: &str = "Plancia will again change this cluster whenever it is asked to, and nothing will ask for \
+                        the cluster's name first. Its tile and the title bar lose their marks.";
+    match (stops, allows) {
+        (true, true) => {
+            (format!("Stop protecting {label} and allow changes?"), BOTH, "Stop protecting and allow changes")
+        }
+        (true, false) => (format!("Stop protecting {label}?"), STOPS, "Stop protecting"),
+        _ => (format!("Allow changes to {label}?"), ALLOWS, "Allow changes"),
     }
 }
 

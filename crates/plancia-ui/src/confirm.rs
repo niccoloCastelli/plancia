@@ -114,18 +114,19 @@ pub fn typed_name<'a, M: Clone + 'a>(theme: &'a Theme, typed: Typed<'a, M>, on_s
         // application drops what it sends.
         .on_submit(on_submit)
         .width(Length::Fill);
-    let mut block = column![
+    // The line under the field keeps its place when it has nothing to
+    // say: the dialog is centred, and would move as the line came and went.
+    let under = if wrong { PROTECTED_WRONG } else { " " };
+    column![
         title,
         text(PROTECTED_ASK).size(UI).color(theme.color(T::TextSecondary)),
         text(typed.name.to_string()).size(MONO).font(font::MONO).color(theme.color(T::Text)),
         field,
+        text(under).size(UI_SMALL).color(theme.color(T::DangerText)).wrapping(Wrapping::None),
     ]
     .spacing(SPACE_1)
-    .width(Length::Fill);
-    if wrong {
-        block = block.push(text(PROTECTED_WRONG).size(UI_SMALL).color(theme.color(T::DangerText)));
-    }
-    block.into()
+    .width(Length::Fill)
+    .into()
 }
 
 /// What a confirmation dialog asks.
