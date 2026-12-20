@@ -32,7 +32,9 @@
 //!   and for each slow frame what the app did in it (its update, building
 //!   the view, layout, drawing, the widgets' events): what is left of the
 //!   frame is the renderer and the display. A frame is slow past 25 ms,
-//!   or past `PLANCIA_BENCH_SLOW=<ms>`.
+//!   or past `PLANCIA_BENCH_SLOW=<ms>`. Each is printed with the second
+//!   of the minute it ended at: slow frames that fall on the same second
+//!   in run after run are the desktop's doing, not the app's.
 //! - `PLANCIA_MEMORY=<seconds>` waits that long once the list is up, then
 //!   prints how much memory the process holds.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
@@ -270,6 +272,8 @@ mod enabled {
         frames: Vec<Instant>,
         /// What the app did between each frame and the one before.
         phases: Vec<[u64; PHASES]>,
+        /// The time of day each frame came at, in milliseconds of the minute.
+        clock: Vec<u64>,
         wanted: usize,
         step: f32,
         last_offset: f32,
@@ -854,6 +858,7 @@ mod enabled {
                 *BENCH.lock().unwrap() = Some(Bench {
                     frames: Vec::new(),
                     phases: Vec::new(),
+                    clock: Vec::new(),
                     wanted: frames.parse().unwrap_or(300),
                     step: step.parse().unwrap_or(96.0),
                     last_offset: -1.0,
@@ -867,6 +872,8 @@ mod enabled {
                 let Some(bench) = guard.as_mut() else { return Task::none() };
                 bench.frames.push(at);
                 bench.phases.push(std::array::from_fn(|phase| PHASE_NANOS[phase].swap(0, Ordering::Relaxed)));
+                let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                bench.clock.push((today.as_millis() % 60_000) as u64);
                 if bench.frames.len() <= bench.wanted {
                     // Turn around at either end of the list.
                     let offset = app.tab(tab).and_then(|t| t.browser.list.as_ref()).map_or(0.0, |l| l.offset);
@@ -879,7 +886,7 @@ mod enabled {
                 BENCHING.store(false, Ordering::Relaxed);
                 let rows = app.tab(tab).and_then(|t| t.browser.list.as_ref()).map_or(0, |l| l.len());
                 let bench = guard.take().expect("bench");
-                report(&bench.frames, &bench.phases, rows);
+                report(&bench.frames, &bench.phases, &bench.clock, rows);
                 Task::done(Message::Dev(Msg::Capture))
             }
             Msg::Capture => {
@@ -931,7 +938,7 @@ mod enabled {
         }
     }
 
-    fn report(frames: &[Instant], phases: &[[u64; PHASES]], rows: usize) {
+    fn report(frames: &[Instant], phases: &[[u64; PHASES]], clock: &[u64], rows: usize) {
         let mut intervals: Vec<f64> = frames.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1000.0).collect();
         if intervals.is_empty() {
             return;
@@ -968,7 +975,11 @@ mod enabled {
             .flat_map(|(frame, _)| frame.saturating_sub(1)..=(frame + 1).min(intervals.len() - 1))
             .collect();
         for (frame, ms) in intervals.iter().enumerate().filter(|(frame, _)| near.contains(frame)) {
-            eprintln!("bench: frame #{frame} took {ms:.1} ms; app ms: {}", spent(frame));
+            // The second of the minute tells a hitch that keeps its own
+            // time (the desktop's, every so many seconds whatever the app
+            // does) from one that follows the scroll.
+            let at = clock.get(frame + 1).copied().unwrap_or_default() as f64 / 1000.0;
+            eprintln!("bench: frame #{frame} took {ms:.1} ms, ending at second {at:.2}; app ms: {}", spent(frame));
         }
         let frames_seen = phases.len().max(1) as f64;
         let means: Vec<String> = (0..PHASES)
