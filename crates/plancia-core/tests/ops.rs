@@ -195,7 +195,7 @@ async fn a_read_only_cluster_refuses_every_write_before_it_is_sent() {
 #[tokio::test]
 async fn a_log_is_read_from_its_tail_and_followed() {
     use futures::StreamExt;
-    use plancia_core::LogOptions;
+    use plancia_core::{LogOptions, LogRange};
     let server = FakeApiServer::start(cluster()).await;
     let session = connect(&server).await;
     let pod = ObjKey::new(Some("shop"), "web-a");
@@ -205,11 +205,11 @@ async fn a_log_is_read_from_its_tail_and_followed() {
     server.log("web-a/main/previous", "died here");
 
     // Without following, the last lines and the end.
-    let options = LogOptions { follow: false, previous: false, tail: 2 };
+    let options = LogOptions { follow: false, previous: false, range: LogRange::Tail(2) };
     let lines: Vec<String> = session.logs(&pod, "main", &options).map(|line| line.unwrap().text).collect().await;
     assert_eq!(lines, ["two", "three"]);
     // The previous run has its own log.
-    let options = LogOptions { follow: false, previous: true, tail: 500 };
+    let options = LogOptions { follow: false, previous: true, range: LogRange::default() };
     let lines: Vec<_> = session.logs(&pod, "main", &options).map(|line| line.unwrap()).collect().await;
     assert_eq!((lines[0].text.as_str(), lines[0].clock()), ("died here", "10:00:00"));
 
@@ -221,4 +221,69 @@ async fn a_log_is_read_from_its_tail_and_followed() {
     server.log("web-a/main", "four");
     let next = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.unwrap();
     assert_eq!(next.unwrap().unwrap().text, "four");
+}
+
+#[tokio::test]
+async fn a_log_is_read_for_a_range_of_time() {
+    use futures::StreamExt;
+    use plancia_core::{LogOptions, LogRange};
+    let server = FakeApiServer::start(cluster()).await;
+    let session = connect(&server).await;
+    let pod = ObjKey::new(Some("shop"), "web-a");
+    for (time, line) in [
+        ("2026-12-01T09:59:59.900000000Z", "early"),
+        ("2026-12-01T10:00:00.000000000Z", "start"),
+        ("2026-12-01T10:02:30.500000000Z", "middle"),
+        ("2026-12-01T10:05:00.999999999Z", "end"),
+        ("2026-12-01T10:05:01.000000000Z", "late"),
+        ("2026-12-01T10:05:02.000000000Z", "later"),
+    ] {
+        server.log_at("web-a/main", time, line);
+    }
+    let read = async |range: LogRange| -> Vec<String> {
+        let options = LogOptions { follow: true, previous: false, range };
+        let lines = session.logs(&pod, "main", &options).map(|line| line.unwrap().text);
+        tokio::time::timeout(std::time::Duration::from_secs(5), lines.collect()).await.expect("the log ends")
+    };
+    let at = |time: &str| Some(time.to_string());
+
+    // Between two moments: from the first on, up to the last second of
+    // the second, and the stream ends there though it was to follow.
+    let between = LogRange::Between { from: at("2026-12-01T10:00:00Z"), to: at("2026-12-01T10:05:00Z") };
+    assert_eq!(read(between).await, ["start", "middle", "end"]);
+    let query = server.log_queries().pop().unwrap();
+    assert!(query.contains("sinceTime=2026-12-01T10%3A00%3A00Z"), "{query}");
+    assert!(!query.contains("follow") && !query.contains("tailLines"), "{query}");
+    // Only an end: from the start of the container.
+    assert_eq!(read(LogRange::Between { from: None, to: at("2026-12-01T10:00:00Z") }).await, ["early", "start"]);
+
+    // The last minutes and everything are asked of the server as such.
+    let ask = |range: LogRange| {
+        let options = LogOptions { follow: false, previous: false, range };
+        let stream = session.logs(&pod, "main", &options);
+        async move {
+            let lines: Vec<_> = stream.collect().await;
+            lines.len()
+        }
+    };
+    assert_eq!(ask(LogRange::Last(900)).await, 6);
+    let query = server.log_queries().pop().unwrap();
+    assert!(query.contains("sinceSeconds=900") && !query.contains("tailLines"), "{query}");
+    assert_eq!(ask(LogRange::Everything).await, 6);
+    let query = server.log_queries().pop().unwrap();
+    assert!(!query.contains("since") && !query.contains("tailLines"), "{query}");
+    assert_eq!(ask(LogRange::Tail(2)).await, 2);
+    assert!(server.log_queries().pop().unwrap().contains("tailLines=2"));
+
+    // Only a start: followed, like any log.
+    let options =
+        LogOptions { range: LogRange::Between { from: at("2026-12-01T10:05:01Z"), to: None }, ..LogOptions::default() };
+    let mut stream = session.logs(&pod, "main", &options);
+    for expected in ["late", "later"] {
+        assert_eq!(stream.next().await.unwrap().unwrap().text, expected);
+    }
+    assert!(server.log_queries().pop().unwrap().contains("follow=true"));
+    server.log_at("web-a/main", "2026-12-01T10:06:00.000000000Z", "new");
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.unwrap();
+    assert_eq!(next.unwrap().unwrap().text, "new");
 }

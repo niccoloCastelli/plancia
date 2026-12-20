@@ -485,3 +485,60 @@ fn a_settings_file_from_before_protection_reads_as_unprotected() {
     assert_eq!(loaded.warning, None);
     assert!(loaded.settings.guards.is_empty());
 }
+
+#[test]
+fn log_highlights_and_saved_searches_are_remembered() {
+    use plancia_core::{Colour, FieldFilter, Highlight, SavedSearch};
+    let mut settings = Settings::default();
+    assert!(settings.log_highlights.is_empty() && settings.log_searches.is_empty());
+    settings.log_highlights = vec![
+        Highlight { pattern: "error".into(), colour: Colour::Red, line: true },
+        Highlight { pattern: "/\\d{3}/".into(), colour: Colour::Blue, line: false },
+    ];
+    let filter = FieldFilter { field: "level".into(), value: "warn".into() };
+    let slow = SavedSearch { name: "Slow".into(), text: "took".into(), filters: vec![filter.clone()] };
+    assert!(settings.save_log_search(slow.clone()));
+    assert!(!settings.save_log_search(slow.clone()), "the same again changes nothing");
+    assert!(settings.save_log_search(SavedSearch {
+        name: " Refused ".into(),
+        text: "/refused/".into(),
+        filters: vec![]
+    }));
+    // A search without a name, or that looks for nothing, is not kept.
+    assert!(!settings.save_log_search(SavedSearch { name: "  ".into(), text: "x".into(), filters: vec![] }));
+    assert!(!settings.save_log_search(SavedSearch { name: "Empty".into(), ..Default::default() }));
+    // The same name again replaces the search where it is.
+    assert!(settings.save_log_search(SavedSearch { name: "Slow".into(), text: "slow".into(), filters: vec![] }));
+    let names: Vec<&str> = settings.log_searches.iter().map(|search| search.name.as_str()).collect();
+    assert_eq!(names, ["Slow", "Refused"]);
+    assert_eq!(settings.log_searches[0].text, "slow");
+    assert!(settings.save_log_search(slow.clone()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    for part in [
+        "[[log-highlights]]",
+        "pattern = \"error\"",
+        "colour = \"red\"",
+        "whole-line = true",
+        "[[log-searches]]",
+        "name = \"Slow\"",
+        "field = \"level\"",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let read = Settings::load(&path).settings;
+    assert_eq!(read, settings);
+    assert_eq!(read.log_searches[0], slow);
+
+    assert!(settings.remove_log_search("Slow") && !settings.remove_log_search("Slow"));
+    assert_eq!(settings.log_searches.len(), 1);
+    // A file from before the log features has neither; a rule with only
+    // a pattern is yellow and marks the text it finds.
+    std::fs::write(&path, "theme = \"light\"\n\n[[log-highlights]]\npattern = \"oom\"\n").unwrap();
+    let read = Settings::load(&path).settings;
+    assert_eq!(read.log_highlights, [Highlight { pattern: "oom".into(), colour: Colour::Yellow, line: false }]);
+    assert!(read.log_searches.is_empty());
+}

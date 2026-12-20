@@ -30,6 +30,7 @@ use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
+mod logs;
 mod palette;
 mod protect;
 mod tray;
@@ -3675,11 +3676,20 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().tab, DetailTab::Summary, "the panel stays");
     read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["listening on :8080", "starting", "out of memory"]);
-    shows(&app, &["2 containers, ended \u{b7} 3 lines", "web-new-a", "web-new-b", "out of memory", "10:00:00"]);
+    shows(
+        &app,
+        &[
+            "2 containers, ended \u{b7} 3 lines \u{b7} Last 500 lines",
+            "web-new-a",
+            "web-new-b",
+            "out of memory",
+            "10:00:00",
+        ],
+    );
     // Searching keeps the lines that match.
     log(&mut app, Event::Search("MEMORY".into()));
     assert_eq!(logs(&app), ["out of memory"]);
-    shows(&app, &["2 containers, ended \u{b7} 1 of 3 lines"]);
+    shows(&app, &["2 containers, ended \u{b7} 1 of 3 lines \u{b7} Last 500 lines"]);
     hides(&app, &["listening on :8080"]);
     log(&mut app, Event::Search(String::new()));
     log(&mut app, Event::Timestamps(false));
@@ -3710,7 +3720,7 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     assert_eq!(dock_tabs(&app, id), ["web", "web-new-b", "> web-new-b"]);
     read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["starting", "out of memory"]);
-    shows(&app, &["main, ended \u{b7} 2 lines"]);
+    shows(&app, &["main, ended \u{b7} 2 lines \u{b7} Last 500 lines"]);
     // A pod also has a Shell action, for its first container that is not
     // an init container.
     shows(&app, &["Shell"]);
@@ -3719,7 +3729,7 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     assert!(logs(&app).is_empty());
     read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["the run before"]);
-    shows(&app, &["main, the previous run \u{b7} 1 lines"]);
+    shows(&app, &["main, the previous run \u{b7} 1 lines \u{b7} Last 500 lines"]);
     // Copying takes the lines that show.
     let dock = app.tab(id).unwrap().dock.active.unwrap();
     let copied = app.tabs[0].dock.update(crate::dock::Event::Logs(dock, Event::Copy), "fake");

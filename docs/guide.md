@@ -188,13 +188,43 @@ cluster has Prometheus.
 
 - **Logs** of anything with containers: a pod, or every pod of a workload.
   Follow, search, the previous run of a container, one container or all.
-  Text can be selected and copied.
+  Text can be selected and copied. More under [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
 - Both open as tabs of the dock under the page and stay open while you
   look at something else. Ctrl+W closes the tab on screen (Ctrl+Shift+W
   while typing in a shell), Ctrl+PageUp and Ctrl+PageDown move between tabs.
 - **Forward** in a pod's side panel forwards one of its ports to this
   computer, and lists the forwards that are running.
+
+### The log viewer
+
+The line above a log has its controls; the line under it says what is read
+and how much of it shows.
+
+- **Search** keeps the lines that contain what you type, whatever its
+  case. Between slashes it is a regular expression: `/timeout|refused/`.
+- **Range** chooses what part of the log is read: the last 500 lines (the
+  default), the last minutes or hours, everything, or between two moments
+  you type. Times are in UTC, as the times of the log are: `10:05` for
+  today, `2026-12-01 10:05` for another day. Without an end the log is
+  followed. Choosing a range reads the log again; the newest 10,000 lines
+  are kept.
+- **JSON** shows lines that are JSON objects as their fields:
+  `WARN slow request path=/cart took=1.5`. **Fields** lists the fields
+  found. Untick one to leave it out of the lines; open one to see its most
+  frequent values, and press a value to keep only the lines that have it.
+  Values of the same field are alternatives; different fields must all
+  match. The filters in force show on top of the column: press one to
+  remove it.
+- **Highlights** colours what matches a rule: a pattern (as in the
+  search), a colour (press the swatch for the next one) and whether the
+  whole line is coloured or only the text found. The first rule that
+  matches wins. Highlights are the same for every log and are kept.
+- **Searches** saves the search that is on, with its field filters, under
+  a name, and applies a saved one with a press. They are kept too.
+- The **download** button beside Copy saves the lines that show to a file
+  you choose: text with full timestamps, or JSON Lines if the name ends in
+  `.jsonl`, `.ndjson` or `.json`.
 
 ## The cluster's overview
 
@@ -305,7 +335,7 @@ On this computer it keeps, under `~/.config/plancia/`:
 
 | File or folder | What |
 |---|---|
-| `settings.toml` | The settings |
+| `settings.toml` | The settings, with the highlights and the saved searches of logs |
 | `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `runs/` | The records of the last 200 runs of automations |

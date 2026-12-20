@@ -245,6 +245,11 @@ pub enum Message {
     LogItems(TabId, u64, crate::dock::DockId, u64, Vec<crate::browser::logs::Item>),
     /// The dock of a cluster: its tabs, its edge, the logs in it.
     Dock(TabId, crate::dock::Event),
+    /// The file dialog for the log of a tab of the dock closed, with the
+    /// file to write or nothing.
+    LogExportPicked(TabId, crate::dock::DockId, Option<PathBuf>),
+    /// A log was written to a file: how many lines and where, or why not.
+    LogExported(Result<(usize, PathBuf), String>),
     /// Something the user did in the Helm section, or a `helm` command
     /// that ended.
     Helm(TabId, crate::helm::Event),
@@ -405,6 +410,8 @@ pub struct App {
     /// The height of the dock, kept while the app runs and shared by
     /// every cluster.
     pub dock: plancia_ui::dock::State,
+    /// The highlights of the settings, ready to mark the lines of a log.
+    pub log_marker: plancia_core::Marker,
 }
 
 /// The identity of a tab's store subscription: it restarts when the tab
@@ -526,7 +533,9 @@ impl App {
             now: object::now(),
             drawer: drawer::State::default(),
             dock,
+            log_marker: plancia_core::Marker::default(),
         };
+        app.log_marker = plancia_core::Marker::new(&app.settings.log_highlights);
         app.iced_theme = app.theme().iced_theme();
         // The window opens at the zoom of the last time.
         app.shell.zoomed(plancia_ui::zoom::DEFAULT, app.zoom());
@@ -818,6 +827,7 @@ impl App {
             | Message::Fetched(..)
             | Message::Operated(..)
             | Message::LogItems(..)
+            | Message::LogExported(..)
             | Message::Automations(..)
             | Message::PrometheusFound(..)
             | Message::UsageLoaded(..)
@@ -1063,6 +1073,20 @@ impl App {
                 self.run_dock(id, effect)
             }
             Message::Dock(id, event) => self.update_dock(id, event),
+            Message::LogExportPicked(_, _, None) => Task::none(),
+            Message::LogExportPicked(id, dock, Some(path)) => self.export_log(id, dock, path),
+            // Said over whatever page shows: the dock may have the whole
+            // height, and the cluster may no longer be the one on screen.
+            Message::LogExported(result) => {
+                use plancia_ui::toast::Kind;
+                let (kind, text) = match result {
+                    Ok((1, path)) => (Kind::Success, format!("Saved 1 line to {}", path.display())),
+                    Ok((lines, path)) => (Kind::Success, format!("Saved {lines} lines to {}", path.display())),
+                    Err(error) => (Kind::Failure, plancia_ui::widget::sentence(error)),
+                };
+                self.shell.toasts.push(kind, text, self.now);
+                Task::none()
+            }
             Message::ArgoScrolled(id, offset) => {
                 if let Some(argo) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.argo.as_mut()) {
                     argo.table_offset = offset;
@@ -2087,7 +2111,79 @@ impl App {
             // A drag held at an edge of the log scrolls it under the pointer.
             Effect::ScrollLog(x, y) if shown => operation::scroll_by(log_id(), AbsoluteOffset { x, y }),
             Effect::FollowLog | Effect::FocusShell(_) | Effect::ScrollLog(..) => Task::none(),
+            // The saved searches and the highlights are in the settings,
+            // the same for every log of every cluster.
+            Effect::SaveSearch(search) => {
+                let name = search.name.clone();
+                if !self.settings.save_log_search(search) {
+                    return Task::none();
+                }
+                self.shell.toasts.push(plancia_ui::toast::Kind::Success, format!("Saved search {name}"), self.now);
+                self.save_shell_settings()
+            }
+            Effect::RemoveSearch(name) => {
+                if !self.settings.remove_log_search(&name) {
+                    return Task::none();
+                }
+                self.save_shell_settings()
+            }
+            Effect::Highlight(edit) => {
+                if !edit.apply(&mut self.settings.log_highlights) {
+                    return Task::none();
+                }
+                self.log_marker = plancia_core::Marker::new(&self.settings.log_highlights);
+                self.save_shell_settings()
+            }
+            Effect::ExportLog(dock) => {
+                let Some(open) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.dock.tab(dock)) else {
+                    return Task::none();
+                };
+                let name = plancia_core::logs::export::file_name(&open.title, plancia_core::logs::now());
+                Task::perform(
+                    async move {
+                        let mut dialog = rfd::AsyncFileDialog::new()
+                            .set_title("Save the log")
+                            .set_file_name(name)
+                            .add_filter("Log as text", &["log", "txt"])
+                            .add_filter("JSON Lines", &["jsonl", "ndjson", "json"])
+                            .add_filter("All files", &["*"]);
+                        if let Some(home) = std::env::home_dir() {
+                            dialog = dialog.set_directory(home);
+                        }
+                        dialog.save_file().await.map(|file| file.path().to_path_buf())
+                    },
+                    move |picked| Message::LogExportPicked(id, dock, picked),
+                )
+            }
         }
+    }
+
+    /// Write the lines that show in the log of a tab of a cluster's
+    /// dock to `path`, in the format its name asks for. The lines are
+    /// taken as they are now; the file is written off the window's thread.
+    fn export_log(&mut self, id: TabId, dock: crate::dock::DockId, path: PathBuf) -> Task<Message> {
+        use plancia_core::logs::export;
+        let Some(logs) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.dock.tab(dock)).and_then(|t| t.logs())
+        else {
+            return Task::none();
+        };
+        let mut bytes = Vec::new();
+        let lines = match logs.export(&mut bytes, export::Format::of(&path)) {
+            Ok(lines) => lines,
+            Err(error) => return Task::done(Message::LogExported(Err(error.to_string()))),
+        };
+        Task::perform(
+            async move {
+                let to = path.clone();
+                let written = tokio::task::spawn_blocking(move || std::fs::write(&to, bytes)).await;
+                match written {
+                    Ok(Ok(())) => Ok((lines, path)),
+                    Ok(Err(error)) => Err(format!("The log could not be saved to {}: {error}", path.display())),
+                    Err(error) => Err(format!("The log could not be saved to {}: {error}", path.display())),
+                }
+            },
+            Message::LogExported,
+        )
     }
 
     fn run_effect(&mut self, id: TabId, effect: Effect) -> Task<Message> {
