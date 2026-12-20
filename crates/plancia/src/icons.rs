@@ -84,6 +84,8 @@ pub mod action {
     pub const ABOUT: &str = "info";
     /// The Clusters entry of the View menu.
     pub const CATALOG: &str = "boxes";
+    /// The fleet page: the health of every open cluster.
+    pub const FLEET: &str = "heart-pulse";
     pub const ZOOM_IN: &str = "zoom-in";
     pub const ZOOM_OUT: &str = "zoom-out";
     pub const ZOOM_RESET: &str = "zoom-reset";
@@ -139,7 +141,7 @@ mod tests {
         for name in [action::RELOAD, action::SETTINGS, action::CONNECT, action::DISCONNECT, action::FAVOURITE] {
             assert!(named(name).is_some(), "{name}");
         }
-        for name in [action::IMPORT, action::QUIT, action::ABOUT, action::CATALOG] {
+        for name in [action::IMPORT, action::QUIT, action::ABOUT, action::CATALOG, action::FLEET] {
             assert!(named(name).is_some(), "{name}");
         }
         assert_eq!(section_icon(Section::AccessControl), Some(Icon::Lock));

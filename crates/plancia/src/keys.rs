@@ -32,6 +32,8 @@ pub enum Command {
     /// Open the cluster at this position of the cluster bar, 1 to 9.
     OpenCluster(u8),
     NextCluster,
+    /// Show the fleet page: every open cluster side by side.
+    Fleet,
     ToggleSidebar,
     /// Draw everything in the window one step larger.
     ZoomIn,
@@ -103,6 +105,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Open the first cluster of the cluster bar (Ctrl+2 to Ctrl+9 the next ones)",
     ),
     Shortcut { ctrl_on_mac: true, ..shortcut(Command::NextCluster, "Ctrl+Tab", "Go to the next open cluster") },
+    shortcut(Command::Fleet, "Ctrl+Shift+F", "Show the fleet: the health of every open cluster side by side"),
     shortcut(Command::ToggleSidebar, "Ctrl+B", "Collapse or expand the left menu"),
     shortcut(Command::ZoomIn, "Ctrl+=", "Zoom in: everything larger (also Ctrl++, and Ctrl with the wheel)"),
     shortcut(Command::ZoomOut, "Ctrl+-", "Zoom out: everything smaller (also Ctrl with the wheel)"),
@@ -204,6 +207,7 @@ pub fn command_of(key: &Key, modifiers: Modifiers) -> Option<Command> {
             "k" | "K" => Some(Command::Palette),
             "w" | "W" => Some(Command::CloseDockTab),
             "/" => Some(Command::ShortcutsHelp),
+            "f" | "F" if modifiers.shift() => Some(Command::Fleet),
             "f" | "F" => Some(Command::FocusFilter),
             "q" | "Q" => Some(Command::Quit),
             // Where = is Shift+0 or + has a key of its own, the character
@@ -248,6 +252,8 @@ mod tests {
         assert_eq!(press("k", ctrl), Some(Command::Palette));
         assert_eq!(press("/", ctrl), Some(Command::ShortcutsHelp));
         assert_eq!(press("f", ctrl), Some(Command::FocusFilter));
+        assert_eq!(press("F", ctrl | Modifiers::SHIFT), Some(Command::Fleet));
+        assert_eq!(press("f", ctrl | Modifiers::SHIFT), Some(Command::Fleet), "with Caps Lock on");
         assert_eq!(press("{", ctrl | Modifiers::SHIFT), Some(Command::FoldYaml));
         assert_eq!(press("]", ctrl | Modifiers::SHIFT), Some(Command::UnfoldYaml));
         assert_eq!(press("[", ctrl), None);
@@ -287,6 +293,8 @@ mod tests {
         assert!(is_reserved(Command::NamespaceChecklist));
         assert!(!is_reserved(Command::Palette));
         assert!(is_reserved(Command::FocusFilter));
+        assert!(!is_reserved(Command::Fleet));
+        assert_eq!(keys_of(Command::Fleet).as_deref(), Some("Ctrl+Shift+F"));
         assert!(is_reserved(Command::FoldYaml) && is_reserved(Command::UnfoldYaml));
         assert!(!is_reserved(Command::ToggleSidebar) && !is_reserved(Command::Quit));
         assert_eq!(keys_of(Command::Settings).as_deref(), Some("Ctrl+,"));

@@ -297,6 +297,11 @@ impl Detail {
 /// it matches the pods with a container that was OOM-killed.
 pub const OOM_FILTER: &str = "OOMKilled";
 
+/// What the filter of a list of pods is set to when the fleet page leads
+/// to the pods that fail (`plancia_core::status::pod_failing`): it matches
+/// those in error and those that stay pending.
+pub const FAILING_FILTER: &str = "Failing";
+
 /// The shortest time between two readings of an object's events, in seconds.
 const EVENTS_EVERY: i64 = 5;
 
@@ -603,6 +608,9 @@ impl List {
         let oom = usize::from(self.slots[0].is_pod() && plancia_core::relation::oom_killed(&object));
         // So that the filter finds the pods that were OOM-killed.
         let haystack = if oom > 0 { format!("{haystack} {}", OOM_FILTER.to_lowercase()) } else { haystack };
+        // And the pods that fail, whatever their status says.
+        let failing = self.slots[0].is_pod() && plancia_core::status::pod_failing(&object);
+        let haystack = if failing { format!("{haystack} {}", FAILING_FILTER.to_lowercase()) } else { haystack };
         let mut row = Row { key: key.clone(), object, cells, oom, haystack };
         self.rollup_dirty = true;
         match self.index.get(&key) {

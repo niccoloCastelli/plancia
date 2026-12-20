@@ -6,13 +6,12 @@
 //! seconds, and keeps the figures the page draws up to date. The figures
 //! themselves come from `plancia_core::status`.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::BTreeSet;
 
 use plancia_core::status::{self, Capacity, Consumer, History, PodCounts, Problem};
-use plancia_core::{
-    ApiCatalog, DynamicObject, Metrics, ObjKey, Query, ReadyCheck, ResourceStore, Update, WatchHandle, WatchStatus,
-};
+use plancia_core::{ApiCatalog, DynamicObject, Metrics, ReadyCheck, ResourceStore, Update};
+
+use crate::watch::Watches;
 
 /// How often metrics-server and the readiness checks are read, in seconds.
 pub const POLL_SECONDS: u64 = 15;
@@ -31,15 +30,6 @@ const WATCHED: [(&str, &str); 7] = [
     ("", "Event"),
 ];
 
-#[derive(Debug)]
-struct Watched {
-    kind: &'static str,
-    query: Query,
-    objects: HashMap<ObjKey, Arc<DynamicObject>>,
-    status: WatchStatus,
-    _handle: WatchHandle,
-}
-
 /// What came back from one reading of the cluster's state.
 #[derive(Debug, Clone)]
 pub struct Reading {
@@ -49,7 +39,7 @@ pub struct Reading {
 
 #[derive(Debug)]
 pub struct Overview {
-    watched: Vec<Watched>,
+    watches: Watches,
     /// What metrics-server said last; `None` before the first answer.
     pub metrics: Option<Result<Metrics, String>>,
     pub ready: Option<Result<Vec<ReadyCheck>, String>>,
@@ -80,18 +70,9 @@ impl Overview {
     /// Start watching what the page shows. Kinds the cluster does not
     /// serve are left out.
     pub fn open(store: &ResourceStore, catalog: &ApiCatalog) -> Self {
-        let watched = WATCHED
-            .iter()
-            .filter_map(|(group, kind)| {
-                let query = Query::new(catalog.find(group, kind)?.clone(), None, false);
-                let handle = store.subscribe(query.clone());
-                let (objects, status) = store.snapshot(&query).unwrap_or((Vec::new(), WatchStatus::Loading));
-                let objects = objects.into_iter().map(|object| (ObjKey::of(&object), object)).collect();
-                Some(Watched { kind, query, objects, status, _handle: handle })
-            })
-            .collect();
+        let watches = Watches::open(store, catalog, &WATCHED);
         let mut overview = Self {
-            watched,
+            watches,
             metrics: None,
             ready: None,
             history: History::default(),
@@ -113,19 +94,7 @@ impl Overview {
 
     /// Merge a batch from the store. The caller refreshes afterwards.
     pub fn apply(&mut self, updates: &[Update]) {
-        for update in updates {
-            let Some(watched) = self.watched.iter_mut().find(|watched| watched.query == update.query) else { continue };
-            for object in &update.applied {
-                watched.objects.insert(ObjKey::of(object), object.clone());
-            }
-            for key in &update.deleted {
-                watched.objects.remove(key);
-            }
-            if let Some(status) = &update.status {
-                watched.status = status.clone();
-            }
-            self.dirty = true;
-        }
+        self.dirty |= self.watches.apply(updates);
     }
 
     /// A reading of metrics-server and of the readiness checks arrived.
@@ -140,21 +109,23 @@ impl Overview {
     }
 
     fn objects(&self, kind: &str) -> impl Iterator<Item = &DynamicObject> {
-        let watched = self.watched.iter().find(|watched| watched.kind == kind);
-        watched.into_iter().flat_map(|watched| watched.objects.values()).map(|object| &**object)
+        self.watches.objects(kind)
     }
 
     /// Whether the first list of a kind has arrived.
     pub fn is_live(&self, kind: &str) -> bool {
-        self.watched.iter().any(|watched| watched.kind == kind && watched.status == WatchStatus::Live)
+        self.watches.is_live(kind)
     }
 
     /// Why a kind cannot be read, when it cannot.
     pub fn failure(&self, kind: &str) -> Option<&str> {
-        self.watched.iter().find(|watched| watched.kind == kind).and_then(|watched| match &watched.status {
-            WatchStatus::Failed(error) => Some(error.as_str()),
-            _ => None,
-        })
+        self.watches.failure(kind)
+    }
+
+    /// The cluster in the figures the fleet page shows of it too: its
+    /// nodes, the pods of the whole cluster, how full it is.
+    pub fn health(&self) -> status::Health {
+        status::Health::of(&self.nodes, self.pods.clone())
     }
 
     /// The readings of metrics-server, when there are any.
@@ -245,7 +216,7 @@ impl Overview {
 }
 
 /// A choice of namespaces in words: "shop" or "3 namespaces".
-fn scope_words(namespaces: &BTreeSet<String>) -> Option<String> {
+pub(crate) fn scope_words(namespaces: &BTreeSet<String>) -> Option<String> {
     match namespaces.len() {
         0 => None,
         1 => namespaces.first().cloned(),
