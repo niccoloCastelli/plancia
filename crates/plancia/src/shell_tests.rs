@@ -444,10 +444,8 @@ fn the_settings_choose_how_many_automation_runs_go_at_a_time() {
     assert_eq!((app.settings.automation_runs, app.tab(id).unwrap().automations.limit), (4, 4));
     let _ = app.update(Message::ShowDialog(Some(crate::app::Dialog::Settings)));
     assert!(shows(&app, "Automations"));
-    assert!(shows(
-        &app,
-        "An automation started on several resources runs on 4 at a time; the others wait for one to end. Each run is a process here and a command or a pod in the cluster."
-    ));
+    assert!(shows(&app, "An automation started on several resources runs on 4 at a time; the others wait their turn."));
+    assert!(shows(&app, "Runs at a time"));
     drive(&mut app, |ui| ui.click("8").map(drop));
     assert_eq!((app.settings.automation_runs, app.tab(id).unwrap().automations.limit), (8, 8));
     // A number written by hand in the file is brought within range.

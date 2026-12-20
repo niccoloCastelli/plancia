@@ -275,3 +275,47 @@ fn the_cluster_bar_scrolls_its_tiles_between_fixed_buttons() -> Result<(), Error
     assert_eq!(chrome::cluster_scroll_to(0, 3, total, viewport, down), Some(0.0));
     Ok(())
 }
+
+/// A form stands its labels above their controls and keeps the
+/// distances the design system gives, whichever dialog it is in.
+#[test]
+fn a_form_keeps_its_distances() -> Result<(), Error> {
+    use plancia_ui::form::{self, Field};
+    let theme = Theme::dark();
+    // A text stands for a control: it is found by what it says.
+    let control = |name: &'static str| iced::widget::text(name);
+    let view = || -> Element<'_, ()> {
+        let first = [
+            Field::new("Name", control("name-control")).view(theme),
+            Field::new("Short name", control("short-control")).help(theme, "Up to two letters.").view(theme),
+        ];
+        let second = [Field::new("Runs at a time", control("runs-control"))
+            .segmented()
+            .help(theme, "Four at a time.")
+            .view(theme)];
+        iced::widget::container(form::body([
+            form::section(theme, "Cluster", first),
+            form::section(theme, "Automations", second),
+        ]))
+        .width(400)
+        .into()
+    };
+    let mut ui = simulator(view());
+    let mut bounds = |text: &str| ui.find(text).map(|found| found.bounds());
+    let (top, bottom) = (|b: iced::Rectangle| b.y, |b: iced::Rectangle| b.y + b.height);
+    let gap = |above: iced::Rectangle, below: iced::Rectangle| (top(below) - bottom(above)).round();
+
+    // A label is above its control, at the left, 4 px from it.
+    let (label, name) = (bounds("Name")?, bounds("name-control")?);
+    assert_eq!((gap(label, name), label.x), (form::LABEL_GAP, name.x));
+    assert_eq!(form::LABEL_GAP, 4.0);
+    // Help is 4 px under a control, 12 px under a segmented control.
+    assert_eq!(gap(bounds("short-control")?, bounds("Up to two letters.")?), 4.0);
+    assert_eq!(gap(bounds("runs-control")?, bounds("Four at a time.")?), 12.0);
+    // Fields are 12 px apart, sections 16 px, a title 8 px above its fields.
+    assert_eq!(gap(name, bounds("Short name")?), 12.0);
+    assert_eq!(gap(bounds("Up to two letters.")?, bounds("Automations")?), 16.0);
+    assert_eq!(gap(bounds("Cluster")?, label), 8.0);
+    assert_eq!(gap(bounds("Automations")?, bounds("Runs at a time")?), 8.0);
+    Ok(())
+}

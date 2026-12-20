@@ -255,7 +255,8 @@ this.
   resources, after the same question; on one of its lines, on that
   resource alone. The resources are the ones recorded with the runs, so
   it works on another day too. A run recorded by an older Plancia has no
-  resource to run again on, and says so.
+  resource to run again on: its button is disabled and says why when the
+  pointer rests on it.
 
 ## More examples
 

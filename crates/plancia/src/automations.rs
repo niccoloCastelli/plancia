@@ -125,6 +125,14 @@ pub enum Shown {
     Unstarted(String, usize),
 }
 
+/// Why a run cannot be run again from the Runs view: it ran on a
+/// resource, and its record does not say which one, whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoResource;
+
+/// What the disabled Run again says when the pointer rests on it.
+pub const NO_RESOURCE_TIP: &str = "Recorded without its resource. Start it from the resource's menu.";
+
 /// What a line of the list of runs is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
@@ -569,6 +577,29 @@ impl Automations {
         let records = || self.history.iter().rev().filter(|(_, record)| record.batch.as_deref() == Some(id));
         let name = records().next().map(|(_, record)| record.automation.clone()).unwrap_or_default();
         (name, records().filter_map(|(_, record)| record.resource.clone()).collect())
+    }
+
+    /// What Run again would run for what is on screen: the automation
+    /// and the resources it ran on (none for one that needs none).
+    /// `Ok(None)` when no run is on screen; `Err` when it ran on a
+    /// resource that was not recorded with it, as runs were before
+    /// resources were kept whole, so that it cannot be run again from
+    /// here.
+    pub fn again(&self) -> Result<Option<(String, Vec<Target>)>, NoResource> {
+        let (name, targets, on_resource) = match (&self.shown, self.live(), self.past()) {
+            (Some(Shown::Batch(id)), ..) => {
+                let (name, targets) = self.batch_targets(id);
+                (name, targets, true)
+            }
+            (_, Some(run), _) => {
+                (run.plan.automation.clone(), run.plan.resource.iter().cloned().collect(), run.plan.target.is_some())
+            }
+            (_, None, Some(record)) => {
+                (record.automation.clone(), record.resource.iter().cloned().collect(), record.target.is_some())
+            }
+            _ => return Ok(None),
+        };
+        if on_resource && targets.is_empty() { Err(NoResource) } else { Ok(Some((name, targets))) }
     }
 
     /// The batch of this tab with this id.
@@ -1038,31 +1069,14 @@ impl Automations {
                 self.settle(now);
             }
             Event::Again => {
-                // What ran, and on what: the resources of a batch, the
-                // one of a run, or none.
-                let (name, targets, on_resource) = match (&self.shown, self.live(), self.past()) {
-                    (Some(Shown::Batch(id)), ..) => {
-                        let (name, targets) = self.batch_targets(id);
-                        (name, targets, true)
-                    }
-                    (_, Some(run), _) => {
-                        let resource = run.plan.resource.iter().cloned().collect();
-                        (run.plan.automation.clone(), resource, run.plan.target.is_some())
-                    }
-                    (_, None, Some(record)) => {
-                        let resource = record.resource.iter().cloned().collect();
-                        (record.automation.clone(), resource, record.target.is_some())
-                    }
-                    _ => return Effect::None,
-                };
+                // A run recorded without its resource has no button to
+                // press: nothing to do, and nothing to say.
+                let Some((name, targets)) = self.again().ok().flatten() else { return Effect::None };
                 let found = self.entries.iter().find(|entry| entry.is_usable() && entry.name() == name);
                 let Some(automation) = found.and_then(|entry| entry.automation.clone().ok()) else {
                     return self.fail(format!("there is no automation named {name} any more"), now);
                 };
-                if on_resource && targets.is_empty() {
-                    // A run recorded before resources were kept whole.
-                    return self.fail(format!("{name} runs on a resource: start it from the resource's menu"), now);
-                }
+                // Known only now: the automation may have changed since.
                 if !targets.is_empty() && !automation.applies_to_all(&targets) {
                     return self.fail(format!("{name} no longer runs on what it ran on then"), now);
                 }
@@ -1324,18 +1338,46 @@ command: [dump, \"{{ params.file }}\"]
         assert_eq!(asked, &targets);
         let _ = again.update(Event::Cancel, 30);
 
-        // A record from before resources were kept whole says where to start.
         let old = runs.join("000000000000001-dump.json");
         let mut record = history::list(&runs).pop().unwrap().1;
         record.resource = None;
         record.batch = None;
         record.write(&old).unwrap();
         again.reload();
+        // A record from before resources were kept whole cannot be run
+        // again from here: the button is disabled, and should the event
+        // come all the same nothing happens and nothing is said.
         let _ = again.update(Event::Open(Shown::Past(old)), 31);
-        let _ = again.update(Event::Again, 31);
-        assert!(again.ask.is_none());
-        let said = again.toasts.shown().last().unwrap().text.clone();
-        assert_eq!(said, "Dump runs on a resource: start it from the resource's menu.");
+        assert_eq!(again.again(), Err(NoResource));
+        assert_eq!(again.update(Event::Again, 31), Effect::None);
+        assert!(again.ask.is_none() && again.toasts.is_empty());
+        // The same for a batch of which no record has its resource.
+        for (path, mut record) in history::list(&runs) {
+            record.resource = None;
+            record.write(&path).unwrap();
+        }
+        again.reload();
+        let head = again.run_lines().into_iter().find(|line| matches!(line.kind, LineKind::Batch(_))).unwrap();
+        let _ = again.update(Event::Open(head.shown), 32);
+        assert_eq!(again.again(), Err(NoResource));
+        assert_eq!(again.update(Event::Again, 32), Effect::None);
+        assert!(again.toasts.is_empty());
+
+        // An automation that changed since: known only on the press, so
+        // the button stays and the reason is said.
+        let (_dir, mut model, _runs) = library();
+        let _ = model.update(Event::RunOn("Dump".into(), vec![pod("db-0", &["postgres"])]), 40);
+        let _ = model.update(Event::Confirm, 40);
+        let root = model.root.clone().unwrap();
+        std::fs::write(
+            root.join("dump.yaml"),
+            DUMP.replace("appliesTo: [Pod]", "appliesTo: [Pod]\nmatchLabels: { tier: db }"),
+        )
+        .unwrap();
+        model.reload();
+        assert!(model.again().is_ok());
+        let _ = model.update(Event::Again, 41);
+        assert_eq!(model.toasts.shown().last().unwrap().text, "Dump no longer runs on what it ran on then.");
     }
 
     #[test]

@@ -386,13 +386,7 @@ impl App {
     fn automation_run<'a>(&'a self, id: TabId, model: &'a Automations) -> Element<'a, Message> {
         let t = self.theme();
         let send = move |event| Message::Automations(id, event);
-        let again = widget::labelled_button(
-            t,
-            Icon::by_name("rotate-cw"),
-            "Run again",
-            Btn::Secondary,
-            Some(send(Event::Again)),
-        );
+        let again = self.run_again(id, model, true);
         let head =
             |name: String, place: String, command: String, state: (Status, String), buttons: Element<'a, Message>| {
                 column![
@@ -498,6 +492,20 @@ impl App {
         .into()
     }
 
+    /// The Run again button of what is on screen. A run recorded without
+    /// its resource cannot be run again from here: the button is
+    /// disabled and says why when the pointer rests on it.
+    fn run_again<'a>(&'a self, id: TabId, model: &'a Automations, ready: bool) -> Element<'a, Message> {
+        let t = self.theme();
+        let recorded = model.again().is_ok();
+        let press = (ready && recorded).then_some(Message::Automations(id, Event::Again));
+        let button = widget::labelled_button(t, Icon::by_name("rotate-cw"), "Run again", Btn::Secondary, press);
+        match recorded {
+            true => button,
+            false => plancia_ui::tip::tip(t, button, crate::automations::NO_RESOURCE_TIP),
+        }
+    }
+
     /// An automation started on several resources: how the whole stands,
     /// and each resource with its state, which opens its run.
     fn automation_batch<'a>(
@@ -529,13 +537,7 @@ impl App {
             plancia_ui::status::status(t, run_status(head.state), word),
             Space::new().width(Length::Fill),
             stop,
-            widget::labelled_button(
-                t,
-                Icon::by_name("rotate-cw"),
-                "Run again",
-                Btn::Secondary,
-                (!running).then(|| send(Event::Again)),
-            ),
+            self.run_again(id, model, !running),
         ]
         .spacing(SPACE_3)
         .align_y(Alignment::Center);

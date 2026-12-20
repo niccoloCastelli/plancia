@@ -14,7 +14,7 @@ use plancia_ui::space::*;
 use plancia_ui::style::{self, Btn};
 use plancia_ui::typography::*;
 use plancia_ui::widget::{self, Field};
-use plancia_ui::{ColorToken as T, detail, font};
+use plancia_ui::{ColorToken as T, detail, font, form};
 
 use crate::app::{App, Message};
 use crate::shell::Msg;
@@ -418,25 +418,12 @@ impl App {
                 .on_submit(msg(ClusterMsg::Save))
         };
         let initials = chrome::initials(if name.trim().is_empty() { context } else { name });
-        let labelled = |label: &'static str, control: Element<'a, Message>| {
-            row![text(label).size(UI).color(t.color(T::TextSecondary)).width(96), control]
-                .spacing(SPACE_3)
-                .align_y(Alignment::Center)
-        };
-        let mut body = column![
-            labelled("Name", field(NAME_ID, context, name, ClusterMsg::Name).width(Length::Fill).into()),
-            labelled(
-                "Short name",
-                row![
-                    field(SHORT_ID, &initials, short, ClusterMsg::Short).width(64),
-                    widget::muted(t, "Up to two letters, shown on the tile."),
-                ]
-                .spacing(SPACE_3)
-                .align_y(Alignment::Center)
-                .into()
-            ),
-        ]
-        .spacing(SPACE_3);
+        let mut fields: Vec<Element<'a, Message>> = vec![
+            form::Field::new("Name", field(NAME_ID, context, name, ClusterMsg::Name).width(Length::Fill)).view(t),
+            form::Field::new("Short name", field(SHORT_ID, &initials, short, ClusterMsg::Short).width(64))
+                .help(t, "Up to two letters, shown on the tile.")
+                .view(t),
+        ];
         if full {
             let choice = detail::segmented(
                 t,
@@ -445,7 +432,7 @@ impl App {
                     ("No", !favourite, msg(ClusterMsg::Favourite(false))),
                 ],
             );
-            body = body.push(labelled("Favourite", choice));
+            fields.push(form::Field::new("Favourite", row![choice]).view(t));
             let found = match self.tabs.iter().find(|tab| tab.context == context).map(|tab| &tab.prometheus) {
                 Some(crate::app::Prometheus::Found(source)) => format!("In use: {}.", source.label()),
                 Some(crate::app::Prometheus::Missing) => {
@@ -456,20 +443,16 @@ impl App {
             };
             let said = "Leave empty to look for it in the cluster. Or give an address, a Service as \
                         namespace/name:port, or off.";
-            let mut block = column![
-                labelled(
-                    "Prometheus",
-                    field(PROMETHEUS_ID, "looked for in the cluster", prometheus, ClusterMsg::Prometheus)
-                        .width(Length::Fill)
-                        .into()
-                ),
-                widget::muted(t, said),
-            ]
-            .spacing(SPACE_1);
+            let mut where_it_is = form::Field::new(
+                "Prometheus",
+                field(PROMETHEUS_ID, "looked for in the cluster", prometheus, ClusterMsg::Prometheus)
+                    .width(Length::Fill),
+            )
+            .help(t, said);
             if !found.is_empty() {
-                block = block.push(text(found).size(UI).color(t.color(T::Text)));
+                where_it_is = where_it_is.note(text(found).size(UI).color(t.color(T::Text)));
             }
-            body = body.push(block);
+            fields.push(where_it_is.view(t));
             // The login, for a Prometheus that wants one.
             let kind =
                 |label: &'static str, kind: LoginKind| (label, login.kind == kind, msg(ClusterMsg::LoginKind(kind)));
@@ -477,7 +460,7 @@ impl App {
                 t,
                 [kind("None", LoginKind::None), kind("Password", LoginKind::Basic), kind("Token", LoginKind::Bearer)],
             );
-            let mut block = column![labelled("Login", kinds)].spacing(SPACE_2);
+            fields.push(form::Field::new("Login", row![kinds]).view(t));
             // The eye at the right of a secret: shows it as typed until
             // it is pressed again. Its tooltip names the field, never
             // what is in it.
@@ -488,15 +471,29 @@ impl App {
                 };
                 widget::icon_button(t, glyph, tip, Some(msg(ClusterMsg::Reveal(!login.revealed))))
             };
+            // What the last field of a login says under itself.
+            let noted = |secret: form::Field<'a, Message>| {
+                secret
+                    .help(t, login_note(prometheus))
+                    .help(
+                        t,
+                        "The login is kept in logins.toml beside Plancia's settings, as typed, in a file only you \
+                         can read.",
+                    )
+                    .view(t)
+            };
             match login.kind {
                 LoginKind::None => {}
                 LoginKind::Basic => {
                     let password = |value: String| ClusterMsg::Password(Secret::new(value));
-                    block = block.push(labelled(
-                        "User name",
-                        field(USERNAME_ID, "", &login.username, ClusterMsg::Username).width(Length::Fill).into(),
-                    ));
-                    block = block.push(labelled(
+                    fields.push(
+                        form::Field::new(
+                            "User name",
+                            field(USERNAME_ID, "", &login.username, ClusterMsg::Username).width(Length::Fill),
+                        )
+                        .view(t),
+                    );
+                    fields.push(noted(form::Field::new(
                         "Password",
                         row![
                             field(PASSWORD_ID, "", login.password.expose(), password)
@@ -505,13 +502,12 @@ impl App {
                             eye("password"),
                         ]
                         .spacing(SPACE_1)
-                        .align_y(Alignment::Center)
-                        .into(),
-                    ));
+                        .align_y(Alignment::Center),
+                    )));
                 }
                 LoginKind::Bearer => {
                     let token = |value: String| ClusterMsg::Token(Secret::new(value));
-                    block = block.push(labelled(
+                    fields.push(noted(form::Field::new(
                         "Token",
                         row![
                             field(TOKEN_ID, "", login.token.expose(), token)
@@ -520,40 +516,27 @@ impl App {
                             eye("token"),
                         ]
                         .spacing(SPACE_1)
-                        .align_y(Alignment::Center)
-                        .into(),
-                    ));
+                        .align_y(Alignment::Center),
+                    )));
                 }
             }
-            if login.kind != LoginKind::None {
-                block = block.push(widget::muted(t, login_note(prometheus)));
-                block = block.push(widget::muted(
-                    t,
-                    "The login is kept in logins.toml beside Plancia's settings, as typed, in a file only you can \
-                     read.",
-                ));
-            }
-            body = body.push(block);
-            if let Some(entry) = self.catalog.get(context) {
-                let facts = [
-                    Field::mono("Context", context),
-                    Field::mono("Server", entry.server.clone().unwrap_or_else(|| "not set".to_string())),
-                    Field::mono("Kubeconfig", display_path(&entry.source)),
-                ];
-                body = body.push(widget::key_value(t, facts));
-            }
         }
-        body = body.push(widget::muted(t, "These are kept in Plancia's settings. The kubeconfig file is not changed."));
-        body = body.push(
-            row![
-                Space::new().width(Length::Fill),
-                chrome::dialog_button(t, "Cancel", Btn::Secondary, self.dialog_ring(0), Some(close.clone())),
-                chrome::dialog_button(t, "Save", Btn::Primary, self.dialog_ring(1), Some(msg(ClusterMsg::Save))),
-            ]
-            .spacing(SPACE_2),
-        );
+        let mut sections = vec![form::fields(fields)];
+        if full && let Some(entry) = self.catalog.get(context) {
+            let facts = [
+                Field::mono("Context", context),
+                Field::mono("Server", entry.server.clone().unwrap_or_else(|| "not set".to_string())),
+                Field::mono("Kubeconfig", display_path(&entry.source)),
+            ];
+            sections.push(widget::key_value(t, facts));
+        }
+        sections.push(widget::muted(t, "These are kept in Plancia's settings. The kubeconfig file is not changed."));
+        sections.push(form::actions([
+            chrome::dialog_button(t, "Cancel", Btn::Secondary, self.dialog_ring(0), Some(close.clone())),
+            chrome::dialog_button(t, "Save", Btn::Primary, self.dialog_ring(1), Some(msg(ClusterMsg::Save))),
+        ]));
         let title = if full { format!("Settings of {}", self.cluster_label(context)) } else { "Rename cluster".into() };
-        chrome::modal(t, chrome::dialog(t, title, 480.0, body.spacing(SPACE_4), close.clone()), close)
+        chrome::modal(t, chrome::dialog(t, title, 480.0, form::body(sections), close.clone()), close)
     }
 
     fn cluster_remove_dialog<'a>(&'a self, context: &'a str) -> Option<Element<'a, Message>> {

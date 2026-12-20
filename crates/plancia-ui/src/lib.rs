@@ -41,6 +41,7 @@ pub mod drawer;
 pub mod empty;
 pub mod focus;
 pub mod font;
+pub mod form;
 pub mod honeycomb;
 pub mod icon;
 pub mod input;

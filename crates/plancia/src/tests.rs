@@ -5104,6 +5104,193 @@ fn an_automation_runs_on_every_selected_pod_each_with_its_own_run() {
     shows(&app, &["Environment on 8 resources: 8 stopped.", "On 8 resources: 8 stopped.", "Stopped"]);
 }
 
+/// A pod of a stock cluster, as an automation sees it.
+fn stock_pod(name: &str) -> plancia_automation::Target {
+    plancia_automation::Target {
+        kind: "Pod".into(),
+        name: name.into(),
+        namespace: Some("kube-system".into()),
+        containers: vec!["main".into()],
+        ..Default::default()
+    }
+}
+
+/// What the process of a run does at its end: record how it went, and go.
+fn end_run(app: &mut App, id: TabId, target: &str, code: i32, output: &str) {
+    let now = app.now;
+    let tab = app.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+    let run = tab.automations.runs.iter().find(|run| run.plan.target.as_deref() == Some(target) && !run.ended);
+    let (run, plan) = run.map(|run| (run.id, run.plan.clone())).expect("a run on that resource");
+    let mut record = plancia_automation::history::Record::start(&plan, now);
+    record.ended = Some(now + 3);
+    record.exit_code = Some(code);
+    record.output = output.to_string();
+    record.write(plan.record.as_ref().unwrap()).unwrap();
+    tab.automations.run_ended(run, now);
+}
+
+/// Run again on a run recorded without its resource, as runs were before
+/// resources were kept whole: the button is disabled and says why when
+/// the pointer rests on it. Nothing is asked and nothing is said.
+#[test]
+fn run_again_is_disabled_for_a_run_recorded_without_its_resource() {
+    use crate::automations::{Event, NO_RESOURCE_TIP, Shown, View};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let dir = tempfile::tempdir().unwrap();
+    with_automations(&mut app, id, dir.path(), &[("environment.yaml", ENVIRONMENT)]);
+    let send = |app: &mut App, event| drop(app.update(Message::Automations(id, event)));
+
+    // A run with its resource: the button is there to press.
+    send(&mut app, Event::RunOn("Environment".into(), vec![stock_pod("coredns-ccb96694c-x7k2p")]));
+    end_run(&mut app, id, "Pod kube-system/coredns-ccb96694c-x7k2p", 0, "HOME=/root\n");
+    let _ = app.update(Message::Tick);
+    let _ = app.update(Message::Tick);
+    let recorded = app.tab(id).unwrap().automations.run_lines()[0].shown.clone();
+    let Shown::Past(path) = recorded.clone() else { panic!("the run is in the history: {recorded:?}") };
+    assert!(app.tab(id).unwrap().automations.again().is_ok());
+    drive(&mut app, |ui| ui.click("Run again").map(drop));
+    assert_eq!(app.tab(id).unwrap().automations.runs.len(), 1, "it asks nothing, so it runs again at once");
+    end_run(&mut app, id, "Pod kube-system/coredns-ccb96694c-x7k2p", 0, "");
+
+    // The same record as an older Plancia wrote it: no resource.
+    let mut record = plancia_automation::history::read(&path).unwrap();
+    record.resource = None;
+    record.write(&path).unwrap();
+    send(&mut app, Event::Reload);
+    send(&mut app, Event::Show(View::Runs));
+    send(&mut app, Event::Open(recorded));
+    assert!(app.tab(id).unwrap().automations.again().is_err());
+    let before = app.tab(id).unwrap().automations.run_lines().len();
+    drive(&mut app, |ui| ui.click("Run again").map(drop));
+    let tab = app.tab(id).unwrap();
+    assert_eq!(tab.automations.run_lines().len(), before, "a disabled button starts nothing");
+    assert!(tab.automations.ask.is_none() && tab.automations.toasts.is_empty(), "and nothing is said");
+
+    // Why, when the pointer rests on it: a tooltip, after the usual
+    // delay. A tooltip is drawn over the page, so it is told by the
+    // picture; `shell-dark-runs-again-tip` keeps it for a human.
+    let pictures = tempfile::tempdir().unwrap();
+    let picture = |ui: &mut Simulator<'_, Message>, name: &str, kept: Option<&std::path::Path>| -> String {
+        let snapshot = ui.snapshot(&app.iced_theme()).unwrap();
+        if let Some(kept) = kept {
+            assert!(snapshot.matches_image(kept).unwrap());
+        }
+        assert!(snapshot.matches_hash(pictures.path().join(name)).unwrap());
+        let written = std::fs::read_dir(pictures.path()).unwrap().flatten().find(|file| {
+            let file = file.file_name().to_string_lossy().to_string();
+            file.starts_with(&format!("{name}-")) && file.ends_with(".sha256")
+        });
+        std::fs::read_to_string(written.expect("a hash").path()).unwrap()
+    };
+    let mut ui = simulator(&app);
+    let at = ui.find("Run again").unwrap().bounds().center();
+    let hover = |ui: &mut Simulator<'_, Message>| {
+        ui.point_at(at);
+        let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at })]);
+    };
+    let before = picture(&mut ui, "before", None);
+    hover(&mut ui);
+    assert_eq!(picture(&mut ui, "arrived", None), before, "a disabled button does not answer the pointer");
+    std::thread::sleep(plancia_ui::tip::DELAY + std::time::Duration::from_millis(150));
+    hover(&mut ui);
+    let kept = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    for stale in std::fs::read_dir(&kept).into_iter().flatten().flatten() {
+        if stale.file_name().to_string_lossy().starts_with("shell-dark-runs-again-tip-") {
+            let _ = std::fs::remove_file(stale.path());
+        }
+    }
+    let shown = picture(&mut ui, "shown", Some(&kept.join("shell-dark-runs-again-tip")));
+    assert_ne!(shown, before, "the tooltip says why");
+    assert_eq!(NO_RESOURCE_TIP, "Recorded without its resource. Start it from the resource's menu.");
+}
+
+/// Draws the Runs view and the settings of a cluster in both themes into
+/// `target/snapshots/`, for a human to look at: a batch that is over, one
+/// that runs, and a run by itself. The names are those of a stock k3s.
+#[test]
+fn the_runs_view_renders_in_both_themes() -> Result<(), Error> {
+    use crate::automations::{Event, Shown, View};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    let pods = [
+        "coredns-ccb96694c-x7k2p",
+        "traefik-d7c9c5778-5wq8m",
+        "metrics-server-5985cbc9d7-r2j4n",
+        "local-path-provisioner-5cf85fd84d-9hzlt",
+        "svclb-traefik-6f1b2c3d-kq7vw",
+        "helm-install-traefik-crd-m8xzd",
+    ];
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        let (mut app, id) = connected(&runtime, &server);
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let ping = "name: Ping the API server\nmode: local\ncommand: kubectl get --raw /readyz\n";
+        with_automations(&mut app, id, folder.path(), &[("environment.yaml", ENVIRONMENT), ("ping.yaml", ping)]);
+        let send = |app: &mut App, event| drop(app.update(Message::Automations(id, event)));
+        let target = |name: &str| format!("Pod kube-system/{name}");
+
+        // A batch that is over: three went well, one did not.
+        send(&mut app, Event::RunOn("Environment".into(), pods[..4].iter().map(|name| stock_pod(name)).collect()));
+        send(&mut app, Event::Confirm);
+        for (at, name) in pods[..4].iter().enumerate() {
+            end_run(&mut app, id, &target(name), if at == 2 { 126 } else { 0 }, "PATH=/usr/local/bin:/usr/bin\n");
+        }
+        // A run by itself, which needs no resource.
+        app.now += 40;
+        send(&mut app, Event::Show(View::Library));
+        send(&mut app, Event::Select(1));
+        send(&mut app, Event::Run);
+        // A batch that runs: two over, four going, the rest waiting... of
+        // six, four go at a time.
+        app.now += 20;
+        send(&mut app, Event::RunOn("Environment".into(), pods.iter().map(|name| stock_pod(name)).collect()));
+        send(&mut app, Event::Confirm);
+        end_run(&mut app, id, &target(pods[0]), 0, "PATH=/usr/local/bin:/usr/bin\n");
+        app.now += 5;
+        let _ = app.update(Message::Tick);
+        let _ = app.update(Message::Tick);
+        let tab = app.tab(id).unwrap();
+        let (over, running) = (tab.automations.batches[0].id.clone(), tab.automations.batches[1].id.clone());
+        let single = tab.automations.runs.iter().find(|run| run.plan.target.is_none()).unwrap().id;
+        let recorded = tab.automations.run_lines().into_iter().find(|line| line.outcome == "Exited with 126").unwrap();
+
+        let context = app.tab(id).unwrap().context.clone();
+        let edit = crate::clusters::ClusterMsg::Edit(context, true);
+        let screens = [
+            ("runs", vec![Message::Automations(id, Event::Open(Shown::Batch(running)))]),
+            ("runs-over", vec![Message::Automations(id, Event::Open(Shown::Batch(over)))]),
+            ("runs-recorded", vec![Message::Automations(id, Event::Open(recorded.shown))]),
+            ("runs-single", vec![Message::Automations(id, Event::Open(Shown::Live(single)))]),
+            ("cluster-settings", vec![Message::Shell(crate::shell::Msg::Cluster(edit))]),
+        ];
+        for (name, messages) in screens {
+            for message in messages {
+                let _ = app.update(message);
+            }
+            let mut ui = simulator(&app);
+            let snapshot = ui.snapshot(&app.iced_theme())?;
+            let file = format!("shell-{theme}-{name}");
+            for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if stale.file_name().to_string_lossy().starts_with(&format!("{file}-")) {
+                    let _ = std::fs::remove_file(stale.path());
+                }
+            }
+            assert!(snapshot.matches_image(dir.join(&file))?);
+        }
+        // What the pictures are of.
+        let tab = app.tab(id).unwrap();
+        assert_eq!(tab.automations.batches[0].state.summary().to_string(), "3 succeeded, 1 failed");
+        assert_eq!(tab.automations.batches[1].state.summary().to_string(), "1 succeeded, 4 running, 1 waiting");
+        assert!(tab.automations.runs.iter().any(|run| run.id == single && !run.ended));
+    }
+    Ok(())
+}
+
 /// Automations are written in the app, copied to another cluster or to
 /// all of them, and deleted; a cluster's own version wins over the global
 /// one of the same name.

@@ -15,7 +15,7 @@ use plancia_ui::space::*;
 use plancia_ui::style::Btn;
 use plancia_ui::typography::*;
 use plancia_ui::widget::{self, Field};
-use plancia_ui::{ColorToken as T, Icon, detail, font, input, zoom};
+use plancia_ui::{ColorToken as T, Icon, detail, font, form, input, zoom};
 
 use crate::app::{Active, App, Appearance, Dialog, Message, REPOSITORY, WindowCmd};
 use crate::clusters::{ClusterDialog, ClusterMsg};
@@ -544,23 +544,28 @@ impl App {
         let runs =
             detail::segmented(t, [choice("1", 1), choice("2", 2), choice("4", 4), choice("8", 8), choice("16", 16)]);
         let runs_explain = format!(
-            "An automation started on several resources runs on {chosen} at a time; the others wait for one to \
-             end. Each run is a process here and a command or a pod in the cluster."
+            "An automation started on several resources runs on {chosen} at a time; the others wait their turn."
         );
-        let automations = column![row![runs], widget::muted(t, runs_explain)].spacing(SPACE_3);
-        let mut body = column![
-            detail::section(t, "Theme", theme),
-            detail::section(t, "Kubeconfig files", column![widget::muted(t, explain), files, add].spacing(SPACE_3)),
-            detail::section(t, "Automations", automations),
-        ]
-        .spacing(SPACE_4);
+        let runs = form::Field::new("Runs at a time", row![runs]).segmented().help(t, runs_explain);
+        let mut sections = vec![
+            form::section(t, "Theme", [form::Field::bare(row![theme]).view(t)]),
+            form::section(t, "Kubeconfig files", [widget::muted(t, explain), files.into(), add.into()]),
+            form::section(t, "Automations", [runs.view(t)]),
+        ];
         if let Some(hidden) = self.hidden_clusters() {
-            body = body.push(detail::section(t, "Hidden clusters", hidden));
+            sections.push(form::section(t, "Hidden clusters", [hidden]));
         }
-        let body = body.push(detail::section(t, "Files", widget::key_value(t, files_rows))).push(row![
-            Space::new().width(Length::Fill),
-            chrome::dialog_button(t, "Done", Btn::Primary, self.dialog_ring(0), Some(close.clone()))
-        ]);
+        sections.push(form::section(t, "Files", [widget::key_value(t, files_rows)]));
+        // Every change applies at once: Done only closes, so it is not
+        // the one filled button a dialog may have.
+        sections.push(form::actions([chrome::dialog_button(
+            t,
+            "Done",
+            Btn::Secondary,
+            self.dialog_ring(0),
+            Some(close.clone()),
+        )]));
+        let body = form::body(sections);
         chrome::modal(t, chrome::dialog(t, "Settings", 620.0, body, close.clone()), close)
     }
 
