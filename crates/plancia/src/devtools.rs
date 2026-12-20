@@ -41,6 +41,12 @@
 //!   `PLANCIA_WAIT` then says when the picture is taken.
 //! - `PLANCIA_RANGE=1h|6h|24h|7d` starts with that range chosen for the
 //!   charts of Prometheus.
+//! - `PLANCIA_PALETTE=<text>` opens the command palette and types that
+//!   into it before the picture (an empty value only opens it).
+//! - `PLANCIA_CLOSE_AFTER=<milliseconds>` asks the window to close that
+//!   long after it opened, as its close button does, to try the system
+//!   tray; `PLANCIA_SHOW_AFTER=<milliseconds>` then asks for it back, as
+//!   a press on the tray's icon does.
 //! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
 //!   all of that has happened (or, without `PLANCIA_SHOW`, once the first
 //!   cluster tab has connected), then exits.
@@ -144,6 +150,14 @@ pub fn subscription() -> iced::Subscription<Message> {
     iced::Subscription::none()
 }
 
+/// Called when the window opens for the first time.
+pub fn window_opened() -> Task<Message> {
+    #[cfg(feature = "screenshot")]
+    return enabled::window_opened();
+    #[cfg(not(feature = "screenshot"))]
+    Task::none()
+}
+
 /// The size to open the window at, from `PLANCIA_WINDOW=widthxheight`,
 /// for scripted checks of narrow and wide windows.
 pub fn window_size() -> Option<iced::Size> {
@@ -239,6 +253,19 @@ mod enabled {
 
     fn later(after: Duration, msg: Msg) -> Task<Message> {
         Task::perform(tokio::time::sleep(after), move |()| Message::Dev(msg.clone()))
+    }
+
+    /// The window opened for the first time: the scripted close and the
+    /// return from the tray.
+    pub fn window_opened() -> Task<Message> {
+        let after = |name: &str, message: Message| match env(name).and_then(|v| v.parse().ok()) {
+            Some(millis) => Task::perform(tokio::time::sleep(Duration::from_millis(millis)), move |()| message.clone()),
+            None => Task::none(),
+        };
+        Task::batch([
+            after("PLANCIA_CLOSE_AFTER", Message::CloseRequested),
+            after("PLANCIA_SHOW_AFTER", Message::Tray(crate::tray::Event::Show)),
+        ])
     }
 
     /// Let the settled state reach the screen before capturing it.
@@ -521,6 +548,15 @@ mod enabled {
                 }
                 if std::env::var_os("PLANCIA_SCREENSHOT").is_none() {
                     return iced::exit();
+                }
+                // `PLANCIA_PALETTE=<text>`: the palette, with that typed.
+                static PALETTE: AtomicBool = AtomicBool::new(false);
+                if let Some(typed) = env("PLANCIA_PALETTE")
+                    && !PALETTE.swap(true, Ordering::Relaxed)
+                {
+                    let open = app.update(Message::OpenPalette);
+                    let search = app.update(Message::Palette(plancia_ui::palette::Event::Search(typed)));
+                    return Task::batch([open, search, later(Duration::from_millis(300), Msg::Capture)]);
                 }
                 // The picture is of what was last drawn, and a text editor's
                 // text is only in it if nothing was laid out since. So wait

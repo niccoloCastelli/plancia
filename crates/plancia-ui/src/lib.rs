@@ -28,6 +28,8 @@
 //! - [`input`]: search field and drop-down.
 //! - [`nav`]: the accordion navigation of the sidebar.
 //! - [`menu`]: the menu, for menu bars, context menus and choosers.
+//! - [`palette`]: the command palette: a search field over the window and
+//!   the rows that match it.
 //! - [`focus`]: which region has keyboard focus, and the focus ring.
 //! - [`tip`]: tooltips and key caps.
 //! - [`chrome`]: the window's own title bar with menus and window buttons,
@@ -52,6 +54,7 @@ pub mod log;
 pub mod measure;
 pub mod menu;
 pub mod nav;
+pub mod palette;
 pub mod picker;
 pub mod scroll;
 pub mod space;

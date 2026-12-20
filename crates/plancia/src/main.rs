@@ -23,12 +23,14 @@ mod icons;
 mod keys;
 mod overview;
 mod overview_view;
+mod palette;
 mod pods;
 mod runner;
 mod section;
 mod shell;
 mod sidebar;
 mod trace;
+mod tray;
 mod view;
 
 #[cfg(test)]
@@ -74,6 +76,7 @@ fn main() -> ExitCode {
 
 fn gui(open_context: Option<String>) -> iced::Result {
     prefer_vulkan();
+    frugal_runtime();
     // The settings decide whether the window has desktop decorations, so
     // they are read here, before the window exists. It is one small file.
     let settings_path = plancia_core::settings::default_path();
@@ -83,44 +86,88 @@ fn gui(open_context: Option<String>) -> iced::Result {
     // not to make the window larger on screen, only what is in it.
     let zoom = plancia_ui::zoom::factor(loaded.settings.zoom);
     let size = devtools::window_size().unwrap_or(iced::Size::new(1200.0, 800.0));
-    let boot = move || {
-        App::with_settings(open_context.clone(), loaded.settings.clone(), settings_path.clone(), loaded.warning.clone())
-    };
-    let app = iced::application(boot, App::update, App::view)
-        .title(App::window_title)
-        .theme(App::iced_theme)
-        .scale_factor(App::scale_factor)
-        .subscription(App::subscription)
-        .default_font(plancia_ui::font::UI)
-        .window(iced::window::Settings {
-            size: iced::Size::new(size.width / zoom, size.height / zoom),
-            min_size: Some(iced::Size::new(720.0, 480.0)),
-            decorations: !custom_title_bar,
-            icon: window_icon(),
-            #[cfg(target_os = "linux")]
-            platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: "plancia".into(),
-                ..Default::default()
-            },
+    let window = iced::window::Settings {
+        size: iced::Size::new(size.width / zoom, size.height / zoom),
+        min_size: Some(iced::Size::new(720.0, 480.0)),
+        decorations: !custom_title_bar,
+        icon: window_icon(),
+        // Closing the window is the app's to decide: it may stay in the
+        // system tray.
+        exit_on_close_request: false,
+        #[cfg(target_os = "linux")]
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: "plancia".into(),
             ..Default::default()
-        });
+        },
+        ..Default::default()
+    };
+    let boot = move || {
+        let (mut app, start) = App::with_settings(
+            open_context.clone(),
+            loaded.settings.clone(),
+            settings_path.clone(),
+            loaded.warning.clone(),
+        );
+        let open = app.open_window(window.clone());
+        (app, iced::Task::batch([open, start]))
+    };
+    // A daemon, not an application: it goes on without a window, which
+    // is what staying in the system tray needs.
+    let app = iced::daemon(boot, App::update, view)
+        .title(|app: &App, _window| app.window_title())
+        .theme(|app: &App, _window| app.iced_theme())
+        .scale_factor(|app: &App, _window| app.scale_factor())
+        .subscription(App::subscription)
+        .default_font(plancia_ui::font::UI);
     plancia_ui::font::files().fold(app, |app, bytes| app.font(bytes)).run()
 }
 
-/// The application icon for the window and the taskbar, rasterised from
-/// its SVG. `None` if that fails, which leaves the desktop's default.
-fn window_icon() -> Option<iced::window::Icon> {
-    const SIDE: u32 = 128;
+/// The one window of the app.
+fn view(app: &App, _window: iced::window::Id) -> iced::Element<'_, app::Message> {
+    app.view()
+}
+
+/// The application icon as straight RGBA at `side` pixels, rasterised
+/// from its SVG. `None` if that fails.
+pub(crate) fn app_icon_rgba(side: u32) -> Option<Vec<u8>> {
     let tree = resvg::usvg::Tree::from_data(plancia_ui::icon::APP_ICON_SVG, &resvg::usvg::Options::default()).ok()?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(SIDE, SIDE)?;
-    let scale = SIDE as f32 / tree.size().width();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side)?;
+    let scale = side as f32 / tree.size().width();
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    // The pixmap is premultiplied; the window wants straight alpha.
+    // The pixmap is premultiplied; the window and the tray want straight alpha.
     let rgba = pixmap.pixels().iter().flat_map(|p| {
         let c = p.demultiply();
         [c.red(), c.green(), c.blue(), c.alpha()]
     });
-    iced::window::icon::from_rgba(rgba.collect(), SIDE, SIDE).ok()
+    Some(rgba.collect())
+}
+
+/// The application icon for the window and the taskbar. `None` if it
+/// cannot be drawn, which leaves the desktop's default.
+fn window_icon() -> Option<iced::window::Icon> {
+    const SIDE: u32 = 128;
+    iced::window::icon::from_rgba(app_icon_rgba(SIDE)?, SIDE, SIDE).ok()
+}
+
+/// Keep the memory of a many-core machine in hand. The async runtime
+/// starts a worker for every core, and the C library gives every thread
+/// that allocates a pool of its own, which it does not hand back: on 32
+/// cores that is several megabytes of nothing. Talking to a few clusters
+/// needs neither, so the workers are capped at eight and the pools at
+/// two. `TOKIO_WORKER_THREADS` still overrides the first.
+fn frugal_runtime() {
+    const WORKERS: usize = 8;
+    let cores = std::thread::available_parallelism().map_or(WORKERS, usize::from);
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() && cores > WORKERS {
+        // SAFETY: called at the start of `gui`, before iced starts any thread.
+        unsafe { std::env::set_var("TOKIO_WORKER_THREADS", WORKERS.to_string()) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `mallopt` only sets a limit of the allocator; nothing else
+    // runs yet.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
 }
 
 /// wgpu's default is every backend, and on Linux bringing up EGL next to

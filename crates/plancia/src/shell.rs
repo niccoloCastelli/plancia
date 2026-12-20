@@ -49,6 +49,9 @@ impl App {
                     MenuItem::Separator,
                     close,
                     MenuItem::Separator,
+                    MenuItem::action("Command palette\u{2026}", Message::OpenPalette)
+                        .with_icon(named("search"))
+                        .with_shortcut(keys::keys_of(Command::Palette)),
                     MenuItem::action("Settings", Message::ShowDialog(Some(Dialog::Settings)))
                         .with_icon(named(action::SETTINGS))
                         .with_shortcut(keys::keys_of(Command::Settings)),
@@ -288,6 +291,7 @@ impl App {
             || self.shell.group_menu.is_some()
             || self.dialog.is_some()
             || self.shell.shortcuts
+            || self.palette.is_some()
             || self.shell.cluster_dialog.is_some()
             || self.active_tab().is_some_and(|tab| {
                 tab.browser.popup_open()
@@ -440,6 +444,15 @@ impl App {
                 |toast| Message::Shell(Msg::Cluster(ClusterMsg::DismissToast(toast))),
             ));
         }
+        if let Some(open) = &self.palette {
+            layers.push(plancia_ui::palette::view(
+                t,
+                &open.state,
+                &open.entries,
+                self.shell.window_width,
+                Message::Palette,
+            ));
+        }
         if self.custom_title_bar && !self.maximized {
             layers.push(chrome::resize_edges(|direction| Message::Window(WindowCmd::Resize(direction))));
         }
@@ -552,6 +565,9 @@ impl App {
             form::section(t, "Kubeconfig files", [widget::muted(t, explain), files.into(), add.into()]),
             form::section(t, "Automations", [runs.view(t)]),
         ];
+        if crate::tray::SUPPORTED {
+            sections.push(form::section(t, "Window", [self.tray_setting()]));
+        }
         if let Some(hidden) = self.hidden_clusters() {
             sections.push(form::section(t, "Hidden clusters", [hidden]));
         }
@@ -567,6 +583,23 @@ impl App {
         )]));
         let body = form::body(sections);
         chrome::modal(t, chrome::dialog(t, "Settings", 620.0, body, close.clone()), close)
+    }
+
+    /// Settings, Window: whether closing the window leaves Plancia in
+    /// the system tray. Disabled, with the reason, where there is none.
+    fn tray_setting(&self) -> Element<'_, Message> {
+        let t = self.theme();
+        let on = self.settings.close_to_tray;
+        let (toggle, help) = match &self.tray {
+            crate::tray::State::Unavailable(why) if on => (None, why.clone()),
+            _ => (
+                Some(Message::SetCloseToTray(!on)),
+                "Watches, logs, shells, port-forwards and automations go on. Show Plancia or Quit from the tray icon."
+                    .to_string(),
+            ),
+        };
+        let label = "Keep running in the system tray when the window is closed";
+        form::Field::bare(widget::checkbox(t, label, on, toggle)).help(t, help).view(t)
     }
 
     fn about_dialog(&self) -> Element<'_, Message> {
@@ -634,8 +667,8 @@ pub enum Msg {
     ToggleSubgroup(String),
     /// Show or hide the list of keyboard shortcuts.
     Shortcuts(bool),
-    /// The window is this tall now (for placing menus).
-    WindowHeight(f32),
+    /// The window is this large now (for placing menus and the palette).
+    WindowSize(iced::Size),
     /// Draw everything larger or smaller, or at the normal size again.
     Zoom(Zoom),
     /// A cluster's own dialogs and its place in the cluster bar.
@@ -677,9 +710,18 @@ pub struct State {
     /// Which menu `menu_row` belongs to; a different menu starts fresh.
     menu_of: Option<String>,
     window_height: f32,
+    window_width: f32,
+    /// The window reported its size at least once.
+    sized: bool,
 }
 
 impl State {
+    /// The size of the window as it last reported it, in the app's own
+    /// pixels; `None` before it reported one.
+    pub(crate) fn window_size(&self) -> Option<iced::Size> {
+        self.sized.then(|| iced::Size::new(self.window_width, self.window_height))
+    }
+
     /// The height of the window, as last reported.
     pub(crate) fn window_height(&self) -> f32 {
         self.window_height
@@ -690,6 +732,7 @@ impl State {
     /// pixels, and no resize is reported for that.
     pub(crate) fn zoomed(&mut self, from: u16, to: u16) {
         self.window_height *= zoom::factor(from) / zoom::factor(to);
+        self.window_width *= zoom::factor(from) / zoom::factor(to);
     }
 }
 
@@ -711,6 +754,8 @@ impl Default for State {
             from_keyboard: false,
             menu_of: None,
             window_height: 800.0,
+            window_width: 1200.0,
+            sized: false,
         }
     }
 }
@@ -871,9 +916,7 @@ impl App {
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 Some(Message::Shell(Msg::Key(key, modifiers, status == iced::event::Status::Captured)))
             }
-            iced::Event::Window(iced::window::Event::Resized(size)) => {
-                Some(Message::Shell(Msg::WindowHeight(size.height)))
-            }
+            iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::Shell(Msg::WindowSize(size))),
             _ => None,
         })];
         if self.shell.dragging {
@@ -965,8 +1008,10 @@ impl App {
                 self.shell.shortcuts = open;
                 Task::none()
             }
-            Msg::WindowHeight(height) => {
-                self.shell.window_height = height;
+            Msg::WindowSize(size) => {
+                self.shell.window_height = size.height;
+                self.shell.window_width = size.width;
+                self.shell.sized = true;
                 Task::none()
             }
             Msg::Zoom(step) => match self.zoom_after(step) {
@@ -1004,6 +1049,24 @@ impl App {
                 Some(Command::CloseDockTab) if modifiers.shift() => self.run_command(Command::CloseDockTab),
                 _ => Task::none(),
             };
+        }
+        // The palette keeps the keys while it is open: what is typed goes
+        // to its field, the arrows move through its rows, and Ctrl+K
+        // closes it again.
+        if self.palette.is_some() {
+            use plancia_ui::palette::{Event, PAGE};
+            let event = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => Event::Move(1),
+                Key::Named(Named::ArrowUp) => Event::Move(-1),
+                Key::Named(Named::PageDown) => Event::Move(PAGE),
+                Key::Named(Named::PageUp) => Event::Move(-PAGE),
+                // The field reports Enter itself when it has the keyboard.
+                Key::Named(Named::Enter) if !captured => Event::Submit,
+                Key::Named(Named::Escape) => Event::Close,
+                _ if keys::command_of(&key, modifiers) == Some(Command::Palette) => Event::Close,
+                _ => return Task::none(),
+            };
+            return self.run_from_keyboard(Message::Palette(event));
         }
         // A shortcut of the app closes an open menu and then runs, as it
         // does over a pop-up of the resource view. (A dialog keeps the keys.)
@@ -1138,6 +1201,7 @@ impl App {
             Command::ZoomIn => self.update_shell(Msg::Zoom(Zoom::In)),
             Command::ZoomOut => self.update_shell(Msg::Zoom(Zoom::Out)),
             Command::ZoomReset => self.update_shell(Msg::Zoom(Zoom::Reset)),
+            Command::Palette => self.toggle_palette(),
             Command::ShortcutsHelp => {
                 self.shell.shortcuts = true;
                 Task::none()
@@ -1167,7 +1231,6 @@ impl App {
             Command::Settings
             | Command::Quit
             | Command::NamespaceChecklist
-            | Command::Palette
             | Command::FocusFilter
             | Command::FoldYaml
             | Command::UnfoldYaml

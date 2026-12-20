@@ -284,8 +284,23 @@ pub enum Message {
     WindowResized,
     Maximized(bool),
     Quit,
+    /// The window was asked to close: by its button, the desktop or a key.
+    CloseRequested,
+    /// The window opened.
+    WindowOpened,
+    /// Something happened on the icon in the system tray.
+    Tray(crate::tray::Event),
+    /// Whether closing the window leaves Plancia in the system tray.
+    SetCloseToTray(bool),
     /// The shell's own controls and the keyboard (`crate::shell`).
     Shell(crate::shell::Msg),
+    /// Open the command palette, or close it.
+    OpenPalette,
+    /// Something happened in the command palette.
+    Palette(plancia_ui::palette::Event),
+    /// Select this object in the list on screen and open the side panel
+    /// on it.
+    ShowRow(TabId, ObjKey),
     /// A frame was drawn (only subscribed to while tracing startup).
     Frame,
     #[cfg(feature = "screenshot")]
@@ -317,6 +332,16 @@ pub struct App {
     /// The context whose rail menu is open.
     pub rail_menu: Option<String>,
     pub dialog: Option<Dialog>,
+    /// How the window is opened, to open it again from the system tray.
+    /// `None` in tests, which have no window.
+    window: Option<window::Settings>,
+    /// Whether the window is open; the app goes on without it while it
+    /// is in the system tray.
+    pub window_open: bool,
+    /// Whether the system tray can hold the app.
+    pub tray: crate::tray::State,
+    /// The command palette, while it is open.
+    pub palette: Option<crate::palette::Palette>,
     /// The path being typed in the settings dialog.
     pub import_path: String,
     /// Whether the app draws its own title bar (no desktop decorations).
@@ -444,6 +469,10 @@ impl App {
             menu: None,
             rail_menu: None,
             dialog: None,
+            window: None,
+            window_open: true,
+            tray: Default::default(),
+            palette: None,
             import_path: String::new(),
             maximized: false,
             shell: crate::shell::State::default(),
@@ -511,6 +540,11 @@ impl App {
         if self.custom_title_bar {
             subs.push(window::resize_events().map(|_| Message::WindowResized));
         }
+        subs.push(window::close_requests().map(|_| Message::CloseRequested));
+        // The icon is in the tray for as long as closing leads there.
+        if crate::tray::SUPPORTED && self.settings.close_to_tray && self.window.is_some() {
+            subs.push(crate::tray::events().map(Message::Tray));
+        }
         if trace::enabled() && !self.first_frame_seen {
             subs.push(iced::window::frames().map(|_| Message::Frame));
         }
@@ -551,7 +585,8 @@ impl App {
             }));
         }
         // The cluster page reads usage and readiness every few seconds.
-        if let Some(tab) = self.active_tab().filter(|tab| tab.overview.is_some()) {
+        // Not while the window is in the tray: nobody reads it there.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.overview.is_some() && self.window_open) {
             let every = std::time::Duration::from_secs(crate::overview::POLL_SECONDS);
             subs.push(iced::time::every(every).with(tab.id).map(|(id, _)| Message::Poll(id)));
         }
@@ -571,7 +606,9 @@ impl App {
         // What Argo CD was asked for is followed in every tab, whatever shows.
         let follows = |tab: &ClusterTab| !tab.automations.runs.is_empty() || tab.argo.is_some();
         // A toast of the shell goes away by the clock, whatever shows.
-        if self.active_tab().is_some_and(ticks) || self.tabs.iter().any(follows) || !self.shell.toasts.is_empty() {
+        // Ages are not refreshed for a window that is in the tray.
+        let shown = self.window_open && (self.active_tab().is_some_and(ticks) || !self.shell.toasts.is_empty());
+        if shown || self.tabs.iter().any(follows) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
         // The modifiers held, for Ctrl and Shift presses on rows. The keys
@@ -613,6 +650,12 @@ impl App {
         self.observe(&message);
         // Anything that is not about a menu closes the menus: a row was
         // chosen, or something else happened and the menu is stale.
+        // Escape closes the palette and nothing under it.
+        // The key itself reaches the palette through the shell, which
+        // closes it.
+        if matches!(message, Message::Dismiss) && self.palette.is_some() {
+            return Task::none();
+        }
         if matches!(message, Message::Dismiss) && self.menu.is_none() && self.rail_menu.is_none() {
             self.dialog = None;
         }
@@ -647,10 +690,13 @@ impl App {
             | Message::SettingsSaved(_)
             | Message::WindowResized
             | Message::Maximized(_)
+            | Message::WindowOpened
+            | Message::Tray(crate::tray::Event::Ready | crate::tray::Event::Unavailable(_))
             // A menu that opens over the honeycomb takes the pointer off it.
             | Message::Comb(_, plancia_ui::honeycomb::Event::Hover(_))
             // So does one that opens over the edge of the dock.
             | Message::Dock(_, crate::dock::Event::Edge(plancia_ui::dock::Event::Hover(_)))
+            | Message::Palette(_)
             | Message::Shell(_) => {}
             #[cfg(feature = "screenshot")]
             Message::Dev(_) => {}
@@ -1239,13 +1285,43 @@ impl App {
                 Task::none()
             }
             Message::CopyRepository => iced::clipboard::write(REPOSITORY.to_string()),
+            Message::Window(WindowCmd::Close) => self.close_window(),
             Message::Window(command) => window::latest().and_then(move |id| match command {
                 WindowCmd::Drag => window::drag(id),
                 WindowCmd::Minimize => window::minimize(id, true),
                 WindowCmd::ToggleMaximize => window::toggle_maximize(id),
                 WindowCmd::Resize(direction) => window::drag_resize(id, direction),
-                WindowCmd::Close => window::close(id),
+                WindowCmd::Close => Task::none(),
             }),
+            Message::CloseRequested => self.close_window(),
+            Message::WindowOpened => {
+                trace::mark("window opened");
+                Task::none()
+            }
+            Message::Tray(event) => {
+                use crate::tray::{Event, State};
+                match event {
+                    Event::Ready => {
+                        trace::mark("tray ready");
+                        self.tray = State::Ready;
+                        Task::none()
+                    }
+                    Event::Unavailable(why) => {
+                        self.tray = State::Unavailable(why);
+                        // Without a tray nothing would bring a closed
+                        // window back.
+                        if self.window_open { Task::none() } else { self.show_window() }
+                    }
+                    Event::Show => self.show_window(),
+                    Event::Quit => iced::exit(),
+                }
+            }
+            Message::SetCloseToTray(on) => {
+                self.settings.close_to_tray = on;
+                // The icon goes with the setting, and what it said with it.
+                self.tray = Default::default();
+                self.save_settings()
+            }
             Message::WindowResized => window::latest().and_then(window::is_maximized).map(Message::Maximized),
             Message::Maximized(maximized) => {
                 self.maximized = maximized;
@@ -1253,6 +1329,13 @@ impl App {
             }
             Message::Quit => iced::exit(),
             Message::Shell(message) => self.update_shell(message),
+            Message::OpenPalette => self.toggle_palette(),
+            Message::Palette(event) => self.update_palette(event),
+            Message::ShowRow(id, key) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let effect = tab.browser.open_when_listed(key, self.now);
+                self.run(id, effect)
+            }
             Message::SystemDark(dark) => {
                 self.system_dark = dark;
                 self.iced_theme = self.theme().iced_theme();
@@ -1268,6 +1351,50 @@ impl App {
             #[cfg(feature = "screenshot")]
             Message::Dev(msg) => devtools::update(self, msg),
         }
+    }
+
+    /// Open the window for the first time, with these settings, which
+    /// are kept to open it again.
+    pub fn open_window(&mut self, settings: window::Settings) -> Task<Message> {
+        self.window = Some(settings.clone());
+        self.window_open = true;
+        let (_, open) = window::open(settings);
+        Task::batch([open.map(|_| Message::WindowOpened), devtools::window_opened()])
+    }
+
+    /// Whether closing the window leaves the app in the system tray: the
+    /// setting is on and the tray has the icon.
+    pub fn closes_to_tray(&self) -> bool {
+        self.settings.close_to_tray && self.tray == crate::tray::State::Ready
+    }
+
+    /// The window was asked to close. With the tray to go to, only the
+    /// window goes: the clusters stay connected and what runs goes on.
+    /// Otherwise the app ends.
+    fn close_window(&mut self) -> Task<Message> {
+        if !self.closes_to_tray() {
+            return iced::exit();
+        }
+        self.window_open = false;
+        trace::mark("window closed, staying in the tray");
+        // Nothing floats over a window that is not there.
+        self.menu = None;
+        self.rail_menu = None;
+        self.palette = None;
+        window::latest().and_then(window::close)
+    }
+
+    /// Bring the window back from the tray, or to the front if it is open.
+    fn show_window(&mut self) -> Task<Message> {
+        if self.window_open {
+            return window::latest().and_then(window::gain_focus);
+        }
+        let Some(mut settings) = self.window.clone() else { return Task::none() };
+        // As large as it was when it was closed.
+        settings.size = self.shell.window_size().unwrap_or(settings.size);
+        self.window_open = true;
+        let (_, open) = window::open(settings);
+        open.map(|_| Message::WindowOpened)
     }
 
     /// Focus the tab of `context`, opening and connecting it if needed.

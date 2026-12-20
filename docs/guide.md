@@ -1,0 +1,302 @@
+# Plancia user guide
+
+Plancia is a desktop app for looking at Kubernetes clusters and working in
+them. It is one native program: no browser inside, nothing to run in the
+cluster, and reading a cluster needs nothing else installed. This guide
+covers version 1.0 on Linux and macOS.
+
+- [Installing](#installing)
+- [Clusters](#clusters)
+- [The window](#the-window)
+- [The command palette](#the-command-palette)
+- [Lists](#lists)
+- [One resource](#one-resource)
+- [Logs, shells and port-forwards](#logs-shells-and-port-forwards)
+- [The cluster's overview](#the-clusters-overview)
+- [Helm](#helm)
+- [Argo CD](#argo-cd)
+- [Automations](#automations)
+- [Settings](#settings)
+- [The system tray](#the-system-tray)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [What Plancia changes, and what it keeps](#what-plancia-changes-and-what-it-keeps)
+- [When something is wrong](#when-something-is-wrong)
+
+## Installing
+
+Packages are on the [releases page](https://github.com/niccoloCastelli/plancia/releases).
+
+| System | File | How |
+|---|---|---|
+| Debian, Ubuntu | `plancia_<version>-1_amd64.deb` | `sudo apt install ./plancia_<version>-1_amd64.deb` |
+| Fedora, openSUSE | `plancia-<version>-1.x86_64.rpm` | `sudo dnf install ./plancia-<version>-1.x86_64.rpm` |
+| Any Linux | `plancia-<version>-x86_64-linux.tar.gz` | Unpack it and run `./install.sh` (for you alone, under `~/.local`) or `sudo ./install.sh /usr/local` (for everyone). `./install.sh --uninstall` removes it |
+| macOS 11 or later | `plancia-<version>-macos-universal.dmg` | Open it and drag Plancia to Applications |
+
+On Linux, Plancia draws with Vulkan (or OpenGL) on Wayland or X11. The
+packages install the program, its entry in the applications menu and its
+icon, so the task switcher shows the Plancia icon for its window.
+
+The macOS app is not signed with an Apple developer identity. The first
+time, macOS refuses to open it: open **System Settings, Privacy &
+Security**, and press **Open Anyway** next to the line about Plancia. The
+macOS build of 1.0 is compiled and tested by the build service; the Linux
+build is the one used every day.
+
+To build it yourself you need Rust 1.95 or newer:
+
+```bash
+cargo build --release
+```
+
+The program is `target/release/plancia`. `packaging/linux/package.sh` and
+`packaging/macos/package.sh` build the packages above.
+
+## Clusters
+
+Plancia reads the clusters of your kubeconfig: the files in `KUBECONFIG`, or
+`~/.kube/config`. Login helpers of cloud providers and OIDC logins named in
+the kubeconfig work as they do with `kubectl`.
+
+- The **Clusters** page lists every context. Press one to connect. Each
+  open cluster keeps its own connection; several can be open at once.
+- The **cluster bar** at the far left has a tile for every cluster.
+  A press opens or shows it; a right click connects or disconnects it,
+  stars it as a favourite, moves it, renames it, opens its settings or
+  removes it from view. Ctrl+1 to Ctrl+9 open the first nine, Ctrl+Tab
+  goes to the next open one.
+- **File, Import kubeconfig** adds another file. Only its path is kept;
+  credentials stay in the file. Nothing Plancia does changes a kubeconfig
+  file.
+- A cluster's **settings** hold the name and the two letters it goes by in
+  Plancia, and where its Prometheus is.
+
+Start Plancia on one cluster with `plancia --context NAME`.
+
+## The window
+
+From left to right: the cluster bar, the **left menu** with the sections of
+the open cluster, the page, and the **side panel** of the selected
+resource. Shells and logs open in a **dock** under the page.
+
+The left menu follows the grouping of OpenLens: Overview, Nodes, Workloads,
+Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Access Control,
+Custom Resources, Automations. Ctrl+B collapses it to icons; drag its edge
+to resize it.
+
+**Namespaces.** One choice for the whole cluster, at the foot of the left
+menu: all namespaces, or any number of them. Every list follows it.
+Ctrl+Shift+N opens the checklist from anywhere.
+
+**Zoom.** Ctrl+= and Ctrl+- make everything larger or smaller, Ctrl+0
+goes back to 100%; Ctrl with the wheel does the same. The level is kept.
+
+**Theme.** Follows the system, or light or dark, from the View menu, the
+button in the title bar, or Settings.
+
+## The command palette
+
+**Ctrl+K** opens a search field over the window. Type part of a name and
+press Enter:
+
+- a **view**: "pods", "ingress", "helm", any kind the cluster serves,
+  custom ones too;
+- a **cluster**, to open or show it;
+- a **namespace**: "Show only kube-system", or "Show all namespaces";
+- a **command** of the menus: Settings, Zoom in, Reconnect, the themes;
+- what can be done with the **rows selected** in the list: Logs, Shell,
+  Restart, Scale, Delete (which still asks), Copy name;
+- an **automation**: "Run NAME", on the selected rows if it needs a
+  resource;
+- a **resource** of the list on screen, by name: Enter selects it and
+  opens its side panel.
+
+Several words narrow the search ("pod kube" finds the pods of kube-system).
+Up and Down move, Escape closes. The palette is also in the File menu.
+
+## Lists
+
+Every kind has a list that follows the cluster live.
+
+- **Filter** with `/` or Ctrl+F. **Sort** by pressing a column header.
+- **Columns** can be resized by their edge, fitted with a double click,
+  and shown or hidden with the button at the right of the header. The
+  layout is kept for each kind.
+- **Select** with a press, Ctrl and Shift for several, Ctrl+A for all, or
+  the arrow keys.
+- **Expand** a row with its chevron, or Right: a Deployment shows its
+  ReplicaSets, their pods and their containers; a Service or a Node its
+  pods; a pod the ConfigMaps, Secrets, claims and node it uses. A closed
+  row says how the pods under it stand ("3/4", "1 CrashLoopBackOff"), and
+  carries a badge when one was OOM-killed.
+- The **right button** (or the menu key) opens the row's menu: copy the
+  name or a `kubectl` command, logs, shell, scale, restart, pause, trigger
+  a CronJob, cordon and drain a node, your automations, delete. What
+  removes or moves things asks first, naming the objects.
+
+While the pointer is on a list its rows do not move: new ones wait behind
+an "N new" line.
+
+## One resource
+
+Enter, or a press on a row, opens the **side panel**: properties, labels,
+annotations, conditions, the events about the object, what it is related to
+(owners, what it names, what uses it), and its usage history where the
+cluster has Prometheus.
+
+- **YAML** shows the object; Edit lets you change it. **Validate** asks the
+  server to check without storing anything; **Apply** replaces the object.
+- ConfigMaps and Secrets list their data. A Secret's values show only when
+  you ask.
+- Drag the panel's edge to make it wider. Escape closes it.
+
+## Logs, shells and port-forwards
+
+- **Logs** of anything with containers: a pod, or every pod of a workload.
+  Follow, search, the previous run of a container, one container or all.
+  Text can be selected and copied.
+- **Shell** opens a terminal in a container of a pod.
+- Both open as tabs of the dock under the page and stay open while you
+  look at something else. Ctrl+W closes the tab on screen (Ctrl+Shift+W
+  while typing in a shell), Ctrl+PageUp and Ctrl+PageDown move between tabs.
+- **Forward** in a pod's side panel forwards one of its ports to this
+  computer, and lists the forwards that are running.
+
+## The cluster's overview
+
+The first page of a cluster says whether it is healthy, how full it is and
+what is wrong: the API server's readiness checks, nodes, a honeycomb with
+one cell for each pod, CPU, memory and pods against what can be allocated
+(requests, limits and, from metrics-server, usage), a list of problems with
+OOM kills first, and the pods, workloads and namespaces that use the most.
+
+Where the cluster runs **Prometheus**, CPU and memory are drawn over the
+last hour, 6 hours, 24 hours or 7 days, here and in the side panel of a
+Node, a Pod or a workload. Plancia finds Prometheus among the Services and
+asks it through the API server; a cluster's settings can name an address or
+a Service instead, give a login for an address, or turn it off.
+
+## Helm
+
+The Helm section lists the releases of the cluster, read from Helm's own
+Secrets, so it needs no `helm` command: chart and versions, history, the
+values you supplied and those the chart computes with, the manifest, the
+notes, what the release installed and how that stands now, and the
+difference between two revisions. Roll back, upgrade and uninstall run the
+`helm` command when it is installed.
+
+## Argo CD
+
+The Argo CD section lists the Applications of the cluster with their sync
+and health, read from Argo CD's custom resources with cluster access alone.
+An Application shows its source and destination, its resources, its last
+operation and its history, and can be synced (all or some resources,
+pruning, dry run), refreshed, stopped and rolled back.
+
+## Automations
+
+An automation is a saved command that runs on a resource or on the cluster:
+on this computer with the cluster and namespace set, in a container of a
+Pod, in a temporary Pod that is removed afterwards, or in a debug container
+added to a Pod. Each is a YAML file under `~/.config/plancia/automations/`,
+for every cluster or for one. They are in the menu of the rows they apply
+to and in the command palette; every run is recorded. The format, with
+examples, is in [automations.md](automations.md).
+
+## Settings
+
+**File, Settings** (Ctrl+,) holds what applies to the whole app; each
+change applies at once.
+
+| Setting | What it does |
+|---|---|
+| Theme | Follow the system, light, or dark |
+| Kubeconfig files | Files read besides `KUBECONFIG` or `~/.kube/config` |
+| Automations, runs at a time | How many runs go at once when an automation is started on several resources |
+| Window | Whether closing the window keeps Plancia running in the system tray (Linux) |
+| Hidden clusters | Clusters you removed from view, to show again |
+
+They are kept in `~/.config/plancia/settings.toml` (under
+`$XDG_CONFIG_HOME` when that is set), with the layout of the window, your
+favourites, the namespaces chosen for each cluster and the columns of each
+kind. The file can be edited by hand while Plancia is closed.
+
+## The system tray
+
+On Linux, closing the window leaves Plancia running with an icon in the
+system tray: the clusters stay connected, and logs, shells, port-forwards
+and automations go on. A press on the icon brings the window back; its menu
+has **Show Plancia** and **Quit**. File, Quit and Ctrl+Q always quit.
+
+Turn this off in Settings, under Window: closing the window then quits. On
+a desktop without a system tray (GNOME without the AppIndicator extension,
+which Ubuntu includes) closing the window quits as well, and Settings says
+so. macOS has no tray icon in 1.0: closing the window quits.
+
+## Keyboard shortcuts
+
+Help, Keyboard shortcuts (Ctrl+/) lists them in the app. On macOS, Ctrl is
+Cmd, except Ctrl+Tab.
+
+| Keys | What they do |
+|---|---|
+| Ctrl+K | Command palette |
+| Ctrl+1 to Ctrl+9 | Open that cluster of the cluster bar |
+| Ctrl+Tab | Next open cluster |
+| Ctrl+B | Collapse or expand the left menu |
+| Ctrl+Shift+N | Namespace checklist |
+| `/` or Ctrl+F | Filter the list |
+| Tab, Shift+Tab (F6, Shift+F6) | Next or previous part of the window |
+| Arrow keys | Move in what has the keyboard; Right and Left open and close a row |
+| Enter | Open the side panel of the row |
+| Escape | Close what floats, then the side panel, then clear the selection |
+| Del | Delete the selected rows (asks first) |
+| Ctrl+A | Select every row |
+| Ctrl+Shift+[ and ] | Fold and unfold the YAML block at the caret |
+| Ctrl+W | Close the tab of the dock on screen |
+| Ctrl+PageUp, Ctrl+PageDown | Previous or next tab of the dock |
+| Ctrl+=, Ctrl+-, Ctrl+0 | Zoom in, zoom out, back to 100% |
+| Ctrl+, | Settings |
+| Ctrl+/ | Keyboard shortcuts |
+| Ctrl+Q | Quit |
+
+## What Plancia changes, and what it keeps
+
+Browsing only reads: get, list and watch. Plancia changes a cluster only
+when you ask it to with one of the actions above, or by running an
+automation you wrote, and it asks before anything that removes or moves
+things.
+
+On this computer it keeps, under `~/.config/plancia/`:
+
+| File or folder | What |
+|---|---|
+| `settings.toml` | The settings |
+| `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
+| `automations/` | Your automations |
+| `runs/` | The records of the last 200 runs of automations |
+
+It sends nothing anywhere but to the clusters you open, and to a Prometheus
+you gave an address for.
+
+## When something is wrong
+
+- **The window does not open, or is blank.** Plancia uses Vulkan when a
+  driver is installed. Start it with `WGPU_BACKEND=gl plancia` to use
+  OpenGL, or `ICED_BACKEND=tiny-skia plancia` to draw without the graphics
+  card.
+- **No icon in the task switcher on Wayland.** The desktop takes it from
+  the installed application entry: install a package, or run `install.sh`.
+- **No tray icon.** The desktop needs the StatusNotifier protocol: on GNOME
+  that is the AppIndicator extension. Without it closing the window quits.
+- **A cluster does not connect.** The Clusters page and the cluster's page
+  say why. `plancia --check --context NAME` tries the same connection
+  without a window and prints the server's version and the namespaces.
+- **Roll back and upgrade are disabled in Helm.** They need the `helm`
+  command on the `PATH`.
+- **No usage figures.** They come from metrics-server; history comes from
+  Prometheus. Without them capacity and requests still show.
+- **Slow start.** `PLANCIA_TRACE=1 plancia` prints how long each step of
+  starting took.
+
+Bugs and ideas: <https://github.com/niccoloCastelli/plancia/issues>.

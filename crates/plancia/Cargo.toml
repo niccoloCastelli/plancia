@@ -11,6 +11,50 @@ repository.workspace = true
 name = "plancia"
 path = "src/main.rs"
 
+# The .deb, built by `cargo deb` (packaging/linux/package.sh).
+[package.metadata.deb]
+name = "plancia"
+maintainer = "Niccolo Castelli <niccoloCastelli@users.noreply.github.com>"
+copyright = "2026, Niccolo Castelli"
+license-file = ["../../LICENSE", "0"]
+section = "admin"
+priority = "optional"
+extended-description = """\
+Plancia browses and operates Kubernetes clusters from one native window: \
+live lists of every kind, the resources related to each, logs, shells and \
+port-forwards, the state of the cluster, Helm releases, Argo CD \
+Applications and saved automations. It is one binary; reading a cluster \
+needs nothing else installed."""
+depends = "$auto"
+recommends = "libvulkan1"
+assets = [
+    ["target/release/plancia", "usr/bin/", "755"],
+    ["../../packaging/linux/plancia.desktop", "usr/share/applications/", "644"],
+    ["../../assets/logo/plancia-app-icon-linux.svg", "usr/share/icons/hicolor/scalable/apps/plancia.svg", "644"],
+    ["../../README.md", "usr/share/doc/plancia/", "644"],
+    ["../../docs/guide.md", "usr/share/doc/plancia/", "644"],
+    ["../../docs/automations.md", "usr/share/doc/plancia/", "644"],
+    ["../../assets/README.md", "usr/share/doc/plancia/THIRD-PARTY.md", "644"],
+    ["../../assets/fonts/hanken-grotesk/OFL.txt", "usr/share/doc/plancia/licenses/hanken-grotesk-OFL.txt", "644"],
+    ["../../assets/fonts/jetbrains-mono/OFL.txt", "usr/share/doc/plancia/licenses/jetbrains-mono-OFL.txt", "644"],
+    ["../../assets/icons/LICENSE", "usr/share/doc/plancia/licenses/lucide-LICENSE", "644"],
+]
+
+# The .rpm, built by `cargo generate-rpm`.
+[package.metadata.generate-rpm]
+name = "plancia"
+summary = "A lightweight native Kubernetes desktop UI"
+assets = [
+    { source = "target/release/plancia", dest = "/usr/bin/plancia", mode = "755" },
+    { source = "packaging/linux/plancia.desktop", dest = "/usr/share/applications/plancia.desktop", mode = "644" },
+    { source = "assets/logo/plancia-app-icon-linux.svg", dest = "/usr/share/icons/hicolor/scalable/apps/plancia.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/plancia/LICENSE", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/plancia/README.md", mode = "644", doc = true },
+    { source = "docs/guide.md", dest = "/usr/share/doc/plancia/guide.md", mode = "644", doc = true },
+    { source = "docs/automations.md", dest = "/usr/share/doc/plancia/automations.md", mode = "644", doc = true },
+    { source = "assets/README.md", dest = "/usr/share/doc/plancia/THIRD-PARTY.md", mode = "644", doc = true },
+]
+
 [features]
 # Development aid: `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the
 # window once the first cluster tab has settled, then exits.
@@ -31,6 +75,10 @@ libc.workspace = true
 serde_json.workspace = true
 png = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni.workspace = true
+
 [dev-dependencies]
 iced_test.workspace = true
 tempfile.workspace = true
+toml.workspace = true

@@ -237,6 +237,10 @@ pub struct Settings {
     /// on several resources. The same for every cluster.
     #[serde(rename = "automation-runs")]
     pub automation_runs: u16,
+    /// Whether closing the window leaves Plancia running in the system
+    /// tray, where the desktop has one.
+    #[serde(rename = "close-to-tray")]
+    pub close_to_tray: bool,
     /// Kubeconfig files added in the app, read after the default ones.
     pub kubeconfigs: Vec<PathBuf>,
     pub favourites: Vec<Favourite>,
@@ -275,6 +279,7 @@ impl Default for Settings {
             dock_height: 280,
             zoom: 100,
             automation_runs: 4,
+            close_to_tray: true,
             kubeconfigs: Vec::new(),
             favourites: Vec::new(),
             clusters: Vec::new(),

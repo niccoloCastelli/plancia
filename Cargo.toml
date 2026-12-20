@@ -5,7 +5,7 @@ default-members = ["crates/plancia"]
 
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
@@ -76,6 +76,9 @@ base64 = "0.22"
 similar = "2"
 # YAML output; the same crate kube reads kubeconfigs with.
 serde-saphyr = "2"
+# The icon in the system tray on Linux: the StatusNotifierItem protocol
+# over D-Bus, in Rust alone (no GTK), on the tokio runtime iced runs on.
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 # Rasterises the application icon for the window; the version iced uses.
 resvg = { version = "0.45", default-features = false }
 # Only for the `screenshot` development feature of the app.

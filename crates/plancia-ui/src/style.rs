@@ -636,6 +636,17 @@ pub fn menu_field(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) ->
     }
 }
 
+/// The search field of the command palette: only its text, on the
+/// palette's own ground, with no edge of its own.
+pub fn palette_field(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style + '_ {
+    move |base, status| {
+        let mut field = menu_field(theme)(base, status);
+        field.background = iced::Color::TRANSPARENT.into();
+        field.border = Border::default();
+        field
+    }
+}
+
 /// A small count on a neutral ground, e.g. how many namespaces are chosen.
 pub fn count_badge(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     move |_| container::Style {

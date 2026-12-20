@@ -50,7 +50,7 @@ pub enum Command {
     PreviousDockTab,
     /// Reserved: the namespace checklist belongs to the resource views.
     NamespaceChecklist,
-    /// Reserved: the command palette comes later.
+    /// Open the command palette, or close it.
     Palette,
     /// Reserved: the filter field belongs to the resource views.
     FocusFilter,
@@ -103,7 +103,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut(Command::ZoomReset, "Ctrl+0", "Reset the zoom to 100%"),
     reserved(Command::NamespaceChecklist, "Ctrl+Shift+N", "Open the namespace checklist"),
     shortcut(Command::Settings, "Ctrl+,", "Open Settings"),
-    reserved(Command::Palette, "Ctrl+K", "Command palette (coming later)"),
+    shortcut(
+        Command::Palette,
+        "Ctrl+K",
+        "Open the command palette: go to a view, a cluster or a namespace, or run a command",
+    ),
     shortcut(Command::ShortcutsHelp, "Ctrl+/", "Show this list of keyboard shortcuts"),
     reserved(Command::FocusFilter, "Ctrl+F", "Filter the list (also /)"),
     reserved(Command::FoldYaml, "Ctrl+Shift+[", "Fold the YAML block at the caret"),
@@ -261,7 +265,7 @@ mod tests {
             assert!(!shortcut.keys.is_empty() && !shortcut.label.is_empty());
         }
         assert!(is_reserved(Command::NamespaceChecklist));
-        assert!(is_reserved(Command::Palette));
+        assert!(!is_reserved(Command::Palette));
         assert!(is_reserved(Command::FocusFilter));
         assert!(is_reserved(Command::FoldYaml) && is_reserved(Command::UnfoldYaml));
         assert!(!is_reserved(Command::ToggleSidebar) && !is_reserved(Command::Quit));

@@ -40,8 +40,14 @@ with a fill).
 
 The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
 `plancia-mark-16-on-light.svg` for light ones, and
-`plancia-app-icon-linux.svg`. The window icon is the app icon rasterised at
-start with resvg. PNG and ICO exports and the macOS app icon are pending.
+`plancia-app-icon-linux.svg` and `plancia-app-icon-macos.svg`. The window
+icon and the icon in the system tray are the Linux app icon rasterised at
+start with resvg; the Linux packages install the same SVG as the icon named
+`plancia` of the desktop's icon theme, which is where a Wayland desktop
+takes the icon of the task switcher from. The macOS package draws the
+macOS icon into an `.icns` when it is built
+(`crates/plancia/examples/render_icon.rs`). No PNG or ICO is kept in the
+repository.
 
 Every name in the mapping below is bundled.
 

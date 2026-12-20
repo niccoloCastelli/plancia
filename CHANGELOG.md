@@ -1,0 +1,39 @@
+# Changelog
+
+## 1.0.0
+
+The first release. Plancia is a native Kubernetes desktop UI for Linux,
+with a first build for macOS.
+
+- **Clusters.** Every context of your kubeconfig, several open at once,
+  favourites, names of your own, extra kubeconfig files.
+- **Resources.** Every kind the cluster serves, built in or custom, as a
+  live list: filter, sort, columns you arrange, selection, one namespace
+  choice for the whole cluster. Any row expands into what it is related
+  to, with the state of the pods under it and OOM kills marked.
+- **One resource.** Properties, conditions, events, related resources and
+  YAML, which can be edited, validated by the server and applied.
+- **Operations.** Delete, scale, restart, pause and resume, suspend,
+  trigger a CronJob, cordon and drain; logs of a pod or of a whole
+  workload; a shell in a container; port-forwards.
+- **Cluster overview.** Health, capacity against requests, limits and
+  usage, a honeycomb of the pods, problems with OOM kills first, top
+  consumers; history from Prometheus where the cluster has one.
+- **Helm.** Releases read without the `helm` command; history, values,
+  manifest, differences between revisions; roll back, upgrade and
+  uninstall through `helm`.
+- **Argo CD.** Applications with sync and health; sync, refresh, stop and
+  roll back.
+- **Automations.** Saved commands that run on this computer, in a
+  container, in a temporary pod or in a debug container, on one resource
+  or on many, each run recorded.
+- **Command palette.** Ctrl+K goes to any view, cluster or namespace and
+  runs any command, any action on the selected rows and any automation.
+- **System tray** (Linux). Closing the window keeps Plancia running with
+  an icon in the tray; a setting turns it off.
+- **Packages.** `.deb`, `.rpm` and an archive with an installer for Linux,
+  with the application icon and menu entry; a disk image for macOS.
+
+Known limits of 1.0: the macOS app is not signed and has no tray icon or
+system menu bar; Windows is not supported; installing Helm charts and the
+rendered diff of Argo CD are not there yet.

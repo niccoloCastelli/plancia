@@ -30,6 +30,9 @@ use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
+mod palette;
+mod tray;
+
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plancia-core/tests/fixtures").join(name)
 }

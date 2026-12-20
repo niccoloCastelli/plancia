@@ -1065,7 +1065,9 @@ impl Automations {
                 let Some(automation) = found.and_then(|entry| entry.automation.clone().ok()) else {
                     return self.fail(format!("there is no automation named {name}"), now);
                 };
-                if !automation.applies_to_all(&targets) {
+                // One that needs no resource runs on none.
+                let free = automation.is_free() && targets.is_empty();
+                if !free && !automation.applies_to_all(&targets) {
                     return self.fail(format!("{name} does not run on everything selected"), now);
                 }
                 return self.begin(automation, targets, now);

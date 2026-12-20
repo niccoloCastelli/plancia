@@ -11,9 +11,20 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 ## Status
 
-Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
-**M3, Operations**, **M4, Cluster status**, **M5, Helm**, **M6, Argo CD**,
-**M7, Automations**, and **M8, Prometheus**, are done.
+Version **1.0**. Every milestone of the [specification](docs/spec.md) is
+done, from M0, Foundation, to M9, the release. How to use Plancia is in
+the [user guide](docs/guide.md); what each version brought is in the
+[changelog](CHANGELOG.md).
+
+## Install
+
+Packages for Linux (`.deb`, `.rpm`, and an archive with an installer) and a
+disk image for macOS are on the
+[releases page](https://github.com/niccoloCastelli/plancia/releases); the
+[user guide](docs/guide.md#installing) says how to install each. Or build
+it: see [Build and run](#build-and-run).
+
+## What it does
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -133,6 +144,16 @@ Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
   Prometheus the
   page shows the readings of metrics-server it collected while open.
 
+- Ctrl+K opens the command palette: type part of a name to go to a view,
+  a cluster or a namespace, to run a command of the menus or an action on
+  the selected rows, to run an automation, or to open a resource of the
+  list on screen.
+- On Linux, closing the window keeps Plancia running with an icon in the
+  system tray, where the desktop has one: clusters stay connected, and
+  logs, shells, port-forwards and automations go on. A press on the icon
+  shows the window again; its menu has Show Plancia and Quit. Settings,
+  Window turns this off.
+
 Plancia changes a cluster only when you ask it to, through one of the
 actions above, or by running an automation you wrote; browsing only gets,
 lists and watches. Measurements taken at M1 are in
@@ -170,6 +191,7 @@ contexts were hidden that way.
 
 ```toml
 theme = "system"        # or "light", "dark"
+close-to-tray = true    # false: closing the window quits
 title-bar = "auto"      # "system" gives the window back its desktop title bar
 kubeconfigs = ["/home/me/clusters/lab.yaml"]
 
@@ -225,6 +247,26 @@ Shell tab of the app is this, inside a terminal widget.
 ```bash
 cargo run --release -- --attach my-pod --container main --context my-context --namespace default
 ```
+
+## Packages
+
+```bash
+packaging/linux/package.sh
+```
+
+builds `target/dist/plancia-<version>-<arch>-linux.tar.gz`, and the `.deb`
+and `.rpm` when `cargo-deb` and `cargo-generate-rpm` are installed.
+`packaging/macos/package.sh` builds the disk image on a Mac. The Release
+workflow runs both for a tag `v<version>` and puts the packages on a draft
+release.
+
+```bash
+scripts/budget.sh
+```
+
+checks the performance targets of the specification (window visible, first
+list, memory) against 5,000 pods of the fake cluster; CI runs it on every
+push.
 
 ## Workspace
 

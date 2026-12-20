@@ -865,6 +865,11 @@ impl List {
         !self.selection.is_empty() && self.line_id(position).is_some_and(|id| self.selection.contains(&id))
     }
 
+    /// The objects of the rows that pass the filter, in display order.
+    pub fn shown_keys(&self) -> impl Iterator<Item = &ObjKey> {
+        self.order.iter().filter_map(|row| self.rows.get(*row as usize)).map(|row| &row.key)
+    }
+
     /// The selected lines that stand for an object, in display order.
     pub fn selected_rows(&self) -> Vec<LineRef<'_>> {
         if self.selection.is_empty() {
@@ -1072,6 +1077,8 @@ pub enum Effect {
 pub enum Action {
     /// The namespace picker of the cluster.
     Namespaces(picker::Event),
+    /// Show these namespaces and no others; none means all of them.
+    ShowNamespaces(Vec<String>),
     /// A key for a pop-up of the view or one of its own shortcuts.
     Key(keyboard::Key, keyboard::Modifiers),
     /// A key pressed while the table has focus.
@@ -1417,6 +1424,15 @@ impl Browser {
                     (false, true) => Effect::FocusPicker,
                     (false, false) => Effect::None,
                 }
+            }
+            Action::ShowNamespaces(chosen) => {
+                let chosen: BTreeSet<String> = chosen.into_iter().collect();
+                if chosen == self.namespaces {
+                    return Effect::None;
+                }
+                self.namespaces = chosen;
+                self.unsaved = true;
+                self.namespaces_changed(section)
             }
             Action::Key(key, modifiers) => self.key(key, modifiers, names, now),
             Action::TableKey(key, modifiers) => self.table_key(key, modifiers, now),

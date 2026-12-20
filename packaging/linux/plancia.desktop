@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Plancia
+GenericName=Kubernetes desktop UI
+Comment=Browse and operate Kubernetes clusters
+Exec=plancia
+Icon=plancia
+Terminal=false
+Categories=Development;
+Keywords=kubernetes;k8s;cluster;pods;helm;argo;
+StartupNotify=true
+StartupWMClass=plancia
