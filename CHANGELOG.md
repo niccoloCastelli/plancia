@@ -38,10 +38,11 @@
   search can be saved under a name with its field filters.
 - The lines that show can be saved to a file, as text or as JSON Lines.
 - **Fleet.** A page that shows every open cluster side by side, the ones
-  with problems first: nodes ready, failing pods, OOM kills, CPU and
-  memory, the version of Kubernetes. From the cluster bar, View > Fleet,
-  the command palette or Ctrl+Shift+F; the name and each figure lead into
-  the cluster.
+  with problems first: nodes ready, failing pods, OOM kills, pending
+  pods, CPU and memory, the version of Kubernetes. Pods are counted in
+  the whole cluster, and a pending pod is not a failing one. From the
+  cluster bar, View > Fleet, the command palette or Ctrl+Shift+F; the
+  name and each figure lead into the cluster.
 
 ## 1.0.2
 

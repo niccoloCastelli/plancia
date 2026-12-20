@@ -159,6 +159,8 @@ fn the_fleet_shows_every_open_cluster_with_the_troubled_first() {
     assert_eq!((figures.capacity.allocatable.cpu, figures.capacity.requests.cpu), (4000, 1000));
     assert_eq!(figures.capacity.usage.map(|usage| usage.cpu), Some(1200));
     shows(&app, &["Nodes ready", "1 of 1", "all ready", "Failing pods", "of 3 pods", "OOM kills", "1 pod killed"]);
+    // Usage past what the pods ask for is said in words, not by colour alone.
+    shows(&app, &["Pending pods", "above requests"]);
     shows(&app, &["1.2 of 4 cores", "3 Gi of 8 Gi", "v1.34.1-fake"]);
     // A cluster without metrics-server says so and shows what is asked for.
     let Standing::Read { metering, health: calm, .. } = line(&app, "quiet").standing else { panic!("quiet is read") };
@@ -168,15 +170,27 @@ fn the_fleet_shows_every_open_cluster_with_the_troubled_first() {
     );
     shows(&app, &["Usage is not available: no answer from metrics-server", "2 cores, usage unknown", "none"]);
 
-    // The pods are counted in the namespaces chosen for the cluster, as
-    // the problems of its page are; the nodes are of the whole cluster.
+    // The pods are those of the whole cluster, whatever namespaces are
+    // chosen for its lists.
     choose(&mut app, shop_id, &["other"]);
-    let scoped = health(&app, "shop");
-    assert_eq!((scoped.pods.failing, scoped.pods.oom, scoped.pods.total, scoped.nodes), (0, 0, 0, 1));
-    shows(&app, &["Pods counted in other, the namespaces chosen for this cluster"]);
-    assert_eq!(order(&app), ["down", "quiet", "shop", "starting"]);
+    let whole = health(&app, "shop");
+    assert_eq!((whole.pods.failing, whole.pods.oom, whole.pods.total), (1, 1, 3));
+    assert_eq!(order(&app), ["down", "shop", "quiet", "starting"]);
     choose(&mut app, shop_id, &[]);
-    assert_eq!(health(&app, "shop").pods.failing, 1);
+
+    // A pod that is pending is said, and is not a failure: the cluster
+    // stays without problems, ahead of a wholly healthy one only.
+    let waiting = json!({"metadata": {"name": "late-0", "namespace": "default", "uid": "pod-late-0"},
+        "spec": {"containers": [{"name": "main", "image": "api:1"}]}, "status": {"phase": "Pending"}});
+    quiet.apply("pods", waiting);
+    pump_all(&runtime, &mut app, "the pending pod", |app| health(app, "quiet").pods.pending == 1);
+    let calm = health(&app, "quiet");
+    assert_eq!((calm.pods.failing, calm.troubles(), line(&app, "quiet").has_problems()), (0, 0, false));
+    shows(&app, &["Pending pods", "waiting to start", "4 clusters open, 2 with problems"]);
+    assert_eq!(order(&app), ["down", "shop", "quiet", "starting"]);
+    picture(&app, "fleet-pending");
+    quiet.delete("pods", Some("default"), "late-0");
+    pump_all(&runtime, &mut app, "the pod that went", |app| health(app, "quiet").pods.pending == 0);
 
     // The page follows the clusters: a node of the healthy one goes down
     // and it moves ahead of the one whose pod fails.
@@ -240,7 +254,32 @@ fn the_figures_of_the_fleet_lead_into_the_cluster() {
     assert_eq!(app.tab(id).unwrap().browser.filter, crate::browser::OOM_FILTER);
     assert_eq!(names_of_rows(&app, id), ["web-new-b"]);
 
-    // The nodes, all of them.
+    // The pods that are pending: none here, and a failing pod is not one.
+    show(&mut app);
+    drive(&mut app, |ui| ui.click(selector::id(figure_id(context, Target::Pending))).map(drop));
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(app.tab(id).unwrap().browser.filter, crate::browser::PENDING_FILTER);
+    assert!(names_of_rows(&app, id).is_empty());
+    let late = json!({"metadata": {"name": "late", "namespace": "other", "uid": "pod-late"},
+        "spec": {"containers": [{"name": "main", "image": "web:1"}]}, "status": {"phase": "Pending"}});
+    server.apply("pods", late);
+    pump(&runtime, &mut app, id, "the pending pod", |app| names_of_rows(app, id) == ["late"]);
+    // It does not pass the filter of the failing ones.
+    let _ = app.update(Message::SetFilter(id, crate::browser::FAILING_FILTER.to_string()));
+    assert_eq!(names_of_rows(&app, id), ["web-new-b"]);
+
+    // The page counts the whole cluster, so a figure of pods leads to a
+    // list of every namespace, whatever was chosen for the cluster.
+    choose(&mut app, id, &["shop"]);
+    show(&mut app);
+    assert_eq!(health(&app, context).pods.pending, 1, "the pod of another namespace is counted");
+    drive(&mut app, |ui| ui.click(selector::id(figure_id(context, Target::Pending))).map(drop));
+    assert!(app.tab(id).unwrap().browser.namespaces.is_empty(), "every namespace shows");
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(names_of_rows(&app, id), ["late"]);
+    choose(&mut app, id, &["shop"]);
+
+    // The nodes, all of them; the choice of namespaces is left alone.
     show(&mut app);
     drive(&mut app, |ui| ui.click(selector::id(figure_id(context, Target::Nodes))).map(drop));
     pump_live(&runtime, &mut app, id);
@@ -249,6 +288,7 @@ fn the_figures_of_the_fleet_lead_into_the_cluster() {
         (app.tab(id).unwrap().browser.filter.as_str(), names_of_rows(&app, id)),
         ("", vec!["node-00".to_string()])
     );
+    assert_eq!(app.tab(id).unwrap().browser.namespaces.len(), 1);
 
     // The name: the cluster page.
     show(&mut app);

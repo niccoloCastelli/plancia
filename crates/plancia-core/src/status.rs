@@ -165,19 +165,19 @@ pub fn in_namespaces(chosen: &BTreeSet<String>, namespace: Option<&str>) -> bool
     chosen.is_empty() || namespace.is_none_or(|namespace| chosen.contains(namespace))
 }
 
-/// Whether a pod stays pending: it was not scheduled, or none of its
-/// containers was started.
-fn stays_pending(pod: &DynamicObject) -> bool {
+/// Whether a pod is pending: it was not scheduled, or none of its
+/// containers was started. That is a state of its own, not a failure: the
+/// pod may only be waiting for room.
+pub fn pod_pending(pod: &DynamicObject) -> bool {
     text(&pod.data, "/status/phase") == "Pending"
         && matches!(pod_status(pod), CellValue::Status { label, level: Level::Progress } if label == "Pending")
 }
 
 /// Whether a pod is failing: its status is an error (`CrashLoopBackOff`,
-/// `ImagePullBackOff`, `Error` and the like) or it stays pending. These
-/// are the pods the problems of the cluster page list, apart from the
-/// OOM kills, which are counted on their own.
+/// `ImagePullBackOff`, `Error` and the like). A pod that is pending is
+/// not ([`pod_pending`]), and OOM kills are counted on their own.
 pub fn pod_failing(pod: &DynamicObject) -> bool {
-    matches!(pod_status(pod), CellValue::Status { level: Level::Error, .. }) || stays_pending(pod)
+    matches!(pod_status(pod), CellValue::Status { level: Level::Error, .. })
 }
 
 /// The problems of the pods: OOM kills, crash loops, images that cannot
@@ -235,7 +235,7 @@ pub fn pod_problems<'a>(pods: impl Iterator<Item = &'a DynamicObject>, metrics: 
                 _ => {}
             }
         }
-        if stays_pending(pod) {
+        if pod_pending(pod) {
             let since = pod.metadata.creation_timestamp.as_ref().map(|time| time.0.as_second());
             found.push(problem(Trouble::Pending, "not scheduled or not started".to_string(), since));
         }
@@ -322,9 +322,11 @@ pub struct PodCounts {
     pub error: usize,
     pub done: usize,
     pub oom: usize,
-    /// The pods that are failing ([`pod_failing`]): those in error and
-    /// those that stay pending.
+    /// The pods that are failing ([`pod_failing`]): those in error.
     pub failing: usize,
+    /// The pods that are pending ([`pod_pending`]): not scheduled, or
+    /// not started.
+    pub pending: usize,
 }
 
 pub fn pod_counts<'a>(pods: impl Iterator<Item = &'a DynamicObject>) -> PodCounts {
@@ -336,6 +338,9 @@ pub fn pod_counts<'a>(pods: impl Iterator<Item = &'a DynamicObject>) -> PodCount
         }
         if pod_failing(pod) {
             counts.failing += 1;
+        }
+        if pod_pending(pod) {
+            counts.pending += 1;
         }
         match pod_status(pod) {
             CellValue::Status { level: Level::Ok, .. } => counts.ok += 1,
@@ -382,7 +387,8 @@ impl Health {
     }
 
     /// How much is wrong: the nodes that are not ready, the pods that
-    /// fail and the pods that were OOM-killed. Nothing wrong is 0.
+    /// fail and the pods that were OOM-killed. Nothing wrong is 0. Pods
+    /// that are pending are not counted: they are said, not a failure.
     pub fn troubles(&self) -> usize {
         self.not_ready + self.pods.failing + self.pods.oom
     }
@@ -682,12 +688,12 @@ mod tests {
 
         let counts = pod_counts(pods.iter());
         assert_eq!((counts.total, counts.ok, counts.progress, counts.error, counts.oom), (4, 1, 1, 2, 1));
-        // Failing: the two in error and the one that stays pending.
-        assert_eq!(counts.failing, 3);
+        // Failing: the two in error. The one that is pending is on its own.
+        assert_eq!((counts.failing, counts.pending), (2, 1));
     }
 
     #[test]
-    fn a_pod_fails_when_it_is_in_error_or_stays_pending() {
+    fn a_pod_fails_when_it_is_in_error_and_pending_is_a_state_of_its_own() {
         let waiting = |reason: &str| {
             json!({"phase": "Pending", "containerStatuses": [
                 {"name": "main", "ready": false, "state": {"waiting": {"reason": reason}}}]})
@@ -699,7 +705,11 @@ mod tests {
         assert!(failing(waiting("ImagePullBackOff")));
         assert!(failing(waiting("ErrImagePull")));
         assert!(failing(died));
-        assert!(failing(json!({"phase": "Pending"})), "not scheduled");
+        // Not scheduled: pending, which is not failing.
+        let late = pod("p", "a", None, json!({"phase": "Pending"}));
+        assert!(pod_pending(&late) && !pod_failing(&late));
+        assert!(!pod_pending(&pod("p", "a", None, waiting("ContainerCreating"))), "started: on its way");
+        assert!(!pod_pending(&pod("p", "a", None, waiting("ImagePullBackOff"))), "failing, not pending");
         // On its way, running or finished: not failing.
         assert!(!failing(waiting("ContainerCreating")));
         assert!(!failing(running()));
@@ -729,8 +739,8 @@ mod tests {
         let capacities = node_capacities(nodes.iter(), pods.iter(), None);
         let health = Health::of(&capacities, pod_counts(pods.iter()));
         assert_eq!((health.nodes, health.ready(), health.not_ready, health.cordoned), (3, 2, 1, 1));
-        assert_eq!((health.pods.failing, health.pods.oom), (2, 1));
-        assert_eq!(health.troubles(), 4);
+        assert_eq!((health.pods.failing, health.pods.oom, health.pods.pending), (1, 1, 1));
+        assert_eq!(health.troubles(), 3, "the pending pod is not a trouble");
         assert_eq!((health.capacity.allocatable.cpu, health.capacity.requests.cpu), (8000, 500));
         assert_eq!(health.capacity.usage, None, "no metrics were read");
         // Nothing wrong, and nothing at all.

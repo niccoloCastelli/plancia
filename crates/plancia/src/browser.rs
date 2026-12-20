@@ -306,8 +306,12 @@ pub const OOM_FILTER: &str = "OOMKilled";
 
 /// What the filter of a list of pods is set to when the fleet page leads
 /// to the pods that fail (`plancia_core::status::pod_failing`): it matches
-/// those in error and those that stay pending.
+/// those in error, not those that are pending.
 pub const FAILING_FILTER: &str = "Failing";
+
+/// And to the pods that are pending (`plancia_core::status::pod_pending`):
+/// the word their status shows.
+pub const PENDING_FILTER: &str = "Pending";
 
 /// The shortest time between two readings of an object's events, in seconds.
 const EVENTS_EVERY: i64 = 5;

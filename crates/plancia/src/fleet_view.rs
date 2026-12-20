@@ -1,7 +1,7 @@
 //! The fleet page on screen: one card per open cluster, the ones with
 //! problems first. Each says how the cluster is connected, how many of
-//! its nodes are ready, how many pods fail, how many were OOM-killed and
-//! how full it is; the name and each figure lead into the cluster.
+//! its nodes are ready, how many pods fail, how many were OOM-killed, how
+//! many are pending and how full it is; the name and each figure lead into the cluster.
 //! Everything is drawn with `plancia-ui` widgets from the lines `fleet`
 //! makes.
 
@@ -21,10 +21,10 @@ use crate::overview_view::resource_gauge;
 use crate::view::connection_status;
 
 /// The width of one figure of a cluster: its nodes, its failing pods,
-/// its OOM kills.
-const FIGURE: f32 = 136.0;
+/// its OOM kills, its pending pods.
+const FIGURE: f32 = 124.0;
 /// The width of the page under which the gauges go below the figures.
-const NARROW: f32 = 860.0;
+const NARROW: f32 = 960.0;
 
 /// The widget id of a cluster's name on the page, for tests.
 pub fn name_id(context: &str) -> String {
@@ -38,6 +38,7 @@ pub fn figure_id(context: &str, target: Target) -> String {
         Target::Nodes => "nodes",
         Target::Failing => "failing",
         Target::OomKilled => "oom",
+        Target::Pending => "pending",
     };
     format!("fleet:{context}:{what}")
 }
@@ -107,12 +108,25 @@ fn fleet_card<'a>(t: &'a Theme, line: Line, narrow: bool) -> Element<'a, Message
             connection_status(&plancia_core::ConnectionState::Connected { version: String::new() })
         }
     };
+    // The name in the colour of text: the accent is for the primary
+    // action. The fill under the pointer and the chevron say it opens.
     let name = button(
-        container(text(line.name.clone()).size(HEADING).font(font::UI_SEMIBOLD).wrapping(Wrapping::None))
+        row![
+            container(
+                text(line.name.clone())
+                    .size(HEADING)
+                    .font(font::UI_SEMIBOLD)
+                    .color(t.color(T::Text))
+                    .wrapping(Wrapping::None)
+            )
             .id(name_id(&line.context)),
+            widget::icon(t, Icon::ChevronRight, ICON_SM, T::TextSecondary),
+        ]
+        .spacing(SPACE_1)
+        .align_y(Alignment::Center),
     )
-    .padding(0)
-    .style(style::link(t))
+    .padding(Padding::from([2.0, SPACE_2]))
+    .style(style::row_button(t))
     .on_press(go(Target::Overview));
     let mut header =
         row![name, plancia_ui::status::status(t, status, word)].spacing(SPACE_3).align_y(Alignment::Center);
@@ -136,17 +150,23 @@ fn fleet_card<'a>(t: &'a Theme, line: Line, narrow: bool) -> Element<'a, Message
         }
         Standing::Connecting => widget::loading(t, "Connecting to the cluster."),
         Standing::Reading => widget::loading(t, "Reading the nodes and the pods of the cluster."),
-        Standing::Read { health, metering, unread, scope } => {
+        Standing::Read { health, metering, unread } => {
             let figures = row![
                 nodes_figure(t, &line.context, &health, go(Target::Nodes)),
                 failing_figure(t, &line.context, &health, go(Target::Failing)),
                 oom_figure(t, &line.context, &health, go(Target::OomKilled)),
+                pending_figure(t, &line.context, &health, go(Target::Pending)),
             ]
             .spacing(SPACE_2);
             let gauge = |label: &str, memory: bool, words: fn(i64) -> String, unit: &str| -> Element<'a, Message> {
-                column![chart::gauge(t, resource_gauge(label, &health.capacity, memory, words, unit))]
-                    .width(Length::Fill)
-                    .into()
+                let gauge = resource_gauge(label, &health.capacity, memory, words, unit);
+                // What the colour of the fill says, in words.
+                let crossed = crossed_words(&gauge);
+                let mut instrument = column![chart::gauge(t, gauge)].width(Length::Fill);
+                if let Some(crossed) = crossed {
+                    instrument = instrument.push(text(crossed).size(UI_SMALL).color(t.color(T::TextSecondary)));
+                }
+                instrument.into()
             };
             let gauges =
                 row![gauge("CPU", false, cpu_text, " cores"), gauge("Memory", true, memory_text, "")].spacing(SPACE_5);
@@ -161,21 +181,28 @@ fn fleet_card<'a>(t: &'a Theme, line: Line, narrow: bool) -> Element<'a, Message
             if let Some(error) = unread {
                 body = body.push(widget::banner(t, Banner::Warning, widget::sentence(format!("{error}.")), None));
             }
-            // What the figures leave out, said under them.
-            let mut notes = Vec::new();
-            if let Some(scope) = scope {
-                notes.push(format!("Pods counted in {scope}, the namespaces chosen for this cluster"));
-            }
+            // What the gauges leave out, said under them.
             if metering == Metering::Missing {
-                notes.push("Usage is not available: no answer from metrics-server".to_string());
-            }
-            if !notes.is_empty() {
-                body = body.push(text(notes.join(". ")).size(UI_SMALL).color(t.color(T::TextSecondary)));
+                let said = "Usage is not available: no answer from metrics-server";
+                body = body.push(text(said).size(UI_SMALL).color(t.color(T::TextSecondary)));
             }
             body.into()
         }
     };
     widget::card(t, header, body)
+}
+
+/// What usage has crossed, where a gauge's fill is not the colour of
+/// "fine": the fill is `warning` past the requests and `danger` past the
+/// limits (`Gauge::fill`), which a colour alone does not say.
+fn crossed_words(gauge: &chart::Gauge) -> Option<&'static str> {
+    let usage = gauge.usage?;
+    match (gauge.fill(), &gauge.request, &gauge.limit) {
+        (T::Danger, _, Some(_)) => Some("above limits"),
+        (T::Warning, Some(request), _) if usage > request.at => Some("above requests"),
+        (T::Danger | T::Warning, ..) => Some("nearly full"),
+        _ => None,
+    }
 }
 
 /// One figure of a cluster: what it counts, the count with its mark, and
@@ -262,5 +289,42 @@ fn oom_figure<'a>(t: &'a Theme, context: &str, health: &Health, on_press: Messag
         1 => "1 pod killed".to_string(),
         killed => format!("{killed} pods killed"),
     };
-    figure(t, figure_id(context, Target::OomKilled), "OOM kills", shown, words, killed > 0, on_press)
+    // The badge says it once: the words are as quiet as their neighbours.
+    figure(t, figure_id(context, Target::OomKilled), "OOM kills", shown, words, false, on_press)
+}
+
+/// The pods that are pending: not scheduled, or not started. Said, in
+/// the colour of something on its way: it is not a failure.
+fn pending_figure<'a>(t: &'a Theme, context: &str, health: &Health, on_press: Message) -> Element<'a, Message> {
+    let pending = health.pods.pending;
+    let status = if pending > 0 { Status::Progress } else { Status::Ok };
+    let shown = count(t, plancia_ui::status::mark(t, status), pending.to_string(), T::Text);
+    let words = if pending > 0 { "waiting to start" } else { "none" };
+    figure(t, figure_id(context, Target::Pending), "Pending pods", shown, words.to_string(), false, on_press)
+}
+
+#[cfg(test)]
+mod tests {
+    use plancia_ui::chart::{Gauge, Mark};
+
+    use super::*;
+
+    #[test]
+    fn a_gauge_that_is_not_green_says_what_usage_crossed() {
+        let mark = |at: f32| Some(Mark { at, label: String::new() });
+        let gauge = |usage: Option<f32>, request: Option<f32>, limit: Option<f32>| Gauge {
+            usage,
+            request: request.and_then(mark),
+            limit: limit.and_then(mark),
+            ..Gauge::default()
+        };
+        assert_eq!(crossed_words(&gauge(Some(0.2), Some(0.3), Some(0.6))), None);
+        assert_eq!(crossed_words(&gauge(Some(0.4), Some(0.3), Some(0.6))), Some("above requests"));
+        assert_eq!(crossed_words(&gauge(Some(0.7), Some(0.3), Some(0.6))), Some("above limits"));
+        // Nothing asked for: only how full it is.
+        assert_eq!(crossed_words(&gauge(Some(0.5), None, None)), None);
+        assert_eq!(crossed_words(&gauge(Some(0.85), None, None)), Some("nearly full"));
+        // Usage that is not known crosses nothing.
+        assert_eq!(crossed_words(&gauge(None, Some(0.3), None)), None);
+    }
 }
