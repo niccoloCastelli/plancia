@@ -787,6 +787,46 @@ impl App {
         detail::side_panel(t, panel.key.name.clone(), meta, width, Message::CloseDetail(id), column![head, content])
     }
 
+    /// The Related section: the owners of the object, what it leads to
+    /// and what leads to it, each a line that opens that object in the
+    /// list of its kind. Only names show, of a Secret too.
+    fn detail_related<'a>(&'a self, id: TabId, panel: &'a Detail, room: f32) -> Element<'a, Message> {
+        use plancia_core::related::Title;
+        let t = self.theme();
+        let related = &panel.related;
+        let groups = related.groups.iter().map(|group| {
+            let caption = match &group.title {
+                Title::Owners => "Owners",
+                Title::Kind(kind) => crate::section::kind_label(kind),
+            };
+            let lines = group.targets.iter().map(|target| detail::Link {
+                icon: crate::icons::icon_of(&target.kind.kind, target.kind.custom),
+                kind: target.kind.kind.clone(),
+                name: target.key.name.clone(),
+                place: target.key.namespace.clone(),
+                on_press: Some(Message::OpenObject(
+                    id,
+                    target.kind.group.clone(),
+                    target.kind.kind.clone(),
+                    target.key.clone(),
+                )),
+            });
+            detail::links(t, caption, lines, room)
+        });
+        let mut body = column(groups).spacing(SPACE_3).width(Length::Fill);
+        // What could not be looked through is said, not left out silently.
+        for (kind, error) in related.failures() {
+            let said = format!("{} could not be read: {error}", crate::section::kind_label(kind));
+            body = body.push(widget::muted(t, widget::sentence(said)));
+        }
+        if related.loading() {
+            body = body.push(widget::muted(t, "Looking for more..."));
+        } else if related.groups.is_empty() && related.failures().is_empty() {
+            body = body.push(widget::muted(t, "Nothing related."));
+        }
+        body.into()
+    }
+
     fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         let summary = &panel.summary;
@@ -897,6 +937,7 @@ impl App {
         if panel.state == DetailState::Ready {
             sections.push(detail::section(t, "Conditions", detail::conditions(t, conditions)));
         }
+        sections.push(detail::section(t, "Related", self.detail_related(id, panel, room)));
         if panel.kind.kind != "Event" {
             let events: Element<'a, Message> = match &panel.events {
                 None => widget::muted(t, "Reading the events..."),

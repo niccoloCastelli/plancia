@@ -276,3 +276,67 @@ pub fn apply_read_only(content: &mut text_editor::Content, action: text_editor::
         content.perform(action);
     }
 }
+
+/// One line of [`links`]: something that can be opened from here.
+#[derive(Debug, Clone)]
+pub struct Link<M> {
+    /// The icon of what it is, and that in words for the icon's tooltip.
+    pub icon: Option<Icon>,
+    pub kind: String,
+    pub name: String,
+    /// Where it lives (a namespace), at the right of the line.
+    pub place: Option<String>,
+    /// Sent when the line is pressed; without it the line is only text.
+    pub on_press: Option<M>,
+}
+
+/// The height of a line of [`links`].
+pub const LINK_HEIGHT: f32 = 28.0;
+
+/// The widget id of the line of [`links`] that opens `kind` `name`, for tests.
+pub fn link_id(kind: &str, name: &str) -> String {
+    format!("link:{kind}:{name}")
+}
+
+/// A group of lines that each open something: a caption, then for each an
+/// icon, a name and where it lives. The whole line is pressed. In `width`
+/// pixels of room ([`body_width`] in a side panel); a name that does not
+/// fit is cut with an ellipsis and shows whole in a tooltip.
+pub fn links<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    caption: impl Into<String>,
+    links: impl IntoIterator<Item = Link<M>>,
+    width: f32,
+) -> Element<'a, M> {
+    let caption = text(caption.into()).size(UI_SMALL).color(theme.color(T::TextMuted)).wrapping(Wrapping::None);
+    let lines = links.into_iter().map(|link| {
+        let id = link_id(&link.kind, &link.name);
+        let place_width =
+            link.place.as_ref().map_or(0.0, |place| crate::measure::width(place, UI_SMALL, font::UI) + SPACE_2);
+        let icon_width = if link.icon.is_some() { ICON_MD + SPACE_2 } else { 0.0 };
+        // The place gives way to the name: at most a third of the line.
+        let place_room = place_width.min(width / 3.0);
+        let room = (width - 2.0 * SPACE_2 - icon_width - place_room).max(0.0);
+        let (shown, cut) = crate::measure::fit(&link.name, UI, font::UI, room);
+        let mut line = row![].spacing(SPACE_2).align_y(Alignment::Center);
+        if let Some(icon) = link.icon {
+            let glyph = widget::icon(theme, icon, ICON_MD, T::TextSecondary);
+            line = line.push(if link.kind.is_empty() { glyph } else { tip::tip(theme, glyph, link.kind.clone()) });
+        }
+        let name: Element<'a, M> = text(shown).size(UI).color(theme.color(T::Text)).wrapping(Wrapping::None).into();
+        line = line.push(if cut { tip::tip(theme, name, link.name.clone()) } else { name });
+        line = line.push(Space::new().width(Length::Fill));
+        if let Some(place) = link.place {
+            let (place, _) = crate::measure::fit(&place, UI_SMALL, font::UI, place_room - SPACE_2);
+            line = line.push(text(place).size(UI_SMALL).color(theme.color(T::TextSecondary)).wrapping(Wrapping::None));
+        }
+        button(container(line).id(id).center_y(Length::Fill))
+            .width(Length::Fill)
+            .height(LINK_HEIGHT)
+            .padding(Padding::from([0.0, SPACE_2]))
+            .style(style::row_button(theme))
+            .on_press_maybe(link.on_press)
+            .into()
+    });
+    column![caption, column(lines).width(Length::Fill)].spacing(SPACE_1).width(Length::Fill).into()
+}

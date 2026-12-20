@@ -2740,6 +2740,102 @@ fn a_tree_does_not_lead_back_to_where_it_started() {
     assert_eq!(again(&app, at(&app, "    web-new-b")), None);
 }
 
+/// The Related section of the side panel: owners upward, what the object
+/// names and what uses it, each a line that opens that object.
+#[test]
+fn the_side_panel_lists_what_is_related_and_opens_it() {
+    use plancia_core::related::Title;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let related = |app: &App| -> Vec<String> {
+        let detail = app.tab(id).unwrap().browser.detail.as_ref().expect("the side panel");
+        detail
+            .related
+            .groups
+            .iter()
+            .map(|group| {
+                let title = match &group.title {
+                    Title::Owners => "Owners",
+                    Title::Kind(kind) => crate::section::kind_label(kind),
+                };
+                let names: Vec<&str> = group.targets.iter().map(|target| target.key.name.as_str()).collect();
+                format!("{title}: {}", names.join(", "))
+            })
+            .collect()
+    };
+    let settled =
+        |app: &App| app.tab(id).unwrap().browser.detail.as_ref().is_some_and(|detail| !detail.related.loading());
+    let position = |app: &App, name: &str| {
+        let list = list(app, id);
+        (0..list.len()).find(|&at| list.line_cells(at)[0].text() == name).unwrap_or_else(|| panic!("no row {name}"))
+    };
+
+    // A pod: its ReplicaSet and that one's Deployment, what it names, and
+    // the Service in front of it.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let row = position(&app, "web-new-b");
+    select_row(&runtime, &mut app, id, row);
+    // Only what cannot be read off the pod is watched, in its namespace;
+    // no ConfigMap and no Secret.
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!(
+        detail.related.watches(),
+        [("ReplicaSet", Some("shop"), false), ("Job", Some("shop"), false), ("Service", Some("shop"), false)]
+    );
+    pump(&runtime, &mut app, id, "what is related to the pod", settled);
+    // The fake cluster serves no ServiceAccounts: a kind that is not
+    // served has no line.
+    assert_eq!(related(&app), ["Owners: web-new, web", "ConfigMaps: settings", "Nodes: node-00", "Services: web"]);
+    shows(&app, &["Related", "Owners", "web-new", "ConfigMaps", "settings", "Nodes", "node-00"]);
+    hides(&app, &["Nothing related.", "Looking for more..."]);
+    picture(&app, "related-pod");
+
+    // Pressing a line goes to the list of its kind, selects the object
+    // and opens the side panel on it.
+    drive(&mut app, |ui| ui.click(selector::id(plancia_ui::detail::link_id("ConfigMap", "settings"))).map(drop));
+    pump(&runtime, &mut app, id, "the ConfigMap's panel", |app| {
+        app.tab(id).unwrap().browser.detail.as_ref().is_some_and(|detail| detail.kind.kind == "ConfigMap")
+    });
+    let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
+    assert_eq!((list(&app, id).kind.kind.as_str(), detail.key.name.as_str()), ("ConfigMap", "settings"));
+    assert_eq!(list(&app, id).selection.len(), 1);
+    // And from there back: the pods that read it.
+    pump(&runtime, &mut app, id, "what is related to the ConfigMap", settled);
+    assert_eq!(related(&app), ["Pods: backup-1-x, web-new-a, web-new-b"]);
+
+    // (The list was opened filtered to the object's name.)
+    let _ = app.update(Message::Browse(id, Action::ClearFilter));
+    // A Service: its pods; a Deployment: its ReplicaSet with pods and the
+    // Service that selects what its template makes.
+    open_kind(&runtime, &mut app, id, Section::Network, "services");
+    select_row(&runtime, &mut app, id, 0);
+    pump(&runtime, &mut app, id, "what is related to the Service", settled);
+    assert_eq!(related(&app), ["Pods: backup-1-x, web-new-a, web-new-b"]);
+    let mut web = shop_cluster()
+        .objects
+        .into_iter()
+        .find(|(plural, object)| plural == "deployments" && object["metadata"]["name"] == "web")
+        .unwrap()
+        .1;
+    web["spec"]["template"] = json!({"metadata": {"labels": {"app": "web"}}});
+    server.apply("deployments", web);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+    let row = position(&app, "web");
+    select_row(&runtime, &mut app, id, row);
+    pump(&runtime, &mut app, id, "what is related to the Deployment", |app| settled(app) && related(app).len() == 2);
+    assert_eq!(related(&app), ["ReplicaSets: web-new", "Services: web"]);
+
+    // Nothing related is said in one line. A Secret is never opened for
+    // any of this: nothing asked for Secrets at all.
+    let row = position(&app, "idle");
+    select_row(&runtime, &mut app, id, row);
+    pump(&runtime, &mut app, id, "nothing related", settled);
+    assert!(related(&app).is_empty());
+    shows(&app, &["Related", "Nothing related."]);
+    assert!(!server.requests().iter().any(|request| request.contains("/secrets")));
+}
+
 /// The keyboard in a tree, and lines that keep their place under the pointer.
 #[test]
 fn a_tree_is_walked_with_the_arrows_and_does_not_move_under_the_pointer() {

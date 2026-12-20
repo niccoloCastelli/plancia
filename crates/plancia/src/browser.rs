@@ -24,7 +24,10 @@ use plancia_ui::{drawer, picker};
 use crate::section::Section;
 
 pub mod logs;
+mod related;
 mod tree;
+
+pub use related::Related;
 
 pub use tree::{LineId, LineRef, NOTE};
 
@@ -168,6 +171,8 @@ pub struct Detail {
     pub revealed: bool,
     /// The pods of a node, as a honeycomb: for a row of the list of nodes.
     pub pods: Option<crate::pods::PodComb>,
+    /// What the object owns, names and is used by.
+    pub related: Related,
 }
 
 impl Detail {
@@ -219,6 +224,7 @@ impl Detail {
             data: Vec::new(),
             revealed: false,
             pods: None,
+            related: Related::default(),
         }
     }
 
@@ -234,6 +240,7 @@ impl Detail {
         }
         self.version = object.metadata.resource_version.clone();
         self.summarise(kind, object, now);
+        self.related.show(object);
         self.yaml.set_source(&yaml::to_yaml(object));
         if kind.is("", "Pod") {
             self.ports = plancia_core::forward::container_ports(object);
@@ -1757,6 +1764,9 @@ impl Browser {
         }
         let tab = self.detail.as_ref().map_or(self.detail_tab, |d| d.tab);
         let mut detail = Detail::new(line.kind.clone(), line.key.clone(), tab);
+        if let (Some(store), Api::Loaded(catalog)) = (&self.store, &self.api) {
+            detail.related = Related::open(store, catalog, line.kind, line.key.namespace.as_deref());
+        }
         detail.partial = list.is_partial(line.kind);
         detail.log_sources = list.log_sources(&line);
         if line.kind.is("", "Pod") {
@@ -1770,6 +1780,7 @@ impl Browser {
         let effect = if detail.partial {
             // Show what the list knows while the whole object is read.
             detail.summarise(line.kind, line.object, now);
+            detail.related.show(line.object);
             Effect::Fetch(line.kind.clone(), line.key.clone())
         } else {
             detail.show(line.object, now);
@@ -2559,6 +2570,10 @@ impl Browser {
         let mut effect = Effect::None;
         let mut changed = false;
         for update in updates {
+            // What the Related section of the side panel is made from.
+            if let Some(detail) = &mut self.detail {
+                detail.related.apply(update);
+            }
             if !list.apply(update) {
                 continue;
             }

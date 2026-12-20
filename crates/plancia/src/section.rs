@@ -197,6 +197,14 @@ impl Section {
     }
 }
 
+/// What several objects of a kind are called: the label the left menu
+/// gives the kind ("Volume claims"), or the kind itself for one no
+/// section lists.
+pub fn kind_label(kind: &ResourceKind) -> &str {
+    let listed = Section::ALL.iter().flat_map(|section| section.builtin_kinds());
+    listed.into_iter().find(|(group, name, _)| kind.is(group, name)).map_or(kind.kind.as_str(), |(_, _, label)| label)
+}
+
 /// The title of the group of built-in kinds no section lists.
 pub const OTHER_KINDS: &str = "Other built-in kinds";
 

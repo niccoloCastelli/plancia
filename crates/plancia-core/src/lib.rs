@@ -14,6 +14,7 @@
 //!   columns and how each cell is read from an object.
 //! - [`relation`] is the relation graph: which kinds are children of which
 //!   and how they find each other, and how pods roll up into their parents.
+//! - [`related`] says what is related to one object, for its side panel.
 //! - [`exec`] runs a command in a container with a terminal attached.
 //! - [`forward`] carries a local port to a port of a pod.
 //! - [`logs`] reads container logs, line by line.
@@ -42,6 +43,7 @@ pub mod ops;
 pub mod path;
 pub mod prometheus;
 pub mod quantity;
+pub mod related;
 pub mod relation;
 pub mod session;
 pub mod settings;

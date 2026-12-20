@@ -230,6 +230,9 @@ pub enum Message {
     RankByMemory(TabId, bool),
     /// Go to the list of a kind and show this object in it.
     Reveal(TabId, String, String, ObjKey),
+    /// Go to the list of a kind, select this object in it and open the
+    /// side panel on it: what a line of the Related section does.
+    OpenObject(TabId, String, String, ObjKey),
     /// Something happened in the pod honeycomb of the cluster page or of
     /// the node in the side panel.
     Comb(TabId, plancia_ui::honeycomb::Event),
@@ -945,6 +948,13 @@ impl App {
                 // The list opens filtered to the object's name.
                 tab.browser.filter.clone_from(&key.name);
                 self.update(Message::OpenKind(id, section, found))
+            }
+            Message::OpenObject(id, group, kind, key) => {
+                let shown = self.update(Message::Reveal(id, group, kind, key.clone()));
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return shown };
+                // The side panel opens on it once its list holds it.
+                let effect = tab.browser.open_when_listed(key, self.now);
+                Task::batch([shown, self.run(id, effect)])
             }
             Message::Comb(id, event) => {
                 use plancia_ui::honeycomb::Event;
