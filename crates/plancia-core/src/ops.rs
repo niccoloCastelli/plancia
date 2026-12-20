@@ -223,6 +223,25 @@ impl ClusterSession {
         }
     }
 
+    /// Change an object with a JSON merge patch. For what has no
+    /// [`Operation`] of its own: the fields a controller acts on, such as
+    /// the ones Argo CD reads on an Application. `action` says what is
+    /// being done, for the error: "sync Application shop".
+    pub async fn patch(
+        &self,
+        kind: &ResourceKind,
+        key: &ObjKey,
+        patch: &Value,
+        action: &str,
+    ) -> Result<(), SessionError> {
+        let api = self.api(kind, key.namespace.as_deref());
+        let params = PatchParams { field_manager: Some(FIELD_MANAGER.to_string()), ..PatchParams::default() };
+        bounded(&self.server, self.options.request_timeout, api.patch(&key.name, &params, &Patch::Merge(patch)))
+            .await?
+            .map(drop)
+            .map_err(|err| classify(err, &self.server, action))
+    }
+
     /// Send an object edited as YAML back to the server, replacing the
     /// one it was read from. With `dry_run` the server checks and answers
     /// as if it had, and stores nothing. The text must still carry the

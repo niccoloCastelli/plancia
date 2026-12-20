@@ -28,9 +28,9 @@ rfd.workspace = true
 resvg.workspace = true
 iced_term.workspace = true
 libc.workspace = true
+serde_json.workspace = true
 png = { workspace = true, optional = true }
 
 [dev-dependencies]
 iced_test.workspace = true
 tempfile.workspace = true
-serde_json.workspace = true

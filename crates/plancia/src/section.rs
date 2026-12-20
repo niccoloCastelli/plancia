@@ -92,7 +92,6 @@ impl Section {
     /// brings it (docs/spec.md, "Development steps"). `None` once it exists.
     pub fn planned(self) -> Option<&'static str> {
         match self {
-            Section::ArgoCd => Some("M6, Argo CD"),
             Section::Automations => Some("M7, automations"),
             _ => None,
         }
@@ -101,7 +100,7 @@ impl Section {
     /// Whether the section is a resource browser: a choice of kinds and
     /// the list of the chosen one.
     pub fn browses(self) -> bool {
-        self.planned().is_none() && !matches!(self, Section::Cluster | Section::Helm)
+        self.planned().is_none() && !matches!(self, Section::Cluster | Section::Helm | Section::ArgoCd)
     }
 
     /// The built-in kinds a section lists, as `(group, kind, label)`, in

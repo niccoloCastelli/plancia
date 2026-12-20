@@ -12,7 +12,8 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 ## Status
 
 Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
-**M3, Operations**, **M4, Cluster status**, and **M5, Helm**, are done.
+**M3, Operations**, **M4, Cluster status**, **M5, Helm**, and **M6, Argo
+CD**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -90,9 +91,16 @@ Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
   Roll back, upgrade and uninstall run the `helm` command when it is
   installed.
 
+- Argo CD lists the Applications of the cluster with their sync and health,
+  grouped by project or ApplicationSet, read from Argo CD's custom
+  resources with cluster access alone. An Application shows its source
+  and destination, its resources, its last operation and its history, and
+  can be synced (all or some resources, pruning, dry run), refreshed,
+  stopped and rolled back.
+
 Plancia changes a cluster only when you ask it to, through one of the
-actions above; browsing only gets, lists and watches. Argo CD and
-Automations are placeholders that name the milestone that brings them. Measurements taken at M1 are in
+actions above; browsing only gets, lists and watches. Automations is a
+placeholder that names the milestone that brings it. Measurements taken at M1 are in
 [docs/spec.md](docs/spec.md#measurements).
 
 ## Build and run
@@ -190,7 +198,8 @@ cargo run --release -- --attach my-pod --container main --context my-context --n
 | `plancia-core` | kube, k8s-openapi | Kubeconfig loading, cluster catalog, sessions, API discovery, the resource store, list views and the relation graph as data. No GUI code |
 | `plancia-ui` | iced | Theme and reusable widgets, among them the virtualised resource table and the detail panel. No Kubernetes types |
 | `plancia-helm` | plancia-core | Helm releases decoded from their Secrets, revision diffs, calls to the `helm` CLI |
-| `plancia-argocd`, `plancia-automation` | plancia-core | Stubs for milestones M6 and M7 |
+| `plancia-argocd` | plancia-core | Argo CD Applications read from their custom resources, and the patches that sync, refresh and roll them back |
+| `plancia-automation` | plancia-core | Stub for milestone M7 |
 | `plancia` | all of the above | The application; the only place core and UI meet |
 
 ## Development

@@ -219,6 +219,7 @@ impl App {
             ),
             (Section::Cluster, None) => self.cluster_page(tab),
             (Section::Helm, None) => self.helm_page(tab),
+            (Section::ArgoCd, None) => self.argo_page(tab),
             (_, None) => self.browser_page(tab),
         };
         self.with_namespace_menu(tab, row![sidebar, widget::divider_v(t), page].height(Length::Fill).into())

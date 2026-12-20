@@ -157,6 +157,24 @@ pub fn icon_button_with_keys<'a, M: Clone + 'a>(
     crate::tip::tip_with_keys(theme, b, tip, shortcut)
 }
 
+/// A checkbox with its label: the box is checked or not, and a press on
+/// either sends `on_toggle`. Without a message it shows disabled.
+pub fn checkbox<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    label: impl Into<String>,
+    checked: bool,
+    on_toggle: Option<M>,
+) -> Element<'a, M> {
+    let mark: Element<'a, M> = if checked { icon(theme, Icon::Check, ICON_XS, T::Bg) } else { Space::new().into() };
+    let square = container(mark).center(CHECKBOX).style(style::checkbox(theme, checked));
+    let label = label.into();
+    let mut content = row![square].spacing(SPACE_2).align_y(Alignment::Center);
+    if !label.is_empty() {
+        content = content.push(text(label).size(UI).color(theme.color(T::Text)).wrapping(Wrapping::None));
+    }
+    button(content).padding(Padding::from([2.0, 0.0])).style(style::link(theme)).on_press_maybe(on_toggle).into()
+}
+
 /// A bordered panel with a heading row and a body.
 pub fn card<'a, M: 'a>(
     theme: &'a Theme,

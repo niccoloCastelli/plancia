@@ -4,6 +4,8 @@
 //! the widgets (`plancia-ui`) meet.
 
 mod app;
+mod argo;
+mod argo_view;
 mod attach;
 mod browser;
 mod browser_view;

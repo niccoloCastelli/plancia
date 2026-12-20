@@ -187,8 +187,8 @@ fn a_connected_cluster_shows_its_version_and_namespaces() {
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
     shows(&app, &["Asking the cluster which kinds it serves."]);
     hides(&app, &["old-project"]);
-    drive(&mut app, |ui| ui.click("Argo CD").map(drop));
-    shows(&app, &["This section is not built yet. It arrives with milestone M6, Argo CD."]);
+    drive(&mut app, |ui| ui.click("Automations").map(drop));
+    shows(&app, &["This section is not built yet. It arrives with milestone M7, automations."]);
     drive(&mut app, |ui| ui.click("Overview").map(drop));
     shows(&app, &["Namespaces (3)", "old-project"]);
 
@@ -303,7 +303,9 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
                 assert!(!section.browses());
             }
             None if section == Section::Cluster => assert!(ui.find("Connection").is_ok()),
-            None if section == Section::Helm => assert!(ui.find("Waiting for the connection...").is_ok()),
+            None if matches!(section, Section::Helm | Section::ArgoCd) => {
+                assert!(ui.find("Waiting for the connection...").is_ok())
+            }
             None => {
                 assert!(section.browses());
                 assert!(ui.find("Waiting for the connection...").is_ok(), "{section:?}");
@@ -311,7 +313,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 11, "the cluster page, the eight resource sections of M1, Events since M3, Helm since M5");
+    assert_eq!(built.len(), 12, "the cluster page, the eight resource sections of M1, Events, Helm and Argo CD");
 }
 
 #[test]
@@ -377,7 +379,7 @@ fn screens_render_in_both_themes() -> Result<(), Error> {
             ("custom-resources", vec![Message::SelectSection(id, Section::CustomResources)]),
             ("cluster", vec![Message::SelectSection(id, Section::Cluster)]),
             ("failed", vec![Message::SelectTab(failed)]),
-            ("placeholder", vec![Message::SelectSection(failed, Section::ArgoCd)]),
+            ("placeholder", vec![Message::SelectSection(failed, Section::Automations)]),
             ("catalog", vec![Message::ShowCatalog, Message::ToggleFavourite("alpha".into())]),
             ("menu", vec![Message::Menu(Some(0))]),
             ("rail-menu", vec![Message::RailMenu(Some("alpha".into()))]),
@@ -1076,9 +1078,9 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     let catalog = app.tab(id).unwrap().browser.catalog().unwrap().clone();
     let groups = Section::CustomResources.kinds(&catalog);
     let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
-    assert_eq!(titles, ["example.test", OTHER_KINDS]);
+    assert_eq!(titles, ["argoproj.io", "example.test", OTHER_KINDS]);
     assert_eq!(
-        groups[1].kinds.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        groups[2].kinds.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
         ["CustomResourceDefinition"]
     );
     // Each is a group of its own, closed until it is opened.
@@ -1096,9 +1098,12 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
         assert!(offered, "{} is not reachable", kind.id());
     }
 
-    // Entering the section opens its first kind: the columns of its
-    // definition are read first.
+    // Entering the section opened its first kind, Argo CD's Application;
+    // a custom kind's columns are read from its definition first.
     let widget = catalog.lookup("widgets").unwrap().clone();
+    let first = catalog.lookup("applications").unwrap().clone();
+    assert_eq!(app.tab(id).unwrap().browser.opening.as_ref(), Some(&first));
+    let _ = app.update(Message::OpenKind(id, Section::CustomResources, widget.clone()));
     assert_eq!(app.tab(id).unwrap().browser.opening.as_ref(), Some(&widget));
     shows(&app, &["Widget", "Reading the columns of Widget."]);
     perform(&runtime, &mut app, id, Effect::LoadColumns(widget.clone()));
@@ -1119,9 +1124,9 @@ fn custom_resources_and_every_other_kind_can_be_browsed() {
     pump_live(&runtime, &mut app, id);
     assert!(list(&app, id).view.metadata_only);
     shows(&app, &["CustomResourceDefinition", "widgets.example.test"]);
-    assert_eq!(list(&app, id).total(), 1);
+    assert_eq!(list(&app, id).total(), 2, "the definitions of Widget and of Argo CD's Application");
     assert!(!list(&app, id).kind.namespaced, "so the page has no namespace filter");
-    let _ = app.update(Message::SelectRow(id, 0));
+    let _ = app.update(Message::SelectRow(id, 1));
     assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().state, DetailState::Loading);
     shows(&app, &["Reading the whole object...", "widgets.example.test"]);
     hides(&app, &["Conditions"]);
@@ -1173,7 +1178,7 @@ fn watches_follow_what_is_on_screen() {
     assert_eq!((users("pods"), users("nodes")), (1, 1));
 
     // A section that is not built yet uses none.
-    let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
+    let _ = app.update(Message::SelectSection(id, Section::Automations));
     assert!(store.watches().iter().all(|w| w.subscribers == 0));
 
     // Reconnecting starts over; closing the tab stops everything.
@@ -3459,4 +3464,178 @@ fn helm_releases_are_read_inspected_and_compared_without_helm() {
     pump_live(&runtime, &mut app, id);
     assert_eq!(names(&app, id, 5), ["web"]);
     assert!(app.tab(id).unwrap().helm.is_none(), "leaving the section lets its watch go");
+}
+
+// ---------------------------------------------------------------------
+// M6: Argo CD.
+// ---------------------------------------------------------------------
+
+/// An Application as Argo CD's controller would leave it.
+fn argo_app(name: &str, project: &str, sync: &str, health: &str, set: Option<&str>) -> serde_json::Value {
+    let owners: Vec<serde_json::Value> = set
+        .iter()
+        .map(|set| json!({"apiVersion": "argoproj.io/v1alpha1", "kind": "ApplicationSet", "name": set, "uid": "set"}))
+        .collect();
+    json!({
+        "metadata": {"name": name, "namespace": "argocd", "ownerReferences": owners},
+        "spec": {"project": project,
+            "source": {"repoURL": "https://git.example.test/apps.git", "path": name, "targetRevision": "main"},
+            "destination": {"server": "https://kubernetes.default.svc", "namespace": "shop"}},
+        "status": {
+            "sync": {"status": sync, "revision": "0123456789abcdef0123456789abcdef01234567"},
+            "health": {"status": health},
+            "resources": [
+                {"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "web", "status": sync,
+                 "health": {"status": health, "message": "waiting for rollout"}},
+                {"kind": "ConfigMap", "namespace": "shop", "name": "settings", "status": "Synced"},
+            ],
+            "history": [
+                {"id": 1, "revision": "1111111111111111111111111111111111111111", "deployedAt": "2026-12-01T10:00:00Z",
+                 "source": {"repoURL": "https://git.example.test/apps.git", "path": name, "targetRevision": "main"}},
+                {"id": 2, "revision": "2222222222222222222222222222222222222222", "deployedAt": "2026-12-10T10:00:00Z"},
+            ],
+        },
+    })
+}
+
+/// The M6 exit test without Argo CD: an Application that is out of sync
+/// is found, synced, and watched until it is healthy.
+#[test]
+fn argo_applications_are_found_synced_and_watched_to_healthy() {
+    use crate::argo::{Ask, Effect as ArgoEffect, Event, Grouping, Line, Tab};
+    let runtime = Runtime::new().unwrap();
+    let behaviour = shop_cluster()
+        .writable()
+        .with_object("applications", argo_app("shop", "retail", "OutOfSync", "Degraded", Some("tenants")))
+        .with_object("applications", argo_app("billing", "retail", "Synced", "Healthy", Some("tenants")))
+        .with_object("applications", argo_app("monitoring", "platform", "Synced", "Healthy", None));
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    fn argo(app: &App) -> &crate::argo::Argo {
+        app.tabs[0].argo.as_ref().expect("the Argo CD section watches")
+    }
+    // What the app does with what the section asks for: send the patch.
+    let send = |runtime: &Runtime, app: &mut App, event: Event| {
+        let now = app.now;
+        let effect = app.tabs[0].argo.as_mut().unwrap().update(event, "fake", now);
+        if let ArgoEffect::Patch { key, patch, action, label } = effect {
+            let session = app.tab(id).unwrap().session.clone().unwrap();
+            let kind = argo(app).kind.clone().unwrap();
+            let result = runtime.block_on(session.patch(&kind, &key, &patch, &action)).map_err(|err| err.to_string());
+            let _ = app.update(Message::Argo(id, Event::Done(label, result)));
+        }
+    };
+    let lines = |app: &App| -> Vec<String> {
+        (0..argo(app).len())
+            .map(|at| match argo(app).line(at).unwrap() {
+                Line::Group { name, count, .. } => format!("{name} ({count})"),
+                Line::App(index) => format!("  {}", argo(app).app(*index).unwrap().name),
+            })
+            .collect()
+    };
+    let held = || server.object("applications", Some("argocd"), "shop").unwrap();
+
+    let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
+    pump(&runtime, &mut app, id, "the applications", |app| argo(app).status == WatchStatus::Live);
+    // Grouped by project, by ApplicationSet, or not at all.
+    assert_eq!(lines(&app), ["platform (1)", "  monitoring", "retail (2)", "  billing", "  shop"]);
+    shows(&app, &["Applications", "retail (2)", "shop", "OutOfSync", "Degraded", "Healthy"]);
+    picture(&app, "argo");
+    send(&runtime, &mut app, Event::Group(Grouping::Set));
+    assert_eq!(lines(&app), ["No ApplicationSet (1)", "  monitoring", "tenants (2)", "  billing", "  shop"]);
+    send(&runtime, &mut app, Event::Toggle(2));
+    assert_eq!(lines(&app), ["No ApplicationSet (1)", "  monitoring", "tenants (2)"]);
+    send(&runtime, &mut app, Event::Group(Grouping::None));
+    // The filter finds the one that is out of sync.
+    send(&runtime, &mut app, Event::Filter("outofsync".into()));
+    assert_eq!(lines(&app), ["  shop"]);
+
+    // The side panel: where it deploys from and to, and what it manages.
+    send(&runtime, &mut app, Event::Select(0));
+    shows(
+        &app,
+        &["shop", "Application", "OutOfSync, Degraded", "https://git.example.test/apps.git", "shop in this cluster"],
+    );
+    send(&runtime, &mut app, Event::Show(Tab::Resources));
+    shows(&app, &["web", "settings", "waiting for rollout", "Tick resources to sync only those."]);
+    picture(&app, "argo-resources");
+
+    // Sync: all resources, or the ticked ones, with pruning or as a dry run.
+    send(&runtime, &mut app, Event::Pick(0));
+    send(&runtime, &mut app, Event::Sync);
+    assert!(matches!(argo(&app).ask, Some(Ask::Sync { prune: false, dry_run: false, only_picked: true })));
+    shows(&app, &["Sync Application", "Only the 1 ticked resources", "Prune: delete what is no longer in the source"]);
+    send(&runtime, &mut app, Event::SyncPrune(true));
+    send(&runtime, &mut app, Event::Confirm);
+    let operation = held()["operation"].clone();
+    assert_eq!(operation["initiatedBy"]["username"], "plancia");
+    assert_eq!(operation["sync"]["prune"], true);
+    assert_eq!(
+        operation["sync"]["resources"],
+        json!([{"group": "apps", "kind": "Deployment", "name": "web", "namespace": "shop"}])
+    );
+    shows(&app, &["Asked for a sync of 1 resources"]);
+
+    // Argo CD's controller takes it from there; the section follows.
+    let mut syncing = held();
+    syncing["status"]["operationState"] = json!({"phase": "Running", "message": "waiting for healthy state",
+        "startedAt": "2026-12-19T10:00:00Z"});
+    server.apply("applications", syncing);
+    pump(&runtime, &mut app, id, "the running operation", |app| {
+        argo(app).selected().is_some_and(|shop| shop.operation.as_ref().is_some_and(|operation| operation.is_running()))
+    });
+    send(&runtime, &mut app, Event::Show(Tab::Summary));
+    shows(&app, &["Last operation", "Running", "waiting for healthy state"]);
+    // An operation that runs can be stopped, after a question.
+    send(&runtime, &mut app, Event::Terminate);
+    shows(&app, &["Stop the operation of shop?"]);
+    send(&runtime, &mut app, Event::Confirm);
+    assert_eq!(held()["status"]["operationState"]["phase"], "Terminating");
+
+    let mut healthy = argo_app("shop", "retail", "Synced", "Healthy", Some("tenants"));
+    healthy["status"]["operationState"] = json!({"phase": "Succeeded", "message": "successfully synced",
+        "startedAt": "2026-12-19T10:00:00Z", "finishedAt": "2026-12-19T10:01:00Z"});
+    server.apply("applications", healthy);
+    pump(&runtime, &mut app, id, "the healthy application", |app| {
+        argo(app).selected().is_some_and(|shop| shop.health == "Healthy" && shop.sync == "Synced")
+    });
+    shows(&app, &["Synced, Healthy", "Succeeded", "successfully synced"]);
+
+    // Refresh is an annotation; a rollback syncs to a deployment of the history.
+    send(&runtime, &mut app, Event::Refresh { hard: true });
+    assert_eq!(held()["metadata"]["annotations"]["argocd.argoproj.io/refresh"], "hard");
+    send(&runtime, &mut app, Event::Show(Tab::History));
+    shows(&app, &["Deployment 2", "Deployment 1", "current", "Roll back to it"]);
+    send(&runtime, &mut app, Event::Rollback(1));
+    shows(&app, &["Roll back shop to deployment 1?"]);
+    send(&runtime, &mut app, Event::Confirm);
+    assert_eq!(held()["operation"]["sync"]["revision"], "1".repeat(40));
+    assert_eq!(held()["operation"]["sync"]["source"]["path"], "shop");
+
+    // A resource in this cluster opens the list of its kind on it.
+    let _ = app.update(Message::Reveal(id, "apps".into(), "Deployment".into(), ObjKey::new(Some("shop"), "web")));
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(names(&app, id, 5), ["web"]);
+    assert!(app.tab(id).unwrap().argo.is_none(), "leaving the section lets its watch go");
+}
+
+/// A cluster without Argo CD says so.
+#[test]
+fn the_argo_section_says_when_argo_cd_is_not_installed() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    // Take the kind away, as in a cluster that does not serve it.
+    let kinds: Vec<plancia_core::ResourceKind> = app.tabs[0]
+        .browser
+        .catalog()
+        .unwrap()
+        .kinds()
+        .iter()
+        .filter(|kind| kind.group != "argoproj.io")
+        .cloned()
+        .collect();
+    app.tabs[0].browser.api = Api::Loaded(plancia_core::ApiCatalog::from_kinds(kinds));
+    let _ = app.update(Message::SelectSection(id, Section::ArgoCd));
+    shows(&app, &["Argo CD is not here", "This cluster does not serve Argo CD's Applications."]);
 }

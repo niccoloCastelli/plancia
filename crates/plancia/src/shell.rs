@@ -247,6 +247,7 @@ impl App {
                 tab.browser.popup_open()
                     || tab.browser.ask.is_some()
                     || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
+                    || tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())
             })
     }
 
@@ -374,6 +375,9 @@ impl App {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.helm_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.argo_dialog(tab)) {
             layers.push(dialog);
         }
         if self.custom_title_bar && !self.maximized {
@@ -652,6 +656,8 @@ impl App {
             Some("ask")
         } else if self.active_tab().is_some_and(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
             Some("helm-ask")
+        } else if self.active_tab().is_some_and(|tab| tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())) {
+            Some("argo-ask")
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
@@ -976,6 +982,11 @@ impl App {
             let answer = |event| Message::Helm(tab.id, event);
             return Some((vec![answer(crate::helm::Event::Cancel), answer(crate::helm::Event::Confirm)], 0));
         }
+        // A question of the Argo CD section: Cancel, then the action.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())) {
+            let answer = |event| Message::Argo(tab.id, event);
+            return Some((vec![answer(crate::argo::Event::Cancel), answer(crate::argo::Event::Confirm)], 0));
+        }
         if let Some(dialog) = &self.shell.cluster_dialog {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
@@ -1034,6 +1045,9 @@ impl App {
                     tab.browser.ask = None;
                     if let Some(helm) = &mut tab.helm {
                         helm.ask = None;
+                    }
+                    if let Some(argo) = &mut tab.argo {
+                        argo.ask = None;
                     }
                 }
                 Task::none()

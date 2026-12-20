@@ -104,6 +104,8 @@ pub struct ClusterTab {
     pub overview: Option<crate::overview::Overview>,
     /// The releases of the Helm section, while it is on screen.
     pub helm: Option<crate::helm::Helm>,
+    /// The Applications of the Argo CD section, while it is on screen.
+    pub argo: Option<crate::argo::Argo>,
     /// Counts connection attempts and namespace requests; a result carrying
     /// an older number is stale and ignored.
     request: u64,
@@ -161,6 +163,11 @@ pub enum Message {
     /// Something the user did in the Helm section, or a `helm` command
     /// that ended.
     Helm(TabId, crate::helm::Event),
+    /// Something the user did in the Argo CD section, or a patch that
+    /// was sent.
+    Argo(TabId, crate::argo::Event),
+    /// The list of Applications scrolled to this offset.
+    ArgoScrolled(TabId, f32),
     /// The list of releases scrolled to this offset.
     HelmScrolled(TabId, f32),
     /// Time to read metrics-server and the readiness checks again.
@@ -453,7 +460,7 @@ impl App {
         {
             subs.push(terminal.term.subscription().with(tab.id).map(|(id, event)| Message::Term(id, event)));
         }
-        if self.active_tab().is_some_and(|tab| tab.browser.list.is_some() || tab.helm.is_some()) {
+        if self.active_tab().is_some_and(|tab| tab.browser.list.is_some() || tab.helm.is_some() || tab.argo.is_some()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
         // The modifiers held, for Ctrl and Shift presses on rows. The keys
@@ -500,6 +507,7 @@ impl App {
             | Message::Operated(..)
             | Message::LogItems(..)
             | Message::HelmScrolled(..)
+            | Message::ArgoScrolled(..)
             | Message::Poll(_)
             | Message::Polled(..)
             | Message::Term(..)
@@ -608,6 +616,9 @@ impl App {
                 if let Some(helm) = &mut tab.helm {
                     helm.apply(&updates, &tab.browser.namespaces);
                 }
+                if let Some(argo) = &mut tab.argo {
+                    argo.apply(&updates);
+                }
                 if let Some(overview) = &mut tab.overview {
                     let was_live = overview.is_live("Node") && overview.is_live("Pod");
                     overview.apply(&updates);
@@ -685,6 +696,32 @@ impl App {
                 };
                 let effect = tab.browser.log_items(generation, items);
                 self.run(id, effect)
+            }
+            Message::ArgoScrolled(id, offset) => {
+                if let Some(argo) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.argo.as_mut()) {
+                    argo.table_offset = offset;
+                }
+                Task::none()
+            }
+            Message::Argo(id, event) => {
+                let now = self.now;
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let Some(argo) = &mut tab.argo else { return Task::none() };
+                match argo.update(event, &tab.context, now) {
+                    crate::argo::Effect::None => Task::none(),
+                    crate::argo::Effect::Patch { key, patch, action, label } => {
+                        let (Some(session), Some(kind)) = (tab.session.clone(), argo.kind.clone()) else {
+                            return Task::none();
+                        };
+                        Task::perform(
+                            async move {
+                                let result = session.patch(&kind, &key, &patch, &action).await;
+                                (label, result.map_err(|err| err.to_string()))
+                            },
+                            move |(label, result)| Message::Argo(id, crate::argo::Event::Done(label, result)),
+                        )
+                    }
+                }
             }
             Message::HelmScrolled(id, offset) => {
                 if let Some(helm) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.helm.as_mut()) {
@@ -806,6 +843,9 @@ impl App {
                     tab.browser.tick(self.now);
                     if let Some(helm) = &mut tab.helm {
                         helm.tick(self.now);
+                    }
+                    if let Some(argo) = &mut tab.argo {
+                        argo.tick(self.now);
                     }
                 }
                 Task::none()
@@ -997,6 +1037,7 @@ impl App {
             browser,
             overview: None,
             helm: None,
+            argo: None,
             request: 0,
             in_flight: None,
             connection: 0,
@@ -1133,6 +1174,7 @@ impl App {
         tab.browser.disconnect();
         tab.overview = None;
         tab.helm = None;
+        tab.argo = None;
         self.catalog.set_state(&tab.context, ConnectionState::Connecting);
 
         let (catalog, context, options, request) =
@@ -1190,6 +1232,14 @@ impl App {
             }
             (Section::Helm, ..) => {}
             _ => tab.helm = None,
+        }
+        // And the Argo CD section its Applications.
+        match (tab.section, &tab.browser.store, &tab.browser.api) {
+            (Section::ArgoCd, Some(store), Api::Loaded(catalog)) if tab.argo.is_none() => {
+                tab.argo = Some(crate::argo::Argo::open(store, catalog));
+            }
+            (Section::ArgoCd, ..) => {}
+            _ => tab.argo = None,
         }
         match (tab.section, &tab.browser.store, &tab.browser.api) {
             (Section::Cluster, Some(store), Api::Loaded(catalog)) if tab.overview.is_none() => {

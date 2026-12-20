@@ -1,6 +1,6 @@
 [package]
 name = "plancia-argocd"
-description = "Argo CD views and operations for Plancia (stub until M6)"
+description = "Argo CD for Plancia: Applications read from their custom resources, and the patches that sync, refresh and roll them back"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,7 @@ license.workspace = true
 
 [dependencies]
 plancia-core.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

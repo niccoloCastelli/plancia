@@ -38,6 +38,7 @@ pub const KINDS: &[(&str, &str, &str, &str, bool)] = &[
     ("apps", "v1", "ReplicaSet", "replicasets", true),
     ("batch", "v1", "Job", "jobs", true),
     ("batch", "v1", "CronJob", "cronjobs", true),
+    ("argoproj.io", "v1alpha1", "Application", "applications", true),
     ("example.test", "v1", "Widget", "widgets", true),
     ("apiextensions.k8s.io", "v1", "CustomResourceDefinition", "customresourcedefinitions", false),
 ];
@@ -256,6 +257,11 @@ impl FakeApiServer {
             cluster.change("namespaces", json!({"metadata": {"name": name}, "status": {"phase": phase}}), false);
         }
         cluster.change("customresourcedefinitions", widget_crd(), false);
+        // Argo CD's Application is a custom kind too.
+        let application = json!({"metadata": {"name": "applications.argoproj.io"},
+            "spec": {"group": "argoproj.io", "names": {"kind": "Application", "plural": "applications"},
+                "scope": "Namespaced", "versions": [{"name": "v1alpha1", "served": true, "storage": true}]}});
+        cluster.change("customresourcedefinitions", application, false);
         for (plural, object) in behaviour.objects {
             cluster.change(&plural, object, false);
         }

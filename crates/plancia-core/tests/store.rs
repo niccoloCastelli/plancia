@@ -108,6 +108,7 @@ async fn discovery_finds_built_in_and_custom_kinds() {
             "customresourcedefinitions.apiextensions.k8s.io",
             "deployments.apps",
             "replicasets.apps",
+            "applications.argoproj.io",
             "cronjobs.batch",
             "jobs.batch",
             "widgets.example.test",
@@ -118,7 +119,11 @@ async fn discovery_finds_built_in_and_custom_kinds() {
     assert_eq!(pods.api_version(), "v1");
     assert!(!catalog.lookup("nodes").unwrap().namespaced);
     let custom: Vec<String> = catalog.custom().map(|k| k.id()).collect();
-    assert_eq!(custom, ["widgets.example.test"], "custom kinds are those with a CustomResourceDefinition");
+    assert_eq!(
+        custom,
+        ["applications.argoproj.io", "widgets.example.test"],
+        "custom kinds are those with a CustomResourceDefinition"
+    );
     // Two discovery documents and the CRD list, whatever the number of groups.
     let requests = server.requests();
     assert_eq!(requests.iter().filter(|r| !r.starts_with("GET /version")).count(), 3, "{requests:?}");

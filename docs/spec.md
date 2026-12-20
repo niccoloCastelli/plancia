@@ -218,7 +218,7 @@ Development runs in ten milestones, each ending in something usable and each wit
 
 ### Status
 
-M0 to M5 are done (20 December 2026). M6 is next.
+M0 to M6 are done (20 December 2026). M7 is next.
 
 ### Decisions made in M1
 
@@ -295,6 +295,16 @@ M0 to M5 are done (20 December 2026). M6 is next.
 - **Upgrade** asks for the chart as `helm upgrade` takes it (a repository chart, an `oci://` reference, a folder), a version, and the values, starting from the ones supplied. Helm does not record where a chart came from, so the chart reference is the user's to give. The values go to `helm` in a file only the user can read, deleted when the command ends.
 - **Tests.** `crates/plancia-helm/tests/live.rs` installs, upgrades, reads, compares, rolls back, upgrades again and uninstalls a release of its own with the real `helm` on a throwaway cluster when `PLANCIA_LIVE_CONTEXT` is set.
 - **Not in M5.** The live state of a release's objects inside the Resources tab (they link to their lists), hooks, a diff of computed values, watching a running command's output, keyboard focus in the release list, and installing charts (after 1.0).
+
+### Decisions made in M6
+
+- **Argo CD is read from its custom resources.** `plancia-argocd` reads an Application: project, source (one, or the first of several with the rest counted), the revision it follows and the one it was compared with, destination, sync and health, the resources it manages with theirs, the last operation, the history, the conditions. No Argo CD token or endpoint is used. A cluster that does not serve Applications says that Argo CD is not there.
+- **The list** shows every Application of the cluster with sync, health, project, destination, revision and the time of its last sync, grouped by project (the default), by the ApplicationSet that generated it, or flat. Groups are rows of the table that open and close, drawn with the tree cell of M2. A text filter matches names, projects and states, so "outofsync" finds what needs attention.
+- **The side panel** has three tabs. Summary: where it deploys from and to, whether automated sync is on, the last operation with its phase and message, the conditions. Resources: what the Application manages, each with its sync and health and the health check's message; in the cluster on screen a name opens the list of its kind on that object. History: the deployments, the latest first.
+- **Actions are patches of the Application**, the way Argo CD's own API server does them, which its controller then acts on. Sync writes `operation.sync` with pruning, dry run and, when resources are ticked in the Resources tab, only those. Refresh and Hard refresh set the `argocd.argoproj.io/refresh` annotation. Stop sets the phase of the running operation to `Terminating`, after a question. Rollback syncs to a deployment of the history, with its source and without pruning, after a question; like Argo CD it is refused while automated sync is on, which would undo it.
+- **Following an operation** needs nothing more: the watch brings the Application's new state, so a sync is seen through to Synced and Healthy on the list and in the panel.
+- **Tests.** The patches are checked in `crates/plancia-argocd/tests/live.rs` against a real API server with Argo CD's own CustomResourceDefinition (which validates them), when `PLANCIA_LIVE_CONTEXT` is set. No sync was started on a cluster where Argo CD runs.
+- **Not in M6.** ApplicationSets and AppProjects as lists of their own (they are reachable under Custom Resources), the resource tree with parents and children beyond what the Application lists, Applications that deploy to another cluster of the catalog opening there, a rendered diff (needs Argo CD's API server, after 1.0), and keyboard focus in the list.
 
 ### Where the resource views differ because of iced 0.14
 

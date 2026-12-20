@@ -3427,6 +3427,8 @@ name = "plancia-argocd"
 version = "0.1.0"
 dependencies = [
  "plancia-core",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
