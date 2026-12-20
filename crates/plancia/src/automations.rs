@@ -975,7 +975,7 @@ impl Automations {
             Ok(inputs) => inputs,
             Err(error) => return self.fail(error, now),
         };
-        // On a protected cluster every run asks, with the cluster's name.
+        // On a protected cluster every run asks first.
         if automation.asks(&inputs) || targets.len() > 1 || self.protect.is_protected() {
             let preview = preview(&automation, target, &self.context, &inputs);
             let offered = inputs.iter().map(|input| input.param.name.clone()).collect();
@@ -986,13 +986,6 @@ impl Automations {
             Ok(plan) => self.start(plan, now),
             Err(error) => self.fail(error, now),
         }
-    }
-
-    /// Whether the question on screen wants the name of the cluster
-    /// typed: every run on a protected cluster. Deleting an automation
-    /// removes a file on this computer, and does not.
-    pub fn guarded(&self) -> bool {
-        self.protect.is_protected() && matches!(self.ask, Some(Ask::Run { .. }))
     }
 
     fn edit(&mut self, path: Option<PathBuf>, scope: Scope, text: &str) {
@@ -1671,19 +1664,13 @@ command: [dump, \"{{ params.file }}\"]
         let target = || vec![pod("db-0", &["postgres"])];
         // Top asks nothing: on a cluster like any other it runs at once.
         assert!(matches!(model.update(Event::RunOn("Top".into(), target()), 10), Effect::Started(_)));
-        assert!(!model.guarded());
         assert_eq!(model.runs.len(), 1);
 
-        // Protected, every run is a question, the one that wants the
-        // cluster's name. Deleting an automation is not: that is a file.
+        // Protected, every run is a question.
         model.protect.name = Some("lab".into());
         assert_eq!(model.update(Event::RunOn("Top".into(), target()), 20), Effect::None);
-        assert!(matches!(model.ask, Some(Ask::Run { .. })) && model.guarded());
+        assert!(matches!(model.ask, Some(Ask::Run { .. })));
         assert_eq!(model.runs.len(), 1, "not started yet");
-        let _ = model.update(Event::Cancel, 20);
-        let _ = model.update(Event::Select(0), 20);
-        let _ = model.update(Event::AskDelete, 20);
-        assert!(matches!(model.ask, Some(Ask::Delete { .. })) && !model.guarded());
         let _ = model.update(Event::Cancel, 20);
 
         // Read-only: nothing is asked and nothing starts.

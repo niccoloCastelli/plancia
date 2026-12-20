@@ -176,8 +176,7 @@ impl ClusterTab {
     pub fn name_wanted(&self) -> Option<&str> {
         let guarded = self.browser.guarded()
             || self.helm.as_ref().is_some_and(crate::helm::Helm::guarded)
-            || self.argo.as_ref().is_some_and(crate::argo::Argo::guarded)
-            || self.automations.guarded();
+            || self.argo.as_ref().is_some_and(crate::argo::Argo::guarded);
         self.browser.protect.name.as_deref().filter(|_| guarded)
     }
 
@@ -758,6 +757,11 @@ impl App {
     /// wants the cluster's name, before the name is typed.
     fn confirm_withheld(&self, message: &Message) -> bool {
         use crate::browser::AskEvent;
+        use crate::clusters::ClusterMsg;
+        // Taking a cluster's protection away is asked the same way.
+        if matches!(message, Message::Shell(crate::shell::Msg::Cluster(ClusterMsg::Unguard))) {
+            return self.unguard_withheld();
+        }
         let id = match message {
             Message::Browse(id, Action::Ask(AskEvent::Confirm))
             | Message::Helm(id, crate::helm::Event::Confirm)

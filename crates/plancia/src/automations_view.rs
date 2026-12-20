@@ -737,13 +737,7 @@ impl App {
                     let said = format!("Up to {} run at a time. One that fails does not stop the others.", model.limit);
                     body = body.push(widget::muted(t, said));
                 }
-                // On a protected cluster the run wants the cluster's name.
-                let typed = self.typed_name(tab);
-                let named = typed.as_ref().is_none_or(plancia_ui::confirm::Typed::is_ready);
-                if let Some(typed) = typed {
-                    body = body.push(plancia_ui::confirm::typed_name(t, typed, send(Event::Confirm)));
-                }
-                let run = (preview.is_ok() && named).then(|| send(Event::Confirm));
+                let run = preview.is_ok().then(|| send(Event::Confirm));
                 let label = if several { format!("Run on {}", targets.len()) } else { "Run".to_string() };
                 body = body.push(
                     row![

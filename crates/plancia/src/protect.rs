@@ -3,9 +3,10 @@
 //! Both are settings of a cluster (`plancia_core::Settings::set_guard`).
 //!
 //! **Protected** marks a cluster as production: its tile and the title bar
-//! say so, and what removes or moves things asks for the cluster's name
-//! to be typed before it goes ahead. Each page says which of its
-//! questions that covers (`guarded`); the text typed lives in the tab and
+//! say so, and what deletes or can change anything asks for the cluster's
+//! name to be typed before it goes ahead, while what only moves things
+//! asks a plain question. Each page says which of its questions want the
+//! name (`guarded`); the text typed lives in the tab and
 //! the one check is `App::confirm_withheld`, which every "confirm" of
 //! every page passes before the page hears of it.
 //!
