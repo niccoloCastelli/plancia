@@ -430,6 +430,16 @@ impl App {
         if let Some(dialog) = self.active_tab().and_then(|tab| self.automations_dialog(tab)) {
             layers.push(dialog);
         }
+        if !self.shell.toasts.is_empty() {
+            use crate::clusters::ClusterMsg;
+            layers.push(plancia_ui::toast::stack(
+                t,
+                &self.shell.toasts,
+                |toast| Message::Shell(Msg::Cluster(ClusterMsg::DismissToast(toast))),
+                |toast, hovered| Message::Shell(Msg::Cluster(ClusterMsg::HoverToast(toast, hovered))),
+                |toast| Message::Shell(Msg::Cluster(ClusterMsg::DismissToast(toast))),
+            ));
+        }
         if self.custom_title_bar && !self.maximized {
             layers.push(chrome::resize_edges(|direction| Message::Window(WindowCmd::Resize(direction))));
         }
@@ -634,6 +644,9 @@ pub struct State {
     pub shortcuts: bool,
     /// The dialog of a cluster that is open: rename, settings or remove.
     pub cluster_dialog: Option<ClusterDialog>,
+    /// What the shell has to say in passing, over whatever page shows:
+    /// that the settings of a cluster were saved.
+    pub toasts: plancia_ui::toast::Toasts,
     /// How far the tiles of the cluster bar are scrolled.
     pub cluster_scroll: f32,
     /// The button of the open dialog that has focus, left to right.
@@ -674,6 +687,7 @@ impl Default for State {
             group_menu: None,
             shortcuts: false,
             cluster_dialog: None,
+            toasts: Default::default(),
             cluster_scroll: 0.0,
             dialog_button: None,
             dialog_of: None,

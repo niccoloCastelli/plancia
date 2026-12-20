@@ -44,6 +44,10 @@ pub struct LoginDraft {
     pub username: String,
     pub password: Secret,
     pub token: Secret,
+    /// The password or the token shows as typed, not as dots: the eye
+    /// button was pressed. Off again whenever the kind changes, and with
+    /// every dialog that opens.
+    pub revealed: bool,
 }
 
 impl LoginDraft {
@@ -114,6 +118,12 @@ pub enum ClusterMsg {
     Username(String),
     Password(Secret),
     Token(Secret),
+    /// Show the password or the token as typed, or hide it again.
+    Reveal(bool),
+    /// A toast of the shell was closed, or the pointer came onto it or
+    /// left it.
+    DismissToast(u64),
+    HoverToast(u64, bool),
     Save,
     /// Ask before removing a context.
     AskRemove(String),
@@ -220,6 +230,7 @@ impl App {
             ClusterMsg::LoginKind(kind) => {
                 if let Some(ClusterDialog::Edit { login, .. }) = &mut self.shell.cluster_dialog {
                     login.kind = kind;
+                    login.revealed = false;
                 }
                 match kind {
                     LoginKind::None => Task::none(),
@@ -243,6 +254,20 @@ impl App {
                 if let Some(ClusterDialog::Edit { login, .. }) = &mut self.shell.cluster_dialog {
                     login.token = value;
                 }
+                Task::none()
+            }
+            ClusterMsg::Reveal(shown) => {
+                if let Some(ClusterDialog::Edit { login, .. }) = &mut self.shell.cluster_dialog {
+                    login.revealed = shown;
+                }
+                Task::none()
+            }
+            ClusterMsg::DismissToast(id) => {
+                self.shell.toasts.dismiss(id);
+                Task::none()
+            }
+            ClusterMsg::HoverToast(id, hovered) => {
+                self.shell.toasts.hover(id, hovered, self.now);
                 Task::none()
             }
             ClusterMsg::Favourite(value) => {
@@ -271,12 +296,16 @@ impl App {
                 let logged = full && self.logins.set_prometheus(&source, &context, login.login());
                 changed |= moved;
                 let mut looked = Task::none();
-                if (moved || logged)
-                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.context == context)
-                {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.context == context).filter(|_| full) {
                     let id = tab.id;
                     tab.browser.usage_again();
-                    looked = self.find_prometheus(id);
+                    // Saved as it was, the charts on screen still ask
+                    // again: one that was refused draws, or says so again.
+                    looked = if moved || logged { self.find_prometheus(id) } else { self.ask_usage_again(id) };
+                }
+                if full {
+                    let said = format!("Saved settings for {}", self.cluster_label(&context));
+                    self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
                 }
                 let saved = if changed { self.save_shell_settings() } else { Task::none() };
                 let kept = if logged { self.save_logins() } else { Task::none() };
@@ -449,6 +478,16 @@ impl App {
                 [kind("None", LoginKind::None), kind("Password", LoginKind::Basic), kind("Token", LoginKind::Bearer)],
             );
             let mut block = column![labelled("Login", kinds)].spacing(SPACE_2);
+            // The eye at the right of a secret: shows it as typed until
+            // it is pressed again. Its tooltip names the field, never
+            // what is in it.
+            let eye = |what: &str| {
+                let (glyph, tip) = match login.revealed {
+                    false => (plancia_ui::Icon::Eye, format!("Show the {what}")),
+                    true => (plancia_ui::Icon::EyeOff, format!("Hide the {what}")),
+                };
+                widget::icon_button(t, glyph, tip, Some(msg(ClusterMsg::Reveal(!login.revealed))))
+            };
             match login.kind {
                 LoginKind::None => {}
                 LoginKind::Basic => {
@@ -459,17 +498,30 @@ impl App {
                     ));
                     block = block.push(labelled(
                         "Password",
-                        field(PASSWORD_ID, "", login.password.expose(), password)
-                            .secure(true)
-                            .width(Length::Fill)
-                            .into(),
+                        row![
+                            field(PASSWORD_ID, "", login.password.expose(), password)
+                                .secure(!login.revealed)
+                                .width(Length::Fill),
+                            eye("password"),
+                        ]
+                        .spacing(SPACE_1)
+                        .align_y(Alignment::Center)
+                        .into(),
                     ));
                 }
                 LoginKind::Bearer => {
                     let token = |value: String| ClusterMsg::Token(Secret::new(value));
                     block = block.push(labelled(
                         "Token",
-                        field(TOKEN_ID, "", login.token.expose(), token).secure(true).width(Length::Fill).into(),
+                        row![
+                            field(TOKEN_ID, "", login.token.expose(), token)
+                                .secure(!login.revealed)
+                                .width(Length::Fill),
+                            eye("token"),
+                        ]
+                        .spacing(SPACE_1)
+                        .align_y(Alignment::Center)
+                        .into(),
                     ));
                 }
             }
@@ -604,6 +656,7 @@ mod tests {
             username: " ada ".into(),
             password: Secret::new("pw-9f3"),
             token: Secret::new("tk-77x"),
+            revealed: false,
         };
         let basic = Login::Basic { username: "ada".into(), password: Secret::new("pw-9f3") };
         assert_eq!(draft.clone().login(), basic);

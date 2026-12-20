@@ -552,7 +552,8 @@ impl App {
         };
         // What Argo CD was asked for is followed in every tab, whatever shows.
         let follows = |tab: &ClusterTab| !tab.automations.runs.is_empty() || tab.argo.is_some();
-        if self.active_tab().is_some_and(ticks) || self.tabs.iter().any(follows) {
+        // A toast of the shell goes away by the clock, whatever shows.
+        if self.active_tab().is_some_and(ticks) || self.tabs.iter().any(follows) || !self.shell.toasts.is_empty() {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
         // The modifiers held, for Ctrl and Shift presses on rows. The keys
@@ -1059,6 +1060,7 @@ impl App {
             }
             Message::Tick => {
                 self.now = object::now();
+                self.shell.toasts.tick(self.now);
                 for tab in &mut self.tabs {
                     tab.browser.tick(self.now);
                     if let Some(helm) = &mut tab.helm {

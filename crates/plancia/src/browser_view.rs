@@ -982,7 +982,10 @@ impl App {
         if panel.usage_asked {
             let usage: Element<'a, Message> = match &panel.usage {
                 None => widget::muted(t, "Asking Prometheus..."),
-                Some(Err(error)) => widget::muted(t, widget::sentence(format!("{error}."))),
+                Some(Err(error)) => {
+                    let context = self.tabs.iter().find(|tab| tab.id == id).map_or("", |tab| tab.context.as_str());
+                    crate::overview_view::usage_failure(t, context, error, true)
+                }
                 Some(Ok(usage)) if usage.is_empty() => widget::muted(t, "Prometheus has no readings of it."),
                 Some(Ok(usage)) => {
                     use plancia_core::prometheus::{self, Series};

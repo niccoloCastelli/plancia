@@ -5420,3 +5420,76 @@ fn the_login_of_a_prometheus_is_set_for_a_cluster() {
     let _ = app.update(cluster(ClusterMsg::Save));
     assert_eq!(app.logins, plancia_core::Logins::default());
 }
+
+/// A login that Prometheus refuses, or wants and has not got, is said
+/// with the way to put it right: a button that opens the settings of the
+/// cluster. Saving them says so in a toast and asks the charts again.
+#[test]
+fn a_refused_login_leads_to_the_settings_of_the_cluster_and_back() {
+    use crate::clusters::{ClusterDialog, ClusterMsg, LoginKind};
+    use plancia_core::prometheus::{LOGIN_REFUSED, LOGIN_WANTED, Secret};
+    let cluster = |message| Message::Shell(crate::shell::Msg::Cluster(message));
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(measured_shop().with_prometheus("monitoring", "prometheus")));
+    let (mut app, id) = connected(&runtime, &server);
+    read_cluster_page(&runtime, &mut app, id);
+    find_prometheus(&runtime, &mut app, id);
+
+    // The cluster page: the lock's sentence, what to do, and the button, in a row.
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), None, Err(LOGIN_REFUSED.into())));
+    shows(&app, &["Prometheus refused the login.", "Check the login in this cluster's settings.", "Cluster settings"]);
+    shows(&app, &["24 h"]);
+    assert!(app.shell.cluster_dialog.is_none());
+    drive(&mut app, |ui| ui.click("Cluster settings").map(drop));
+    assert!(matches!(&app.shell.cluster_dialog, Some(ClusterDialog::Edit { full: true, .. })));
+    shows(&app, &["Login", "Password", "Token"]);
+
+    // A secret is typed as dots; the eye shows it, and hides it again.
+    let _ = app.update(cluster(ClusterMsg::LoginKind(LoginKind::Bearer)));
+    let _ = app.update(cluster(ClusterMsg::Token(Secret::new("tok-visible"))));
+    hides(&app, &["tok-visible"]);
+    let _ = app.update(cluster(ClusterMsg::Reveal(true)));
+    shows(&app, &["tok-visible"]);
+    // Another kind of login starts hidden again.
+    let _ = app.update(cluster(ClusterMsg::LoginKind(LoginKind::Basic)));
+    let _ = app.update(cluster(ClusterMsg::Password(Secret::new("pw-visible"))));
+    hides(&app, &["pw-visible"]);
+    let _ = app.update(cluster(ClusterMsg::Reveal(true)));
+    shows(&app, &["pw-visible"]);
+    let _ = app.update(cluster(ClusterMsg::Reveal(false)));
+    hides(&app, &["pw-visible"]);
+    let _ = app.update(cluster(ClusterMsg::Close));
+    hides(&app, &["Saved settings for"]);
+
+    // The side panel of a pod: the same, one under the other, for a login that is wanted too.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    select_row(&runtime, &mut app, id, 0);
+    let detail = app.tabs[0].browser.detail.as_ref().unwrap();
+    let of = Some((detail.kind.clone(), detail.key.clone()));
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), of.clone(), Err(LOGIN_WANTED.into())));
+    shows(&app, &["Prometheus asks for a login.", "Give one in this cluster's settings.", "Cluster settings", "7 d"]);
+    // Any other failure stays a sentence, without the button.
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), of.clone(), Err("parse error".into())));
+    shows(&app, &["Parse error."]);
+    hides(&app, &["Cluster settings"]);
+    let _ = app.update(Message::UsageLoaded(id, app.connection(id), of, Err(LOGIN_WANTED.into())));
+
+    // Saved, even as it was: a toast says so by the cluster's name, and the chart asks again.
+    drive(&mut app, |ui| ui.click("Cluster settings").map(drop));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    let label = app.cluster_label(&app.tab(id).unwrap().context.clone());
+    shows(&app, &[&format!("Saved settings for {label}")]);
+    assert!(app.tabs[0].browser.detail.as_ref().unwrap().usage_asked, "the panel asks again");
+    load_usage(&runtime, &mut app, id);
+    shows(&app, &["peak 1 core"]);
+    hides(&app, &["Prometheus asks for a login."]);
+    // The toast goes by itself.
+    app.now += plancia_ui::toast::LIFETIME + 1;
+    app.shell.toasts.tick(app.now);
+    hides(&app, &[&format!("Saved settings for {label}")]);
+    // The rename dialog is not the settings: it says nothing.
+    let context = app.tab(id).unwrap().context.clone();
+    let _ = app.update(cluster(ClusterMsg::Edit(context, false)));
+    let _ = app.update(cluster(ClusterMsg::Save));
+    assert!(app.shell.toasts.is_empty());
+}
