@@ -17,8 +17,9 @@
 //! is typed exactly, letter for letter. The same block goes into the
 //! dialogs that are not this one (a sync with its options, a run of an
 //! automation), so the question reads the same everywhere. The field
-//! takes the keyboard when the dialog opens ([`TYPED_ID`]); Enter in it
-//! runs the action once the name is right, and does nothing before.
+//! takes the keyboard when the dialog opens ([`TYPED_ID`]), in place of
+//! Cancel: Enter in it runs the action once the name is right and does
+//! nothing before, Escape cancels, and no button wears the ring.
 //!
 //! Wiring it into the app (M3): `App::key_in_dialog` in
 //! `crates/plancia/src/shell.rs` handles this dialog before the shell's
@@ -86,10 +87,12 @@ impl<M> Typed<'_, M> {
 
 /// The block that asks for the cluster's name: what it is about, the name
 /// to type, the field, and a word when what is typed cannot become the
-/// name any more. `on_submit` is what Enter does in the field; it is
-/// only sent once the name is right.
+/// name any more. `on_submit` is what Enter does in the field: the
+/// dialog's confirmation. It is sent whatever is typed, and whoever
+/// receives it must hold it back until [`Typed::is_ready`] (the field
+/// has to take Enter in any case, or the key would reach the buttons
+/// under it and cancel).
 pub fn typed_name<'a, M: Clone + 'a>(theme: &'a Theme, typed: Typed<'a, M>, on_submit: M) -> Element<'a, M> {
-    let ready = typed.is_ready();
     // Wrong from the first letter that departs from the name, not only
     // at the end: a slip shows while it can still be seen.
     let wrong = !typed.name.starts_with(typed.typed);
@@ -99,17 +102,18 @@ pub fn typed_name<'a, M: Clone + 'a>(theme: &'a Theme, typed: Typed<'a, M>, on_s
     ]
     .spacing(SPACE_2)
     .align_y(Alignment::Center);
-    let mut field = text_input("", typed.typed)
+    let field = text_input("", typed.typed)
         .id(TYPED_ID)
         .size(UI)
         .font(font::MONO)
         .padding(Padding::from([5.0, SPACE_2]))
         .style(style::field(theme, wrong))
         .on_input(typed.on_input)
+        // Enter is always the field's, so that it never falls through
+        // to the dialog's buttons: before the name is right the
+        // application drops what it sends.
+        .on_submit(on_submit)
         .width(Length::Fill);
-    if ready {
-        field = field.on_submit(on_submit);
-    }
     let mut block = column![
         title,
         text(PROTECTED_ASK).size(UI).color(theme.color(T::TextSecondary)),

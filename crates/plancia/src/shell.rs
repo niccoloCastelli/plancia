@@ -1320,7 +1320,10 @@ impl App {
     /// Whether the dialog button at `position` wears the focus ring: it
     /// has focus and the dialog is being used with the keyboard.
     pub fn dialog_ring(&self, position: usize) -> bool {
-        self.shell.focus.shows_ring(POPUP) && self.shell.dialog_button == Some(position)
+        // A question that wants the cluster's name starts in its name
+        // field, which draws its own focus: no button wears the ring.
+        let naming = self.active_tab().is_some_and(|tab| tab.name_wanted().is_some());
+        !naming && self.shell.focus.shows_ring(POPUP) && self.shell.dialog_button == Some(position)
     }
 
     /// Keys while a dialog is open. Tab cannot walk a dialog's controls, so

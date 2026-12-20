@@ -386,8 +386,9 @@ pub struct ClusterTile<M> {
     /// Marked as protected (production): the tile is drawn in the danger
     /// colours with a shield on its corner, and the tooltip says so.
     pub protected: bool,
-    /// Read-only in the app: a lock on the tile's corner, unless the
-    /// shield is there, and a word in the tooltip.
+    /// Read-only in the app: a lock on the tile's corner, in place of
+    /// the shield if the cluster is protected too, and a word in the
+    /// tooltip.
     pub read_only: bool,
     /// Its shortcut, e.g. `Ctrl+1`, shown in the tooltip.
     pub shortcut: Option<String>,
@@ -493,11 +494,49 @@ pub fn rail_menu_y(index: usize) -> f32 {
     cluster_menu_y(index, 0, 0)
 }
 
-/// A tile or button of the bar: `surface` with a `border-strong` line at
-/// rest, `chrome-hover` under the pointer, the neutral `selected` fill for
-/// the cluster on screen. Buttons that are not clusters have no line. A
-/// protected cluster keeps the danger colours in every state: `danger-soft`
-/// with a `danger-border` line and `danger-text` letters.
+/// How a tile or button of the bar is drawn in a state: its fill, the
+/// colour of its letters and of its line (`None` is no fill, no line).
+///
+/// `surface` with a `border-strong` line at rest, `chrome-hover` under
+/// the pointer, the neutral `selected` fill for the cluster on screen.
+/// Buttons that are not clusters have no line. A protected cluster keeps
+/// its `danger-border` line and `danger-text` letters in every state,
+/// over `danger-soft` at rest and over the same `chrome-hover` and
+/// `selected` fills as any other tile.
+pub fn tile_look(active: bool, hovered: bool, outlined: bool, protected: bool) -> (Option<T>, T, Option<T>) {
+    let fill = if active {
+        Some(T::Selected)
+    } else if hovered {
+        Some(T::ChromeHover)
+    } else if protected {
+        Some(T::DangerSoft)
+    } else if outlined {
+        Some(T::Surface)
+    } else {
+        None
+    };
+    let (text, line) = match (protected, outlined) {
+        (true, _) => (T::DangerText, Some(T::DangerBorder)),
+        (false, outlined) => {
+            (if active || hovered { T::Text } else { T::TextSecondary }, outlined.then_some(T::BorderStrong))
+        }
+    };
+    (fill, text, line)
+}
+
+/// What stands on the corner of a cluster's tile: a shield for a
+/// protected cluster, a lock for a read-only one. One that is both shows
+/// the lock, the stricter of the two, and its tile stays in the danger
+/// colours, which the lock takes too.
+pub fn guard_icon(protected: bool, read_only: bool) -> Option<(Icon, T)> {
+    match (protected, read_only) {
+        (true, true) => Some((Icon::Lock, T::Danger)),
+        (true, false) => Some((Icon::Shield, T::Danger)),
+        (false, true) => Some((Icon::Lock, T::TextSecondary)),
+        (false, false) => None,
+    }
+}
+
 fn tile_style(
     theme: &Theme,
     active: bool,
@@ -506,34 +545,12 @@ fn tile_style(
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if protected {
-            return button::Style {
-                background: Some(theme.color(T::DangerSoft).into()),
-                text_color: theme.color(T::DangerText),
-                border: iced::Border {
-                    // The line thickens where the others change their fill.
-                    color: theme.color(T::DangerBorder),
-                    width: if active || hovered { 2.0 * BORDER_WIDTH } else { BORDER_WIDTH },
-                    radius: RADIUS_MD.into(),
-                },
-                shadow: iced::Shadow::default(),
-                snap: true,
-            };
-        }
-        let fill = if active {
-            Some(T::Selected)
-        } else if hovered {
-            Some(T::ChromeHover)
-        } else if outlined {
-            Some(T::Surface)
-        } else {
-            None
-        };
+        let (fill, text, line) = tile_look(active, hovered, outlined, protected);
         button::Style {
             background: fill.map(|token| theme.color(token).into()),
-            text_color: theme.color(if active || hovered { T::Text } else { T::TextSecondary }),
+            text_color: theme.color(text),
             border: iced::Border {
-                color: if outlined { theme.color(T::BorderStrong) } else { iced::Color::TRANSPARENT },
+                color: line.map_or(iced::Color::TRANSPARENT, |token| theme.color(token)),
                 width: BORDER_WIDTH,
                 radius: RADIUS_MD.into(),
             },
@@ -615,13 +632,8 @@ pub fn cluster_bar<'a, M: Clone + 'a>(
             .height(CLUSTER_TILE);
         // What guards the cluster sits in the top-right corner (the tile
         // clips what overhangs it by more than its ring), on a disc in
-        // the bar's colour: a shield for a protected cluster, a
-        // lock for one that is only read-only.
-        let guard = match (tile.protected, tile.read_only) {
-            (true, _) => Some((Icon::ShieldCheck, T::Danger)),
-            (false, true) => Some((Icon::Lock, T::TextSecondary)),
-            (false, false) => None,
-        };
+        // the bar's colour.
+        let guard = guard_icon(tile.protected, tile.read_only);
         if let Some((glyph, token)) = guard {
             let mark = container(widget::icon(theme, glyph, GUARD_MARK - 2.0, token))
                 .center(GUARD_MARK)
@@ -821,5 +833,34 @@ mod tests {
             CLUSTER_TILE + CLUSTER_TILE_GAP,
             "no divider when all are favourites"
         );
+    }
+
+    #[test]
+    fn a_protected_tile_keeps_its_line_and_letters_over_the_usual_fills() {
+        let danger = (T::DangerText, Some(T::DangerBorder));
+        let look = |active, hovered| {
+            let (fill, text, line) = tile_look(active, hovered, true, true);
+            (fill, (text, line))
+        };
+        // At rest its own ground; open and under the pointer the fills
+        // every tile has, so the open cluster reads as open.
+        assert_eq!(look(false, false), (Some(T::DangerSoft), danger));
+        assert_eq!(look(false, true), (Some(T::ChromeHover), danger));
+        assert_eq!(look(true, false), (Some(T::Selected), danger));
+        assert_eq!(look(true, true), (Some(T::Selected), danger));
+        // The other tiles are as they were.
+        assert_eq!(tile_look(false, false, true, false), (Some(T::Surface), T::TextSecondary, Some(T::BorderStrong)));
+        assert_eq!(tile_look(true, false, true, false), (Some(T::Selected), T::Text, Some(T::BorderStrong)));
+        assert_eq!(tile_look(false, true, false, false), (Some(T::ChromeHover), T::Text, None));
+        assert_eq!(tile_look(false, false, false, false), (None, T::TextSecondary, None));
+    }
+
+    #[test]
+    fn the_corner_of_a_tile_shows_a_shield_or_the_lock() {
+        assert_eq!(guard_icon(true, false), Some((Icon::Shield, T::Danger)));
+        assert_eq!(guard_icon(false, true), Some((Icon::Lock, T::TextSecondary)));
+        // Both: the lock, on a tile that stays in the danger colours.
+        assert_eq!(guard_icon(true, true), Some((Icon::Lock, T::Danger)));
+        assert_eq!(guard_icon(false, false), None);
     }
 }

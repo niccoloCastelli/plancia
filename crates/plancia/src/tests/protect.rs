@@ -110,6 +110,23 @@ fn a_protected_cluster_wants_its_name_typed_before_anything_destructive() {
     shows(&app, &["Delete Deployment web?", PROTECTED_TITLE, PROTECTED_ASK, FAKE]);
     assert!(has(&app, plancia_ui::confirm::TYPED_ID));
 
+    // The keyboard starts in the name field, not on Cancel: no button
+    // wears the ring, and Enter in the field with a name that is not
+    // right yet does nothing. It does not cancel.
+    key(&mut app, iced::keyboard::key::Named::ArrowRight);
+    assert!(!app.dialog_ring(plancia_ui::confirm::CANCEL) && !app.dialog_ring(plancia_ui::confirm::ACTION));
+    browse(&runtime, &mut app, id, Action::Ask(AskEvent::Cancel));
+    browse(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Delete)));
+    drive(&mut app, |ui| {
+        ui.click(selector::id(plancia_ui::confirm::TYPED_ID))?;
+        ui.typewrite("fak");
+        ui.tap_key(iced::keyboard::key::Named::Enter);
+        Ok(())
+    });
+    assert_eq!(app.tab(id).unwrap().typed, "fak");
+    assert!(asks(&app).is_some() && held("web").is_some(), "Enter in the field is not Cancel");
+    let _ = app.update(Message::TypeName(id, String::new()));
+
     // Nothing typed: neither the message of the button, nor the keys
     // that walk to it, nor Enter confirm.
     confirm(&mut app);

@@ -79,7 +79,7 @@ the clusters where a slip costs most. Both are Plancia's own: they are kept
 in its settings file and change nothing in the cluster or the kubeconfig.
 
 - **Protected** is for production. The tile is drawn in red with a shield
-  on its corner, and the title bar shows **Protected** on every page of
+  on its corner (a lock when it is read-only too), and the title bar shows **Protected** on every page of
   the cluster. Whatever removes or moves things then asks for the
   cluster's name, typed exactly as Plancia shows it, before its button can
   be pressed: deleting anything, draining or cordoning a node, restarting
