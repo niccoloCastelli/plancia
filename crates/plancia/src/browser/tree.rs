@@ -209,6 +209,10 @@ pub struct LineRef<'a> {
     pub object: &'a Arc<DynamicObject>,
     /// Whether the line is a row of the list itself.
     pub top: bool,
+    /// The line is a container of the pod: its name.
+    pub container: Option<&'a str>,
+    /// The slot of the object, for looking under it.
+    slot: usize,
 }
 
 /// How a line shows in the first column.
@@ -469,6 +473,43 @@ impl List {
         for (child, key) in self.related(slot, object, true) {
             if let Some(object) = self.object(child, &key) {
                 self.roll(child, object, depth + 1, into);
+            }
+        }
+    }
+
+    /// The containers whose logs belong to a line: the container itself,
+    /// those of the pod, or those of every pod under the object.
+    pub fn log_sources(&self, line: &LineRef<'_>) -> Vec<super::logs::Source> {
+        let mut pods = Vec::new();
+        self.pods_under(line.slot, line.object, 0, &mut pods);
+        pods.sort_by_key(|pod| ObjKey::of(pod));
+        pods.dedup_by_key(|pod| ObjKey::of(pod));
+        pods.iter()
+            .flat_map(|pod| {
+                let key = ObjKey::of(pod);
+                relation::containers(pod).into_iter().map(move |container| (key.clone(), container.name))
+            })
+            .filter(|(_, name)| line.container.is_none_or(|only| only == name))
+            .map(|(pod, container)| super::logs::Source { pod, container })
+            .collect()
+    }
+
+    fn pods_under<'a>(
+        &'a self,
+        slot: usize,
+        object: &'a Arc<DynamicObject>,
+        depth: usize,
+        into: &mut Vec<&'a Arc<DynamicObject>>,
+    ) {
+        if self.slots[slot].is_pod() {
+            return into.push(object);
+        }
+        if depth >= MAX_DEPTH {
+            return;
+        }
+        for (child, key) in self.related(slot, object, true) {
+            if let Some(object) = self.object(child, &key) {
+                self.pods_under(child, object, depth + 1, into);
             }
         }
     }
@@ -739,7 +780,16 @@ impl List {
         let (slot, key) = id.object_step()?;
         let slot = *slot as usize;
         let object = self.object(slot, key)?;
-        Some(LineRef { kind: &self.slots.get(slot)?.kind, key, name: &id.key().name, object, top: id.is_top() })
+        let container = (id.slot() == CONTAINER).then(|| id.key().name.as_str());
+        Some(LineRef {
+            kind: &self.slots.get(slot)?.kind,
+            key,
+            name: &id.key().name,
+            object,
+            top: id.is_top(),
+            container,
+            slot,
+        })
     }
 
     /// The object of `kind` with this key, if the list holds it: a row or

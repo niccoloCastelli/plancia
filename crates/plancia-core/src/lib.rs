@@ -14,6 +14,7 @@
 //!   columns and how each cell is read from an object.
 //! - [`relation`] is the relation graph: which kinds are children of which
 //!   and how they find each other, and how pods roll up into their parents.
+//! - [`logs`] reads container logs, line by line.
 //! - [`ops`] is what changes a cluster: delete, scale, restart, cordon,
 //!   drain, apply.
 //! - [`slim`] names what the store keeps of the kinds that come in thousands.
@@ -26,6 +27,7 @@
 pub mod catalog;
 pub mod discovery;
 pub mod kubeconfig;
+pub mod logs;
 pub mod object;
 pub mod ops;
 pub mod path;
@@ -46,6 +48,7 @@ pub use settings::{ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, S
 
 pub use discovery::{ApiCatalog, ResourceKind};
 pub use kube::api::DynamicObject;
+pub use logs::{LogLine, LogOptions};
 pub use object::{Condition, ObjKey, Owner, Summary};
 pub use ops::Operation;
 pub use relation::{ChildIndex, Container, Relation, Rollup};

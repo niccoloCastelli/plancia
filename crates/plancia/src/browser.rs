@@ -23,6 +23,7 @@ use plancia_ui::{drawer, picker};
 
 use crate::section::Section;
 
+pub mod logs;
 mod tree;
 
 pub use tree::{LineId, LineRef, NOTE};
@@ -47,6 +48,8 @@ pub enum Api {
 pub enum DetailTab {
     Summary,
     Yaml,
+    /// The logs of the object's containers; only for what has pods.
+    Logs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +140,11 @@ pub struct Detail {
     pub deleted: bool,
     /// The YAML being edited, while it is.
     pub edit: Option<Edit>,
+    /// The containers whose logs the Logs tab reads: none for an object
+    /// without pods, which then has no such tab.
+    pub log_sources: Vec<logs::Source>,
+    /// The logs, once the Logs tab was opened.
+    pub logs: Option<logs::Logs>,
     /// The events about the object: not asked yet, or what came back.
     pub events: Option<Result<Vec<plancia_core::ObjectEvent>, String>>,
     /// When the events were last asked for, in Unix seconds.
@@ -150,6 +158,19 @@ pub struct Detail {
 }
 
 impl Detail {
+    /// Show a tab of the panel. The Logs tab starts reading the logs when
+    /// it is first shown, and an object without pods falls back to its
+    /// summary.
+    pub fn show_tab(&mut self, tab: DetailTab) {
+        self.tab = match tab {
+            DetailTab::Logs if self.log_sources.is_empty() => DetailTab::Summary,
+            other => other,
+        };
+        if self.tab == DetailTab::Logs && self.logs.is_none() {
+            self.logs = Some(logs::Logs::new(self.log_sources.clone()));
+        }
+    }
+
     /// Whether the object is a Secret: its values are not shown in passing.
     pub fn is_secret(&self) -> bool {
         self.kind.is("", "Secret")
@@ -170,6 +191,8 @@ impl Detail {
             version: None,
             deleted: false,
             edit: None,
+            log_sources: Vec::new(),
+            logs: None,
             events: None,
             events_asked: 0,
             events_version: None,
@@ -898,6 +921,8 @@ pub enum FocusWant {
 pub enum Command {
     CopyName,
     CopyKubectl,
+    /// Open the side panel on the logs of the selected object.
+    Logs,
     /// Ask for a number of replicas, then scale.
     Scale,
     /// Change the selected objects, after asking where that is called for.
@@ -973,6 +998,8 @@ pub enum Effect {
     ApplyYaml(ResourceKind, ObjKey, String, bool),
     /// Give the keyboard to the YAML editor.
     FocusEditor,
+    /// Take the log view to the end of the log.
+    FollowLog,
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
 }
@@ -1041,6 +1068,8 @@ pub enum Action {
     CopyYaml,
     /// The YAML editor of the side panel.
     Edit(EditEvent),
+    /// The log view of the side panel.
+    Logs(logs::Event),
     /// Show or hide the values of the Secret in the side panel.
     Reveal(bool),
     /// A cursor or selection action in a value of the data section.
@@ -1281,6 +1310,7 @@ impl Browser {
                 | Action::Chooser(_)
                 | Action::ToggleColumn(_)
                 | Action::YamlScrolled(_)
+                | Action::Logs(logs::Event::Scrolled(_))
                 | Action::Woke
                 | Action::Refresh
                 | Action::DismissToast(_)
@@ -1437,6 +1467,16 @@ impl Browser {
                 Effect::None
             }
             Action::Edit(event) => self.edit(event),
+            Action::Logs(event) => {
+                let Some(logs) = self.detail.as_mut().and_then(|detail| detail.logs.as_mut()) else {
+                    return Effect::None;
+                };
+                if matches!(event, logs::Event::Copy) {
+                    let text = logs.text();
+                    return self.copy("the log", text, now);
+                }
+                if logs.update(event) { Effect::FollowLog } else { Effect::None }
+            }
             Action::Reveal(revealed) => {
                 if let Some(detail) = &mut self.detail {
                     detail.revealed = revealed;
@@ -1637,6 +1677,8 @@ impl Browser {
         let tab = self.detail.as_ref().map_or(self.detail_tab, |d| d.tab);
         let mut detail = Detail::new(line.kind.clone(), line.key.clone(), tab);
         detail.partial = list.is_partial(line.kind);
+        detail.log_sources = list.log_sources(&line);
+        detail.show_tab(tab);
         detail.status = list.view_of(line.kind).and_then(|view| row_status(view, &view.cells(line.object)));
         let effect = if detail.partial {
             // Show what the list knows while the whole object is read.
@@ -1713,6 +1755,13 @@ impl Browser {
             return items;
         }
         items.push(MenuItem::Separator);
+        let has_logs = self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.only_selected().is_some_and(|line| !list.log_sources(&line).is_empty()));
+        if has_logs {
+            items.push(MenuItem::action("Logs", Command::Logs).with_icon(Icon::by_name("scroll-text")));
+        }
         if let [only] = targets.as_slice()
             && Operation::Scale(0).applies_to(&only.kind)
         {
@@ -1731,7 +1780,7 @@ impl Browser {
             };
             items.push(MenuItem::action(operation.verb(), Command::Do(operation)).with_icon(Icon::by_name(icon)));
         }
-        if items.len() > 3 {
+        if !matches!(items.last(), Some(MenuItem::Separator)) {
             items.push(MenuItem::Separator);
         }
         let delete = MenuItem::action("Delete", Command::Do(Operation::Delete))
@@ -1933,6 +1982,15 @@ impl Browser {
         self.context = None;
         let Some(list) = &self.list else { return Effect::None };
         match command {
+            Command::Logs => {
+                self.panel_open = true;
+                self.focus_want = Some(FocusWant::PanelByPointer);
+                let effect = self.sync_detail(now);
+                if let Some(detail) = &mut self.detail {
+                    detail.show_tab(DetailTab::Logs);
+                }
+                effect
+            }
             Command::Scale => {
                 let Some(line) = list.only_selected() else { return Effect::None };
                 // A slim object may not say how many it has: start from 1.
@@ -2235,6 +2293,16 @@ impl Browser {
         let held = list.find(&detail.kind, &detail.key)?;
         let stale = detail.partial && !detail.deleted && detail.version != held.metadata.resource_version;
         stale.then(|| (detail.kind.clone(), detail.key.clone()))
+    }
+
+    /// Lines arrived from the log streams of generation `generation`.
+    pub fn log_items(&mut self, generation: u64, items: Vec<logs::Item>) -> Effect {
+        let Some(logs) = self.detail.as_mut().and_then(|detail| detail.logs.as_mut()) else { return Effect::None };
+        if logs.generation != generation {
+            return Effect::None;
+        }
+        logs.receive(items);
+        if logs.follow { Effect::FollowLog } else { Effect::None }
     }
 
     /// The object whose events the side panel should read now, if any: a

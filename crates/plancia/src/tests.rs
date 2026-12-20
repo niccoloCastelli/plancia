@@ -872,6 +872,7 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::FocusPicker
         | Effect::FocusScale
         | Effect::FocusEditor
+        | Effect::FollowLog
         | Effect::FocusFilter => {}
         Effect::FetchForEdit(kind, key) => {
             let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
@@ -2747,7 +2748,17 @@ fn the_row_menu_scales_restarts_and_deletes_after_asking() {
     act_on(&runtime, &mut app, id, Action::Context(1));
     assert_eq!(
         menu_labels(&app, id),
-        ["Copy name", "Copy as kubectl command", "-", "Scale\u{2026}", "Restart", "Pause rollout", "-", "Delete"]
+        [
+            "Copy name",
+            "Copy as kubectl command",
+            "-",
+            "Logs",
+            "Scale\u{2026}",
+            "Restart",
+            "Pause rollout",
+            "-",
+            "Delete"
+        ]
     );
     shows(&app, &["Restart", "Pause rollout", "Delete"]);
 
@@ -2826,7 +2837,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     let (mut app, id) = connected(&runtime, &server);
     open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
     act_on(&runtime, &mut app, id, Action::Context(0));
-    assert_eq!(menu_labels(&app, id)[3..], ["Cordon", "Drain", "-", "Delete"]);
+    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Cordon", "Drain", "-", "Delete"]);
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
     assert_eq!(server.object("nodes", None, "node-00").unwrap()["spec"]["unschedulable"], true);
     shows(&app, &["Cordoned node-00"]);
@@ -2841,7 +2852,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
 
     open_kind(&runtime, &mut app, id, Section::Workloads, "cronjobs");
     act_on(&runtime, &mut app, id, Action::Context(0));
-    assert_eq!(menu_labels(&app, id)[3..], ["Suspend", "Trigger now", "-", "Delete"]);
+    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Suspend", "Trigger now", "-", "Delete"]);
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Trigger)));
     let toasts = app.tab(id).unwrap().browser.toasts.shown();
     assert!(toasts.iter().any(|toast| toast.text.starts_with("Started job backup-manual-")), "{toasts:?}");
@@ -2991,4 +3002,85 @@ fn events_are_listed_and_shown_for_the_selected_object() {
     select_row(&runtime, &mut app, id, (position + 1) % 3);
     events_of_panel(&runtime, &mut app);
     shows(&app, &["No events."]);
+}
+
+/// The Logs tab of the side panel reads the containers of what is
+/// selected: one container, a pod, or every pod under a workload.
+#[test]
+fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
+    use crate::browser::logs::{Event, Item};
+    use iced::futures::StreamExt;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    server.log("web-new-a/main", "listening on :8080");
+    server.log("web-new-b/main", "starting");
+    server.log("web-new-b/main", "out of memory");
+    server.log("web-new-b/main/previous", "the run before");
+    let (mut app, id) = connected(&runtime, &server);
+    // What the app's subscription does: read every source, deliver the lines.
+    let read = |runtime: &Runtime, app: &mut App| {
+        let session = app.tab(id).unwrap().session.clone().unwrap();
+        let logs = app.tab(id).unwrap().browser.detail.as_ref().unwrap().logs.as_ref().expect("the Logs tab is open");
+        let options = plancia_core::LogOptions { follow: false, ..logs.options() };
+        let (generation, sources) = (logs.generation, logs.sources.clone());
+        let mut items = Vec::new();
+        for (index, source) in sources.iter().enumerate() {
+            let lines: Vec<_> = runtime.block_on(session.logs(&source.pod, &source.container, &options).collect());
+            items.extend(lines.into_iter().map(|line| match line {
+                Ok(line) => Item::Line(index as u16, line),
+                Err(error) => Item::Failed(error.to_string()),
+            }));
+        }
+        items.push(Item::Ended);
+        let _ = app.update(Message::LogItems(id, app.connection(id), generation, items));
+    };
+    let logs = |app: &App| -> Vec<String> {
+        let logs = app.tab(id).unwrap().browser.detail.as_ref().unwrap().logs.as_ref().unwrap();
+        (0..logs.len()).map(|at| logs.line(at).unwrap().1.text.clone()).collect()
+    };
+    let log = |app: &mut App, event| {
+        let _ = app.update(Message::Browse(id, Action::Logs(event)));
+    };
+
+    // A Deployment: the containers of all its pods, each line with its pod.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "deployments");
+    pump(&runtime, &mut app, id, "the roll-up", |app| cell(app, id, 1, "Status") != "Progressing");
+    select_row(&runtime, &mut app, id, 1);
+    shows(&app, &["Summary", "YAML", "Logs"]);
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Logs));
+    read(&runtime, &mut app);
+    assert_eq!(logs(&app), ["listening on :8080", "starting", "out of memory"]);
+    shows(&app, &["2 containers, ended \u{b7} 3 lines", "web-new-a", "web-new-b", "out of memory", "10:00:00"]);
+    // Searching keeps the lines that match.
+    log(&mut app, Event::Search("MEMORY".into()));
+    assert_eq!(logs(&app), ["out of memory"]);
+    shows(&app, &["2 containers, ended \u{b7} 1 of 3 lines"]);
+    hides(&app, &["listening on :8080"]);
+    log(&mut app, Event::Search(String::new()));
+    log(&mut app, Event::Timestamps(false));
+    hides(&app, &["10:00:00"]);
+    log(&mut app, Event::Wrap(true));
+    shows(&app, &["listening on :8080", "out of memory"]);
+    // An object without pods has no Logs tab.
+    select_row(&runtime, &mut app, id, 0);
+    hides(&app, &["Logs"]);
+    assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().tab, DetailTab::Summary);
+
+    // A pod: its own containers; the previous run is another log.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let position = (0..3).find(|&at| list(&app, id).row(at).unwrap().key.name == "web-new-b").unwrap();
+    select_row(&runtime, &mut app, id, position);
+    let _ = app.update(Message::ShowDetailTab(id, DetailTab::Logs));
+    read(&runtime, &mut app);
+    assert_eq!(logs(&app), ["starting", "out of memory"]);
+    shows(&app, &["main, ended \u{b7} 2 lines"]);
+    log(&mut app, Event::Previous(true));
+    assert!(logs(&app).is_empty());
+    read(&runtime, &mut app);
+    assert_eq!(logs(&app), ["the run before"]);
+    shows(&app, &["main, the previous run \u{b7} 1 lines"]);
+    // Copying takes the lines that show.
+    let section = app.tab(id).unwrap().section;
+    let copied = app.tabs[0].browser.act(section, Action::Logs(Event::Copy), Vec::new(), 0);
+    assert_eq!(copied, Effect::Copy("2026-12-01T10:00:00.000000000Z the run before\n".into()));
 }

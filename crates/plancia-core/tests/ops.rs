@@ -134,3 +134,34 @@ async fn edited_yaml_is_checked_by_the_server_then_applied() {
     let refused = connect(&reader).await.operate(&Operation::Delete, &maps, &key).await.unwrap_err();
     assert!(matches!(refused, SessionError::Api { code: 405, .. }), "{refused:?}");
 }
+
+#[tokio::test]
+async fn a_log_is_read_from_its_tail_and_followed() {
+    use futures::StreamExt;
+    use plancia_core::LogOptions;
+    let server = FakeApiServer::start(cluster()).await;
+    let session = connect(&server).await;
+    let pod = ObjKey::new(Some("shop"), "web-a");
+    for line in ["one", "two", "three"] {
+        server.log("web-a/main", line);
+    }
+    server.log("web-a/main/previous", "died here");
+
+    // Without following, the last lines and the end.
+    let options = LogOptions { follow: false, previous: false, tail: 2 };
+    let lines: Vec<String> = session.logs(&pod, "main", &options).map(|line| line.unwrap().text).collect().await;
+    assert_eq!(lines, ["two", "three"]);
+    // The previous run has its own log.
+    let options = LogOptions { follow: false, previous: true, tail: 500 };
+    let lines: Vec<_> = session.logs(&pod, "main", &options).map(|line| line.unwrap()).collect().await;
+    assert_eq!((lines[0].text.as_str(), lines[0].clock()), ("died here", "10:00:00"));
+
+    // Following: what is there, then every line as it is written.
+    let mut stream = session.logs(&pod, "main", &LogOptions::default());
+    for expected in ["one", "two", "three"] {
+        assert_eq!(stream.next().await.unwrap().unwrap().text, expected);
+    }
+    server.log("web-a/main", "four");
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.unwrap();
+    assert_eq!(next.unwrap().unwrap().text, "four");
+}

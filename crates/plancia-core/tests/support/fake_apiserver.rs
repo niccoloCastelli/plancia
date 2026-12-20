@@ -191,6 +191,10 @@ struct Cluster {
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Change>>,
     open_watches: AtomicUsize,
+    /// The log of each container, as `pod/container` (or
+    /// `pod/container/previous`), and the lines written since.
+    logs: Mutex<Vec<(String, Vec<String>)>>,
+    written: broadcast::Sender<(String, String)>,
 }
 
 #[derive(Default)]
@@ -233,6 +237,8 @@ impl FakeApiServer {
             state: Mutex::new(State::default()),
             events: broadcast::channel(16_384).0,
             open_watches: AtomicUsize::new(0),
+            logs: Mutex::new(Vec::new()),
+            written: broadcast::channel(1024).0,
             behaviour: behaviour.clone(),
         });
         for (name, phase) in &behaviour.namespaces {
@@ -282,6 +288,18 @@ impl FakeApiServer {
     /// The object of the kind with this plural name, as the server holds it.
     pub fn object(&self, plural: &str, namespace: Option<&str>, name: &str) -> Option<Value> {
         self.cluster.get(plural, namespace, name)
+    }
+
+    /// Write a line to the log of a container, as `pod/container`; add
+    /// `/previous` for the log of its previous run. Open follows see it.
+    pub fn log(&self, container: &str, line: &str) {
+        let line = format!("2026-12-01T10:00:00.000000000Z {line}");
+        let mut logs = self.cluster.logs.lock().unwrap();
+        match logs.iter_mut().find(|(name, _)| name == container) {
+            Some((_, lines)) => lines.push(line.clone()),
+            None => logs.push((container.to_string(), vec![line.clone()])),
+        }
+        let _ = self.cluster.written.send((container.to_string(), line));
     }
 
     /// How many watch connections are open right now.
@@ -582,6 +600,47 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
             let from = param("resourceVersion").and_then(|v| v.parse().ok()).unwrap_or(0);
             watch(socket, cluster.clone(), target, from).await;
             return;
+        }
+        ("GET", _, Some(target)) if target.sub == Some("log") => {
+            let mut name = format!("{}/{}", target.name.unwrap_or_default(), param("container").unwrap_or_default());
+            if param("previous") == Some("true") {
+                name.push_str("/previous");
+            }
+            let tail: usize = param("tailLines").and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+            let mut written = cluster.written.subscribe();
+            let lines: Vec<String> = {
+                let logs = cluster.logs.lock().unwrap();
+                let lines = logs.iter().find(|(held, _)| *held == name).map(|(_, lines)| lines.clone());
+                let lines = lines.unwrap_or_default();
+                lines[lines.len().saturating_sub(tail)..].to_vec()
+            };
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n";
+            let mut out = head.to_string();
+            for line in &lines {
+                out.push_str(line);
+                out.push('\n');
+            }
+            if socket.write_all(out.as_bytes()).await.is_err() || param("follow") != Some("true") {
+                let _ = socket.shutdown().await;
+                return;
+            }
+            let mut closed = [0u8; 64];
+            loop {
+                tokio::select! {
+                    line = written.recv() => match line {
+                        Ok((container, line)) if container == name => {
+                            if socket.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    read = socket.read(&mut closed) => if matches!(read, Ok(0) | Err(_)) {
+                        return;
+                    },
+                }
+            }
         }
         ("GET", _, Some(target)) if target.sub.is_none() => {
             let state = cluster.state.lock().unwrap();

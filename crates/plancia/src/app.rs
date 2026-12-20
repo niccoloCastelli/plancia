@@ -152,6 +152,8 @@ pub enum Message {
     EditLoaded(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
     /// What the server said to edited YAML: a dry run (`true`) or an apply.
     Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
+    /// Lines from the log streams of the side panel, of this generation.
+    LogItems(TabId, u64, u64, Vec<crate::browser::logs::Item>),
     /// The events about the object in the side panel.
     EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
@@ -251,6 +253,46 @@ impl Hash for Feed {
     fn hash<H: Hasher>(&self, state: &mut H) {
         (self.tab, self.connection).hash(state);
     }
+}
+
+/// The identity of the log streams of a tab's side panel: they restart
+/// when what is read changes, and end when the Logs tab is left.
+struct LogFeed {
+    tab: TabId,
+    connection: u64,
+    generation: u64,
+    session: ClusterSession,
+    sources: Vec<crate::browser::logs::Source>,
+    options: plancia_core::LogOptions,
+}
+
+impl Hash for LogFeed {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.tab, self.connection, self.generation, &self.sources, &self.options).hash(state);
+    }
+}
+
+/// The logs of every source as messages: the lines that are ready, a few
+/// hundred at most, in one message, so a burst is not a burst of redraws.
+fn log_feed(feed: &LogFeed) -> impl Stream<Item = Message> + use<> {
+    use crate::browser::logs::Item;
+    let (tab, connection, generation) = (feed.tab, feed.connection, feed.generation);
+    let streams = feed.sources.iter().enumerate().map(|(index, source)| {
+        let index = index as u16;
+        feed.session.logs(&source.pod, &source.container, &feed.options).map(move |line| match line {
+            Ok(line) => Item::Line(index, line),
+            Err(error) => Item::Failed(error.to_string()),
+        })
+    });
+    iced::futures::stream::select_all(streams)
+        .chain(iced::futures::stream::once(async { Item::Ended }))
+        .ready_chunks(512)
+        .map(move |items| Message::LogItems(tab, connection, generation, items))
+}
+
+/// The id of the scrolling body of the log view in the detail drawer.
+pub fn log_id() -> Id {
+    Id::new("detail-log")
 }
 
 /// The store's batches as messages: at most one every 100 ms per cluster.
@@ -363,6 +405,22 @@ impl App {
                 subs.push(Subscription::run_with(data, feed));
             }
         }
+        // The logs are read while the Logs tab of the active cluster shows.
+        if let Some(tab) = self.active_tab()
+            && let (Some(session), Some(detail)) = (&tab.session, &tab.browser.detail)
+            && detail.tab == DetailTab::Logs
+            && let Some(logs) = &detail.logs
+        {
+            let data = LogFeed {
+                tab: tab.id,
+                connection: tab.connection,
+                generation: logs.generation,
+                session: session.clone(),
+                sources: logs.sources.clone(),
+                options: logs.options(),
+            };
+            subs.push(Subscription::run_with(data, log_feed));
+        }
         if self.active_tab().is_some_and(|tab| tab.browser.list.is_some()) {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick));
         }
@@ -408,6 +466,7 @@ impl App {
             | Message::ColumnsLoaded(..)
             | Message::Fetched(..)
             | Message::Operated(..)
+            | Message::LogItems(..)
             | Message::EventsLoaded(..)
             | Message::EditLoaded(..)
             | Message::Applied(..)
@@ -560,7 +619,7 @@ impl App {
             Message::ShowDetailTab(id, shown) => {
                 if let Some(detail) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.browser.detail.as_mut())
                 {
-                    detail.tab = shown;
+                    detail.show_tab(shown);
                 }
                 Task::none()
             }
@@ -569,6 +628,13 @@ impl App {
                     tab.browser.fetched(&kind, &key, result.map_err(|err| err.to_string()), self.now);
                 }
                 Task::none()
+            }
+            Message::LogItems(id, connection, generation, items) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                let effect = tab.browser.log_items(generation, items);
+                self.run(id, effect)
             }
             Message::EventsLoaded(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
@@ -998,6 +1064,7 @@ impl App {
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
             Effect::FocusEditor => return operation::focus(plancia_ui::code::EDITOR_ID),
+            Effect::FollowLog => return operation::snap_to_end(log_id()),
             Effect::FocusScale => {
                 return Task::batch([
                     operation::focus(crate::browser::SCALE_ID),
@@ -1019,6 +1086,7 @@ impl App {
             | Effect::FocusPicker
             | Effect::FocusScale
             | Effect::FocusEditor
+            | Effect::FollowLog
             | Effect::FocusFilter => Task::none(),
             Effect::FetchForEdit(kind, key) => Task::perform(
                 async move {
