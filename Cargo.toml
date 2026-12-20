@@ -52,6 +52,8 @@ libc = "0.2"
 
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", "net", "io-util", "io-std", "sync", "signal"] }
 thiserror = "2"
+# Requests kube has no call for: the API server's readiness checks.
+http = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps the fields of an object in the order the API server

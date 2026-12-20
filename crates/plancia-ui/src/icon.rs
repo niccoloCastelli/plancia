@@ -153,6 +153,7 @@ icons! {
     Job => "plancia" / "job",
     CronJob => "plancia" / "cron-job",
     OomKilled => "plancia" / "oom-killed",
+    Drain => "plancia" / "drain",
     Star => "lucide" / "star",
     StarFilled => "plancia" / "star-filled",
     WindowRestore => "plancia" / "window-restore",

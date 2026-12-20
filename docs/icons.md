@@ -33,8 +33,8 @@ Lucide (104): the icons of the design system's set, all from the
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
 
-Plancia (10): pod, deployment, replica-set, stateful-set, daemon-set, job,
-cron-job, oom-killed, window-restore, and star-filled (Lucide's star path
+Plancia (11): pod, deployment, replica-set, stateful-set, daemon-set, job,
+cron-job, oom-killed, drain, window-restore, and star-filled (Lucide's star path
 with a fill).
 
 The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
@@ -209,8 +209,9 @@ a built-in kind without its own with `box`. The OOM badge uses
 The row menu uses the action icons above: `scroll-text` Logs, `terminal`
 Shell, `chevrons-up-down` Scale, `rotate-cw` Restart, `pause` and `play`
 for pausing, suspending, resuming and triggering, `ban` Cordon, `play`
-Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain has
-no icon in the set: its row keeps the slot empty until one is designed.
+Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain uses
+`drain`, drawn for Plancia: a node open at the bottom with an arrow
+carrying its contents out.
 
 ## Gaps
 

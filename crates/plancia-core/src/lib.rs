@@ -17,8 +17,12 @@
 //! - [`exec`] runs a command in a container with a terminal attached.
 //! - [`forward`] carries a local port to a port of a pod.
 //! - [`logs`] reads container logs, line by line.
+//! - [`metrics`] reads what nodes and pods use from metrics-server, and
+//!   [`quantity`] the quantities Kubernetes writes.
 //! - [`ops`] is what changes a cluster: delete, scale, restart, cordon,
 //!   drain, apply.
+//! - [`status`] works out the state of a cluster from its objects:
+//!   capacity, problems, top consumers.
 //! - [`slim`] names what the store keeps of the kinds that come in thousands.
 //! - [`object`], [`path`] and [`yaml`] are helpers over dynamic objects:
 //!   identity and summary, printer-column paths, YAML rendering.
@@ -32,13 +36,16 @@ pub mod exec;
 pub mod forward;
 pub mod kubeconfig;
 pub mod logs;
+pub mod metrics;
 pub mod object;
 pub mod ops;
 pub mod path;
+pub mod quantity;
 pub mod relation;
 pub mod session;
 pub mod settings;
 pub mod slim;
+pub mod status;
 pub mod store;
 pub mod view;
 pub mod yaml;
@@ -54,6 +61,7 @@ pub use discovery::{ApiCatalog, ResourceKind};
 pub use forward::Forward;
 pub use kube::api::DynamicObject;
 pub use logs::{LogLine, LogOptions};
+pub use metrics::{Metrics, ReadyCheck, Usage};
 pub use object::{Condition, ObjKey, Owner, Summary};
 pub use ops::Operation;
 pub use relation::{ChildIndex, Container, Relation, Rollup};

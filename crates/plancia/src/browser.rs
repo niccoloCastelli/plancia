@@ -317,6 +317,10 @@ impl Detail {
     }
 }
 
+/// What the filter of a list of pods is set to by its OOM-killed button:
+/// it matches the pods with a container that was OOM-killed.
+pub const OOM_FILTER: &str = "OOMKilled";
+
 /// The shortest time between two readings of an object's events, in seconds.
 const EVENTS_EVERY: i64 = 5;
 
@@ -616,6 +620,8 @@ impl List {
         let cells = self.view.cells(&object);
         let haystack = cells.iter().map(CellValue::text).collect::<Vec<_>>().join(" ").to_lowercase();
         let oom = usize::from(self.slots[0].is_pod() && plancia_core::relation::oom_killed(&object));
+        // So that the filter finds the pods that were OOM-killed.
+        let haystack = if oom > 0 { format!("{haystack} {}", OOM_FILTER.to_lowercase()) } else { haystack };
         let mut row = Row { key: key.clone(), object, cells, oom, haystack };
         self.rollup_dirty = true;
         match self.index.get(&key) {
@@ -1877,7 +1883,7 @@ impl Browser {
                     "play"
                 }
                 Operation::Cordon(true) => "ban",
-                // Draining has no icon in the set: the row keeps the slot empty.
+                Operation::Drain => "drain",
                 _ => "",
             };
             items.push(MenuItem::action(operation.verb(), Command::Do(operation)).with_icon(Icon::by_name(icon)));

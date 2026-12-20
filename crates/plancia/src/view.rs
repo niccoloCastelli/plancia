@@ -263,7 +263,12 @@ impl App {
             Field::mono("Platform", or_dash(version.map(|v| &v.platform))),
         ];
         let connection = widget::card(t, widget::heading(t, "Connection"), widget::key_value(t, fields));
-        self.page(self.page_header(tab, &tab.context).push(connection).push(self.namespaces_card(tab)))
+        let mut page = self.page_header(tab, &tab.context);
+        // How the cluster is doing comes first; how it is reached, last.
+        for card in self.overview_cards(tab) {
+            page = page.push(card);
+        }
+        self.page(page.push(connection).push(self.namespaces_card(tab)))
     }
 
     fn namespaces_card<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {

@@ -100,6 +100,8 @@ pub struct ClusterTab {
     pub namespaces: Namespaces,
     /// The kinds, the list on screen and the selected object.
     pub browser: Browser,
+    /// What the cluster page watches and shows, while it is on screen.
+    pub overview: Option<crate::overview::Overview>,
     /// Counts connection attempts and namespace requests; a result carrying
     /// an older number is stale and ignored.
     request: u64,
@@ -154,6 +156,14 @@ pub enum Message {
     Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
     /// Lines from the log streams of the side panel, of this generation.
     LogItems(TabId, u64, u64, Vec<crate::browser::logs::Item>),
+    /// Time to read metrics-server and the readiness checks again.
+    Poll(TabId),
+    /// What they said.
+    Polled(TabId, u64, crate::overview::Reading),
+    /// Rank the top consumers of the cluster page by memory, or by CPU.
+    RankByMemory(TabId, bool),
+    /// Go to the list of a kind and show this object in it.
+    Reveal(TabId, String, String, ObjKey),
     /// Something happened in the terminal of a tab's Shell tab.
     Term(TabId, iced_term::Event),
     /// A port-forward the side panel asked for started, or could not.
@@ -425,6 +435,11 @@ impl App {
             };
             subs.push(Subscription::run_with(data, log_feed));
         }
+        // The cluster page reads usage and readiness every few seconds.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.overview.is_some()) {
+            let every = std::time::Duration::from_secs(crate::overview::POLL_SECONDS);
+            subs.push(iced::time::every(every).with(tab.id).map(|(id, _)| Message::Poll(id)));
+        }
         // The terminal of the Shell tab reports what its shell writes.
         if let Some(tab) = self.active_tab()
             && let Some(terminal) = tab.browser.detail.as_ref().and_then(|detail| detail.terminal.as_ref())
@@ -477,6 +492,8 @@ impl App {
             | Message::Fetched(..)
             | Message::Operated(..)
             | Message::LogItems(..)
+            | Message::Poll(_)
+            | Message::Polled(..)
             | Message::Term(..)
             | Message::Forwarded(..)
             | Message::EventsLoaded(..)
@@ -530,7 +547,8 @@ impl App {
                 let effect = tab.browser.enter(section);
                 // Selecting something inside a group opens the group.
                 let saved = self.open_group(section);
-                Task::batch([self.run(id, effect), saved])
+                let page = self.sync_overview(id);
+                Task::batch([self.run(id, effect), saved, page])
             }
             Message::OpenKind(id, section, kind) => {
                 // Going to a kind opens the group inside the section that lists it.
@@ -538,6 +556,7 @@ impl App {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 tab.section = section;
                 let effect = tab.browser.open(section, kind);
+                let _ = self.sync_overview(id);
                 let saved = self.open_group(section);
                 let saved_inner = if inner { self.save_settings() } else { Task::none() };
                 Task::batch([self.run(id, effect), saved, saved_inner])
@@ -563,7 +582,8 @@ impl App {
                         Effect::None
                     }
                 };
-                Task::batch([self.run(id, effect), devtools::api_loaded(id)])
+                let page = self.sync_overview(id);
+                Task::batch([self.run(id, effect), page, devtools::api_loaded(id)])
             }
             Message::ColumnsLoaded(id, connection, kind, result) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
@@ -577,6 +597,14 @@ impl App {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
                     return Task::none();
                 };
+                if let Some(overview) = &mut tab.overview {
+                    let was_live = overview.is_live("Node") && overview.is_live("Pod");
+                    overview.apply(&updates);
+                    overview.refresh(self.now);
+                    if !was_live && overview.is_live("Node") && overview.is_live("Pod") {
+                        trace::mark("cluster page live");
+                    }
+                }
                 let was_live = tab.browser.list.as_ref().map(|l| l.status == WatchStatus::Live);
                 let effect = tab.browser.apply(&updates, self.now);
                 let live = tab.browser.list.as_ref().map(|l| l.status == WatchStatus::Live);
@@ -646,6 +674,44 @@ impl App {
                 };
                 let effect = tab.browser.log_items(generation, items);
                 self.run(id, effect)
+            }
+            Message::Poll(id) => self.poll(id),
+            Message::Polled(id, connection, reading) => {
+                let now = object::now();
+                if let Some(overview) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == id && t.connection == connection)
+                    .and_then(|tab| tab.overview.as_mut())
+                {
+                    if overview.metrics.is_none() {
+                        trace::mark("usage read");
+                    }
+                    overview.read(reading, now);
+                }
+                Task::none()
+            }
+            Message::RankByMemory(id, by_memory) => {
+                let now = object::now();
+                if let Some(overview) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.overview.as_mut()) {
+                    overview.rank_by_memory(by_memory, now);
+                }
+                Task::none()
+            }
+            Message::Reveal(id, group, kind, key) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let Some(found) = tab.browser.catalog().and_then(|catalog| catalog.find(&group, &kind)).cloned() else {
+                    return Task::none();
+                };
+                // The section that lists the kind; a custom or unlisted one
+                // is under Custom Resources.
+                let section = Section::ALL
+                    .into_iter()
+                    .find(|section| section.builtin_kinds().iter().any(|(g, k, _)| found.is(g, k)))
+                    .unwrap_or(Section::CustomResources);
+                // The list opens filtered to the object's name.
+                tab.browser.filter.clone_from(&key.name);
+                self.update(Message::OpenKind(id, section, found))
             }
             Message::Term(id, event) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -876,6 +942,7 @@ impl App {
             session: None,
             namespaces: Namespaces::NotLoaded,
             browser,
+            overview: None,
             request: 0,
             in_flight: None,
             connection: 0,
@@ -1010,6 +1077,7 @@ impl App {
         tab.namespaces = Namespaces::NotLoaded;
         tab.discovery = None;
         tab.browser.disconnect();
+        tab.overview = None;
         self.catalog.set_state(&tab.context, ConnectionState::Connecting);
 
         let (catalog, context, options, request) =
@@ -1051,6 +1119,40 @@ impl App {
         .abortable();
         tab.discovery = Some(handle.abort_on_drop());
         task
+    }
+
+    /// Bring the cluster page's watches in line with what is on screen: it
+    /// watches while the page shows, and reads the cluster's state at once
+    /// when it opens.
+    fn sync_overview(&mut self, id: TabId) -> Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        match (tab.section, &tab.browser.store, &tab.browser.api) {
+            (Section::Cluster, Some(store), Api::Loaded(catalog)) if tab.overview.is_none() => {
+                tab.overview = Some(crate::overview::Overview::open(store, catalog));
+                self.poll(id)
+            }
+            (Section::Cluster, ..) => Task::none(),
+            _ => {
+                tab.overview = None;
+                Task::none()
+            }
+        }
+    }
+
+    /// Read metrics-server and the readiness checks of a cluster.
+    fn poll(&mut self, id: TabId) -> Task<Message> {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id && t.overview.is_some()) else { return Task::none() };
+        let (Some(session), connection) = (tab.session.clone(), tab.connection) else { return Task::none() };
+        Task::perform(
+            async move {
+                let (metrics, ready) = tokio::join!(session.metrics(), session.ready_checks());
+                crate::overview::Reading {
+                    metrics: metrics.map_err(|err| err.to_string()),
+                    ready: ready.map_err(|err| err.to_string()),
+                }
+            },
+            move |reading| Message::Polled(id, connection, reading),
+        )
     }
 
     /// Start what a change to a tab's browser asks for, and read the
@@ -1156,7 +1258,20 @@ impl App {
                 let wake = Task::perform(async move { tokio::time::sleep(delay).await }, move |()| {
                     Message::Browse(id, Action::Woke)
                 });
-                Task::batch([operation::scroll_to(table_id(), AbsoluteOffset { x: Some(0.0), y: Some(0.0) }), wake])
+                // A list the store already holds (the cluster page watched
+                // it) is live as it opens.
+                let live = tab.browser.list.as_ref().is_some_and(|list| list.status == WatchStatus::Live);
+                let settled = if live {
+                    trace::mark("list live");
+                    devtools::list_live(id)
+                } else {
+                    Task::none()
+                };
+                Task::batch([
+                    operation::scroll_to(table_id(), AbsoluteOffset { x: Some(0.0), y: Some(0.0) }),
+                    wake,
+                    settled,
+                ])
             }
             Effect::LoadColumns(kind) => Task::perform(
                 async move {

@@ -27,6 +27,7 @@
 //! - [`chrome`]: the window's own title bar with menus and window buttons,
 //!   menus, dialogs and the cluster rail.
 
+pub mod chart;
 pub mod chrome;
 pub mod code;
 pub mod confirm;

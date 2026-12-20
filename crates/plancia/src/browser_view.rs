@@ -374,6 +374,17 @@ impl App {
                 Message::SetFilter(id, value)
             });
         let mut right = row![].spacing(SPACE_2).align_y(Alignment::Center);
+        if list.kind.is("", "Pod") {
+            // One press for the pods that were OOM-killed, another to see all.
+            let on = tab.browser.filter.trim().eq_ignore_ascii_case(crate::browser::OOM_FILTER);
+            let next = if on { String::new() } else { crate::browser::OOM_FILTER.to_string() };
+            right = right.push(widget::text_button(
+                t,
+                "OOM-killed",
+                if on { Btn::Secondary } else { Btn::Ghost },
+                Some(Message::SetFilter(id, next)),
+            ));
+        }
         right = right
             .push(container(search).width(260))
             .push(widget::icon_button(

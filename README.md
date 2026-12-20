@@ -12,7 +12,7 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 ## Status
 
 Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
-and **M3, Operations**, are done.
+**M3, Operations**, and **M4, Cluster status**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -75,6 +75,13 @@ and **M3, Operations**, are done.
 - Whatever has containers has a Logs tab (follow, search, previous run,
   one container or every pod of a workload); a pod has a Shell tab with a
   terminal in a container, and its ports can be forwarded to this machine.
+
+- The Overview of a cluster says whether it is healthy, how full it is and
+  what is wrong: the API server's readiness checks, nodes, pods and
+  workloads; CPU, memory and pods against what can be allocated, with
+  requests, limits and (from metrics-server) usage, per cluster and per
+  node; a list of problems with OOM kills first; and the pods, workloads
+  and namespaces that use the most.
 
 Plancia changes a cluster only when you ask it to, through one of the
 actions above; browsing only gets, lists and watches. Helm, Argo CD and

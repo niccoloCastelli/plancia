@@ -57,6 +57,11 @@ pub struct Behaviour {
     pub objects: Vec<(String, Value)>,
     /// Take writes as well as reads.
     pub writable: bool,
+    /// What metrics-server reports, as `(nodes|pods, NodeMetrics or
+    /// PodMetrics)`. `None` is a cluster without metrics-server.
+    pub metrics: Option<Vec<(String, Value)>>,
+    /// Readiness checks of the API server that fail, by name.
+    pub failing_checks: Vec<String>,
 }
 
 impl Behaviour {
@@ -68,6 +73,12 @@ impl Behaviour {
     /// them running, some in the states a real cluster shows.
     pub fn with_pods(mut self, count: usize) -> Self {
         self.objects.extend((0..count).map(|i| ("pods".to_string(), sample_pod(i))));
+        self
+    }
+
+    /// Add a reading of metrics-server: `plural` is `nodes` or `pods`.
+    pub fn with_metrics(mut self, plural: &str, object: Value) -> Self {
+        self.metrics.get_or_insert_default().push((plural.to_string(), object));
         self
     }
 
@@ -585,6 +596,31 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
                  \"compiler\":\"gc\",\"platform\":\"linux/amd64\"}}"
             ),
         ),
+        ("GET", "/readyz", _) => {
+            let mut text = String::from("[+]ping ok\n[+]etcd ok\n");
+            for check in &behaviour.failing_checks {
+                text.push_str(&format!("[-]{check} failed: reason withheld\n"));
+            }
+            text.push_str(if behaviour.failing_checks.is_empty() {
+                "readyz check passed\n"
+            } else {
+                "readyz check failed\n"
+            });
+            (200, text)
+        }
+        ("GET", _, _) if path.starts_with("/apis/metrics.k8s.io/") => match &behaviour.metrics {
+            None => (404, failure(404, "NotFound", "the server could not find the requested resource")),
+            Some(metrics) => {
+                let plural = path.rsplit('/').next().unwrap_or_default();
+                let items: Vec<&Value> =
+                    metrics.iter().filter(|(kind, _)| kind == plural).map(|(_, item)| item).collect();
+                (
+                    200,
+                    json!({"kind": "List", "apiVersion": "metrics.k8s.io/v1beta1", "metadata": {}, "items": items})
+                        .to_string(),
+                )
+            }
+        },
         ("GET", "/api", _) => (200, discovery(true)),
         ("GET", "/apis", _) => (200, discovery(false)),
         ("GET", _, Some(target))

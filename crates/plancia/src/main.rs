@@ -12,6 +12,8 @@ mod clusters;
 mod devtools;
 mod icons;
 mod keys;
+mod overview;
+mod overview_view;
 mod section;
 mod shell;
 mod sidebar;

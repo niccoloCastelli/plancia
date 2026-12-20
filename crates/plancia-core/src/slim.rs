@@ -33,6 +33,8 @@ const NAME: Keep = Fields(&[("name", All)]);
 const CONTAINER: Keep = Fields(&[
     ("name", All),
     ("image", All),
+    // What the cluster page adds up: requests and limits.
+    ("resources", Fields(&[("requests", All), ("limits", All)])),
     ("envFrom", Refs(&[("configMapRef", NAME), ("secretRef", NAME)])),
     ("env", Refs(&[("valueFrom", Fields(&[("configMapKeyRef", NAME), ("secretKeyRef", NAME)]))])),
 ]);
@@ -213,7 +215,7 @@ mod tests {
                 "spec": {
                     "nodeName": "node-1", "serviceAccountName": "web",
                     "containers": [{
-                        "name": "web", "image": "web:1",
+                        "name": "web", "image": "web:1", "resources": {"limits": {"memory": "1Gi"}},
                         "env": [{"valueFrom": {"secretKeyRef": {"name": "db"}}}],
                         "envFrom": [{"configMapRef": {"name": "settings"}}],
                     }],

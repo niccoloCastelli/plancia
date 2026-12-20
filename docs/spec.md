@@ -218,7 +218,7 @@ Development runs in ten milestones, each ending in something usable and each wit
 
 ### Status
 
-M0 to M3 are done (20 December 2026). M4 is next.
+M0 to M4 are done (20 December 2026). M5 is next.
 
 ### Decisions made in M1
 
@@ -269,7 +269,20 @@ M0 to M3 are done (20 December 2026). M4 is next.
 - **Port-forward.** The side panel of a pod lists the ports its containers declare, each with Forward: a free local port, open to this machine only, carried to the pod through the API server. Open forwards show on the pod and in a bar above every list of the cluster, with Stop; they end with the connection to the cluster. Forwarding to a Service and choosing the local port come later.
 - **Shell.** The Shell tab of a pod is a terminal (`iced_term`, on alacritty's terminal). It runs Plancia itself in a pseudo-terminal with `--attach`, which opens a shell in the container through the API server (bash where the image has it, else sh) and carries keys and output. So a shell needs no `kubectl`, and `plancia --attach POD --container NAME --context NAME` works in any terminal. The terminal keeps its own dark colours in the light theme for now.
 - **Tests.** The fake API server takes writes when a test asks for it. `crates/plancia-core/tests/live.rs` runs the write operations, YAML apply, logs, exec and port-forward against a real throwaway cluster when `PLANCIA_LIVE_CONTEXT` is set; it was run against k3s 1.31 in a container.
-- **Not in M3.** Watching a rollout or a drain to its end, a diff before applying YAML, forwarding to a Service, an icon for Drain (its menu row has none), the terminal in the gallery, and the M2 leftovers (a Related section in the side panel, the tree in the gallery).
+- **Not in M3.** Watching a rollout or a drain to its end, a diff before applying YAML, forwarding to a Service, the terminal in the gallery, and the M2 leftovers (a Related section in the side panel, the tree in the gallery).
+
+### Decisions made in M4
+
+- **The cluster page is the Overview section**, the first thing an open cluster shows. Its cards, top to bottom: Health, Capacity, Nodes, Problems, Top consumers, then the connection facts and the namespaces that were there before.
+- **What it watches.** While the page shows, the nodes, pods, Deployments, StatefulSets, DaemonSets, ReplicaSets and events of the whole cluster, through the same store as the lists (a list opened afterwards starts with what is already there). The namespace choice does not limit the page: it is about the cluster. Leaving the page lets the watches go after the usual grace period.
+- **Usage** comes from metrics-server (`metrics.k8s.io/v1beta1`), read every 15 seconds together with the API server's readiness checks (`/readyz?verbose`); the metrics API cannot be watched. Without metrics-server the page shows capacity and requests, says that usage is not available, and leaves the top consumers out.
+- **Figures** are worked out in `plancia-core` (`status.rs`) from the objects: capacity is a node's `allocatable`; requests and limits are those of the containers of pods that have not finished; a workload is healthy when its ready pods reach what it wants. Quantities are read in `quantity.rs`.
+- **Gauges** follow the design system: usage against what can be allocated, with the request and the limit marked on a scale, green below the request, amber between request and limit, red past the limit; without marks green to 80 %, amber to 95 %, then red. On a node and on the cluster the limit is marked only when the limits add up to at least the requests: otherwise they are those of the few pods that have one, and cap nothing.
+- **History** is one sample of the cluster's usage per reading, an hour at most, kept while the page shows and drawn as a sparkline under the CPU and memory gauges. Prometheus replaces it in M8.
+- **Problems**, in this order: OOM kills (the container, its memory limit, what it uses now, its restarts, when it was last killed), crash loops, images that cannot be pulled, pending pods, workloads below their desired replicas, and the warning events of the last hour (20 at most). A name opens the list of its kind, filtered to it. Up to eight of a kind are listed, the rest counted.
+- **Top consumers**: the five pods, workloads and namespaces that use the most CPU or memory. A pod counts for the workload that owns it, through its ReplicaSet.
+- **OOM-killed filter.** A list of pods has an OOM-killed button that keeps the pods with a container that was OOM-killed (it sets the text filter, which also finds them when typed).
+- **Not in M4.** The pod honeycomb of the design system, per-node history, the roll-up of OOM kills on the Namespaces list, node-level OOM events as their own entries (they show among the warning events), and gauges in the side panel of a pod.
 
 ### Where the resource views differ because of iced 0.14
 
@@ -304,11 +317,15 @@ Taken at M1 on the development machine (release build, 1200 by 800 window at sca
 | Scrolling 5,000 live pods, 96 px per frame | 59.8 fps; frame interval p50 16.7 ms, p99 18.0 ms, one frame of 48 ms in 600 | smooth |
 | Scrolling 5,000 live pods, 800 px per frame | 59.7 fps; p99 17.8 ms, one frame of 57 ms in 600 | smooth |
 | Memory, 131 pods on screen | 112 MB resident | under 150 MB |
-| Memory, 5,000 pods on screen | 268 MB resident at M1; 138 to 140 MB at M2 | under 150 MB |
+| Memory, 5,000 pods on screen | 268 MB resident at M1; 138 to 140 MB at M2; 149 MB at M4, where a pod also keeps its requests and limits | under 150 MB |
+| Memory, cluster page with 5,000 pods | 150 MB resident | |
+| Cluster page on the real cluster (3 nodes, 131 pods) | 105 MB resident; usage per node within 1 % of `kubectl top nodes` taken a moment later | loads in under 2 s, matches `kubectl top` |
 
 After design review 1 the scroll figures are unchanged: 59.8 to 59.9 fps, p99 17.6 to 18.9 ms, and one slow frame of 46 to 53 ms in six of nine runs (two or three in the others, on a machine busy with other builds). Four runs with no pods changing each showed the same single frame, so it does not come from live updates.
 
 Memory with very long lists was the open point at M1: whole objects were kept as JSON trees, about 27 kB per pod, and the list of 5,000 existed whole for a moment, which the allocator never gave back. Since M2 a pod is kept slim (about 6 kB, of which 1 kB is metadata) and the list is read one object at a time. The M2 figure was taken through X11 at scale 2, where a list of 131 pods is 92 MB; on the real cluster the Nodes list with its pods rolled up is 108 MB.
+
+The time the cluster page takes to load could not be measured in M4: the machine's screen was locked, and without frames the app handles one message a second, so every step of the trace falls on a whole second (page live at 3.1 s, of which the engine's part is the connection at 0.1 s, discovery at about 0.2 s and the lists at about 0.35 s). It has to be taken again with the screen on.
 
 Testing follows the crate split. `plancia-core` is tested against a fake API server in the test suite (no cluster needed); a kind or k3d cluster in CI is still to be added. `plancia-ui` uses the headless testing that iced 0.14 provides. Startup time and memory are measured from M1 onward so regressions show early.
 

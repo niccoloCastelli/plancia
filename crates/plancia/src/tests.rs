@@ -963,10 +963,8 @@ fn a_built_in_kind_is_browsed_live() {
     drive(&mut app, |ui| ui.click("Pods").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
     shows(&app, &["Pods", "Deployments"]);
-    // A list that is still loading after a moment shows its header over
-    // bars where the rows will be.
-    std::thread::sleep(crate::browser::LOADING_DELAY);
-    assert!(list(&app, id).loading_long());
+    // The cluster page was watching the pods already, so the list opens
+    // with whatever of them has arrived, under its header.
     shows(&app, &["NAME", "NAMESPACE", "STATUS"]);
     hides(&app, &["No pods"]);
     hides(&app, &["StatefulSets", "DaemonSets"]);
@@ -1156,24 +1154,25 @@ fn watches_follow_what_is_on_screen() {
         }
     };
 
-    // Connecting and discovering watches nothing.
-    assert!(store.watches().is_empty());
-    assert_eq!(server.open_watches(), 0);
+    // A cluster opens on its page, which watches what it shows: here the
+    // nodes, the pods, the Deployments, the ReplicaSets and the events.
+    let watched = |store: &plancia_core::ResourceStore| store.watches().iter().filter(|w| w.subscribers > 0).count();
+    assert_eq!(watched(&store), 5);
 
     // A list on screen is one watch; moving on leaves it without users.
     let _ = app.update(Message::SelectSection(id, Section::Workloads));
     pump_live(&runtime, &mut app, id);
-    wait("the pod watch", &|| server.open_watches() == 1);
+    assert_eq!(watched(&store), 1, "the page's watches were let go when it was left");
     let _ = app.update(Message::SelectSection(id, Section::Nodes));
     pump_live(&runtime, &mut app, id);
     let watches = store.watches();
-    assert_eq!(watches.len(), 2);
+    assert_eq!(watched(&store), 2);
     let users = |plural: &str| watches.iter().find(|w| w.query.kind.plural == plural).unwrap().subscribers;
     // The nodes roll up their pods, so the pods are still watched.
     assert_eq!((users("pods"), users("nodes")), (1, 1));
 
-    // A section without a list uses none.
-    let _ = app.update(Message::SelectSection(id, Section::Cluster));
+    // A section that is not built yet uses none.
+    let _ = app.update(Message::SelectSection(id, Section::Helm));
     assert!(store.watches().iter().all(|w| w.subscribers == 0));
 
     // Reconnecting starts over; closing the tab stops everything.
@@ -2342,8 +2341,16 @@ fn the_list_scrolls_sideways_beside_the_side_panel() {
 /// finished pod, a Service that selects the web pods, and a node.
 fn shop_cluster() -> Behaviour {
     let owned = |name: &str, uid: &str, kind: &str, owner: &str| {
+        // The owner by name, as the API server writes it.
+        let named = match owner {
+            "d-web" => "web",
+            "rs-web-new" => "web-new",
+            "cj" => "backup",
+            "job-1" => "backup-1",
+            other => other,
+        };
         json!({"name": name, "namespace": "shop", "uid": uid, "labels": {"app": "web"},
-            "ownerReferences": [{"apiVersion": "apps/v1", "kind": kind, "name": "owner", "uid": owner}]})
+            "ownerReferences": [{"apiVersion": "apps/v1", "kind": kind, "name": named, "uid": owner}]})
     };
     let pod = |name: &str, owner: &str, status: serde_json::Value| {
         json!({"metadata": owned(name, &format!("pod-{name}"), "ReplicaSet", owner),
@@ -3072,6 +3079,11 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
 
     // A pod: its own containers; the previous run is another log.
     open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    // The list of pods has a filter for the ones that were OOM-killed.
+    drive(&mut app, |ui| ui.click("OOM-killed").map(drop));
+    assert_eq!(names(&app, id, 5), ["web-new-b"]);
+    drive(&mut app, |ui| ui.click("OOM-killed").map(drop));
+    assert_eq!(list(&app, id).len(), 3);
     let position = (0..3).find(|&at| list(&app, id).row(at).unwrap().key.name == "web-new-b").unwrap();
     select_row(&runtime, &mut app, id, position);
     let _ = app.update(Message::ShowDetailTab(id, DetailTab::Logs));
@@ -3137,4 +3149,147 @@ fn ports_of_a_pod_are_forwarded_listed_and_stopped() {
     let refused = SessionError::Forbidden { action: "forward a port to shop/web-0".into(), message: String::new() };
     let _ = app.update(Message::Forwarded(id, app.connection(id), Err(refused)));
     shows(&app, &["Not allowed to forward a port to shop/web-0 (403 Forbidden)"]);
+}
+
+// ---------------------------------------------------------------------
+// M4: the cluster page.
+// ---------------------------------------------------------------------
+
+/// Do what the app's timer does: read metrics-server and the readiness
+/// checks, and deliver what they said.
+fn poll(runtime: &Runtime, app: &mut App, id: TabId) {
+    let session = app.tab(id).unwrap().session.clone().unwrap();
+    let reading = crate::overview::Reading {
+        metrics: runtime.block_on(session.metrics()).map_err(|err| err.to_string()),
+        ready: runtime.block_on(session.ready_checks()).map_err(|err| err.to_string()),
+    };
+    let _ = app.update(Message::Polled(id, app.connection(id), reading));
+}
+
+/// The shop with a node that says what it can hold and pods that say what
+/// they ask for, and metrics-server reporting what they use.
+fn measured_shop() -> Behaviour {
+    let mut shop = shop_cluster();
+    for (plural, object) in &mut shop.objects {
+        match plural.as_str() {
+            "nodes" => object["status"]["allocatable"] = json!({"cpu": "4", "memory": "8Gi", "pods": "110"}),
+            "pods" => {
+                object["spec"]["containers"][0]["resources"] =
+                    json!({"requests": {"cpu": "500m", "memory": "1Gi"}, "limits": {"cpu": "1", "memory": "2Gi"}});
+            }
+            _ => {}
+        }
+    }
+    let usage = |name: &str, cpu: &str, memory: &str| {
+        json!({"metadata": {"name": name, "namespace": "shop"},
+            "containers": [{"name": "main", "usage": {"cpu": cpu, "memory": memory}}]})
+    };
+    shop.with_metrics("nodes", json!({"metadata": {"name": "node-00"}, "usage": {"cpu": "1200m", "memory": "3Gi"}}))
+        .with_metrics("pods", usage("web-new-a", "300m", "512Mi"))
+        .with_metrics("pods", usage("web-new-b", "700m", "1900Mi"))
+}
+
+/// The M4 exit test without a cluster: the page says whether the cluster
+/// is healthy, how full it is, what is wrong and who uses the most.
+#[test]
+fn the_cluster_page_shows_health_capacity_problems_and_consumers() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(measured_shop()));
+    let (mut app, id) = connected(&runtime, &server);
+    // The page is the first thing a cluster shows; it watches while it does.
+    assert_eq!(app.tab(id).unwrap().section, Section::Cluster);
+    fn overview(app: &App) -> &crate::overview::Overview {
+        app.tabs[0].overview.as_ref().expect("the cluster page watches")
+    }
+    pump(&runtime, &mut app, id, "the nodes and pods", |app| {
+        ["Node", "Pod", "Deployment", "ReplicaSet", "Event"].iter().all(|kind| overview(app).is_live(kind))
+    });
+    poll(&runtime, &mut app, id);
+    picture(&app, "overview");
+
+    // Health: the API server's checks, the nodes, the pods, the workloads.
+    shows(&app, &["Health", "API server", "Ready", "1 ready", "1 running, 1 failing", "1 of 2 ready"]);
+    // Capacity: usage of what can be allocated, with requests and limits.
+    let cluster = &overview(&app).cluster;
+    assert_eq!((cluster.allocatable.cpu, cluster.requests.cpu, cluster.limits.cpu), (4000, 1000, 2000));
+    assert_eq!(cluster.usage.map(|usage| usage.cpu), Some(1200));
+    assert_eq!((cluster.pods, cluster.pod_limit), (2, 110), "the pod that finished holds nothing");
+    shows(&app, &["Capacity", "1.2 of 4 cores", "3 Gi of 8 Gi", "2 of 110", "Usage from metrics-server"]);
+    shows(&app, &["Nodes (1)", "node-00"]);
+
+    // Problems, the OOM kill first, with the container's limit and usage.
+    let troubles: Vec<(plancia_core::status::Trouble, &str)> =
+        overview(&app).problems.iter().map(|problem| (problem.trouble, problem.key.name.as_str())).collect();
+    use plancia_core::status::Trouble;
+    assert_eq!(
+        troubles,
+        [(Trouble::OomKilled, "web-new-b"), (Trouble::CrashLoop, "web-new-b"), (Trouble::BelowDesired, "web")]
+    );
+    shows(&app, &["Problems (3)", "OOM-killed (1)", "main: limit 2 Gi, now 1.9 Gi, 7 restarts", "Crash-looping (1)"]);
+    shows(&app, &["Below desired replicas (1)", "1 of 2 ready"]);
+
+    // Top consumers: pods, the workload they belong to, the namespace.
+    let names = |app: &App, list: usize| -> Vec<String> {
+        overview(app).top[list].iter().map(|c| format!("{} {}", c.kind, c.key.name)).collect()
+    };
+    assert_eq!(names(&app, 0), ["Pod web-new-b", "Pod web-new-a"]);
+    assert_eq!(names(&app, 1), ["Deployment web"]);
+    assert_eq!(names(&app, 2), ["Namespace shop"]);
+    shows(&app, &["Top consumers", "700m", "1", "Workloads", "Namespaces"]);
+    let _ = app.update(Message::RankByMemory(id, true));
+    shows(&app, &["1.9 Gi", "2.4 Gi"]);
+
+    // A second reading makes a history; the page says how long it spans.
+    app.now += 15;
+    poll(&runtime, &mut app, id);
+    assert_eq!(overview(&app).history.len(), 2);
+
+    // The page follows the cluster: the pod heals and the problems go.
+    let mut healed = server_pod("web-new-b");
+    healed["status"] = json!({"phase": "Running", "containerStatuses": [
+        {"name": "main", "ready": true, "restartCount": 7, "state": {"running": {}}}]});
+    server.apply("pods", healed);
+    pump(&runtime, &mut app, id, "the healed pod", |app| overview(app).pods.error == 0);
+    assert_eq!(overview(&app).problems.len(), 1, "the Deployment still reports one ready of two");
+    shows(&app, &["2 running"]);
+
+    // A problem opens its object: the list of its kind, filtered to it.
+    let _ = app.update(Message::Reveal(id, "apps".into(), "Deployment".into(), ObjKey::new(Some("shop"), "web")));
+    pump_live(&runtime, &mut app, id);
+    assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
+    assert_eq!((list(&app, id).kind.kind.as_str(), names_of_rows(&app, id)), ("Deployment", vec!["web".to_string()]));
+    // Leaving the page lets its watches go.
+    assert!(app.tab(id).unwrap().overview.is_none());
+}
+
+fn names_of_rows(app: &App, id: TabId) -> Vec<String> {
+    names(app, id, 10)
+}
+
+/// Without metrics-server the page still shows capacity and requests, and
+/// says that usage is not known; a failing readiness check is named.
+#[test]
+fn the_cluster_page_degrades_without_metrics_and_names_failing_checks() {
+    let runtime = Runtime::new().unwrap();
+    let mut behaviour = measured_shop();
+    behaviour.metrics = None;
+    behaviour.failing_checks = vec!["etcd-readiness".to_string()];
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    fn overview(app: &App) -> &crate::overview::Overview {
+        app.tabs[0].overview.as_ref().expect("the cluster page watches")
+    }
+    pump(&runtime, &mut app, id, "the nodes and pods", |app| {
+        overview(app).is_live("Node") && overview(app).is_live("Pod")
+    });
+    shows(&app, &["Reading usage...", "Checking"]);
+    poll(&runtime, &mut app, id);
+    assert!(overview(&app).usage().is_none() && overview(&app).cluster.usage.is_none());
+    assert_eq!(overview(&app).cluster.requests.cpu, 1000);
+    shows(&app, &["Usage is not available: no answer from metrics-server", "4 cores, usage unknown"]);
+    shows(&app, &["Who uses the most is known only with metrics-server, which did not answer."]);
+    shows(&app, &["1 checks fail", "Readiness checks that fail: etcd-readiness."]);
+    // The OOM kill is still found, without what the container uses now.
+    shows(&app, &["main: limit 2 Gi, 7 restarts"]);
+    assert!(overview(&app).history.is_empty());
 }

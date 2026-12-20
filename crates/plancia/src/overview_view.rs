@@ -1,0 +1,348 @@
+//! The cluster page on screen: health, capacity, nodes, problems and top
+//! consumers, each a card. Everything is drawn with `plancia-ui` widgets
+//! from the figures `overview` keeps.
+
+use iced::widget::text::Wrapping;
+use iced::widget::{Space, button, column, container, row, text};
+use iced::{Alignment, Element, Length, Padding};
+use plancia_core::object::age;
+use plancia_core::quantity::{cpu_text, memory_text};
+use plancia_core::status::{Capacity, Consumer, Problem, Trouble};
+use plancia_ui::chart::{self, Gauge, Mark};
+use plancia_ui::space::*;
+use plancia_ui::typography::*;
+use plancia_ui::{ColorToken as T, Icon, Status, detail, font, style, widget};
+
+use crate::app::{App, ClusterTab, Message, TabId};
+use crate::overview::Overview;
+
+/// The most problems of one kind listed; the rest are counted.
+const LISTED: usize = 8;
+
+/// A share of a capacity; nothing of nothing is nothing.
+fn share(part: i64, whole: i64) -> f32 {
+    if whole > 0 { part as f32 / whole as f32 } else { 0.0 }
+}
+
+/// The gauge of CPU or memory of a node or of the cluster: usage against
+/// what can be allocated, with requests and limits marked.
+fn resource_gauge(label: &str, capacity: &Capacity, memory: bool, words: fn(i64) -> String, unit: &str) -> Gauge {
+    let pick = |usage: &plancia_core::Usage| if memory { usage.memory } else { usage.cpu };
+    let whole = pick(&capacity.allocatable);
+    let (requests, limits) = (pick(&capacity.requests), pick(&capacity.limits));
+    let reading = match capacity.usage.as_ref().map(pick) {
+        Some(used) => format!("{} of {}{unit}", words(used), words(whole)),
+        None => format!("{}{unit}, usage unknown", words(whole)),
+    };
+    let mark = |amount: i64, name: &str| {
+        (amount > 0).then(|| Mark { at: share(amount, whole), label: format!("{name} {}", words(amount)) })
+    };
+    Gauge {
+        label: label.to_string(),
+        reading,
+        usage: capacity.usage.as_ref().map(|usage| share(pick(usage), whole)),
+        request: mark(requests, "req"),
+        // Limits that add up to less than the requests are those of the
+        // few pods that have one: no cap on the node, so no mark.
+        limit: mark(limits, "lim").filter(|_| limits >= requests),
+    }
+}
+
+fn pods_gauge(capacity: &Capacity) -> Gauge {
+    Gauge {
+        label: "Pods".to_string(),
+        reading: format!("{} of {}", capacity.pods, capacity.pod_limit),
+        usage: Some(share(capacity.pods as i64, capacity.pod_limit as i64)),
+        request: None,
+        limit: None,
+    }
+}
+
+impl App {
+    /// The cards of the cluster page, or one that says what it waits for.
+    pub(crate) fn overview_cards<'a>(&'a self, tab: &'a ClusterTab) -> Vec<Element<'a, Message>> {
+        let t = self.theme();
+        let Some(overview) = &tab.overview else { return Vec::new() };
+        if !overview.is_live("Node") && overview.failure("Node").is_none() {
+            return vec![widget::loading(t, "Reading the nodes and the pods of the cluster.")];
+        }
+        vec![
+            self.health_card(overview),
+            self.capacity_card(overview),
+            self.nodes_card(overview),
+            self.problems_card(tab.id, overview),
+            self.consumers_card(tab.id, overview),
+        ]
+    }
+
+    fn health_card<'a>(&'a self, overview: &'a Overview) -> Element<'a, Message> {
+        let t = self.theme();
+        let item = |label: &'static str, state: Status, word: String| -> Element<'a, Message> {
+            column![
+                text(label).size(UI_SMALL).color(t.color(T::TextSecondary)),
+                plancia_ui::status::status(t, state, word),
+            ]
+            .spacing(SPACE_1)
+            .width(Length::Fill)
+            .into()
+        };
+        let api = match (&overview.ready, overview.failing_checks()) {
+            (None, _) => (Status::Progress, "Checking".to_string()),
+            (Some(Err(_)), _) => (Status::Error, "Not ready".to_string()),
+            (_, Some(failing)) if failing.is_empty() => (Status::Ok, "Ready".to_string()),
+            (_, Some(failing)) => (Status::Error, format!("{} checks fail", failing.len())),
+            (Some(Ok(_)), None) => (Status::Unknown, "Unknown".to_string()),
+        };
+        let ready = overview.nodes.iter().filter(|node| node.ready).count();
+        let nodes = match (ready, overview.nodes.len()) {
+            (_, 0) => (Status::Unknown, "None seen".to_string()),
+            (ready, all) if ready == all => (Status::Ok, format!("{all} ready")),
+            (ready, all) => (Status::Error, format!("{ready} of {all} ready")),
+        };
+        let counts = &overview.pods;
+        let pods = match (counts.error, counts.warning + counts.progress) {
+            _ if counts.total == 0 => (Status::Unknown, "None seen".to_string()),
+            (0, 0) => (Status::Ok, format!("{} running", counts.ok)),
+            (0, other) => (Status::Progress, format!("{} running, {other} not ready", counts.ok)),
+            (failing, _) => (Status::Error, format!("{} running, {failing} failing", counts.ok)),
+        };
+        let workloads = match overview.workloads {
+            (_, 0) => (Status::Unknown, "None seen".to_string()),
+            (ready, all) if ready == all => (Status::Ok, format!("{all} ready")),
+            (ready, all) => (Status::Warning, format!("{ready} of {all} ready")),
+        };
+        let mut body = column![
+            row![
+                item("API server", api.0, api.1),
+                item("Nodes", nodes.0, nodes.1),
+                item("Pods", pods.0, pods.1),
+                item("Workloads", workloads.0, workloads.1),
+            ]
+            .spacing(SPACE_4)
+        ]
+        .spacing(SPACE_3);
+        // What is not ready, by name.
+        match (&overview.ready, overview.failing_checks()) {
+            (Some(Err(error)), _) => {
+                body = body.push(widget::banner(t, style::Banner::Error, widget::sentence(error.clone()), None));
+            }
+            (_, Some(failing)) if !failing.is_empty() => {
+                let said = format!("Readiness checks that fail: {}.", failing.join(", "));
+                body = body.push(widget::banner(t, style::Banner::Error, said, None));
+            }
+            _ => {}
+        }
+        if let Some(error) = overview.failure("Pod").or(overview.failure("Node")) {
+            body = body.push(widget::banner(t, style::Banner::Warning, widget::sentence(format!("{error}.")), None));
+        }
+        widget::card(t, widget::heading(t, "Health"), body)
+    }
+
+    fn capacity_card<'a>(&'a self, overview: &'a Overview) -> Element<'a, Message> {
+        let t = self.theme();
+        let cluster = &overview.cluster;
+        let note = match &overview.metrics {
+            None => "Reading usage...".to_string(),
+            Some(Ok(_)) if overview.history.len() > 1 => {
+                format!("Usage from metrics-server, the last {}", age(overview.history.span()))
+            }
+            Some(Ok(_)) => "Usage from metrics-server".to_string(),
+            Some(Err(_)) => "Usage is not available: no answer from metrics-server".to_string(),
+        };
+        let header = row![
+            widget::heading(t, "Capacity"),
+            Space::new().width(Length::Fill),
+            text(note).size(UI_SMALL).color(t.color(T::TextSecondary)),
+        ]
+        .align_y(Alignment::Center);
+        let with_history = |gauge: Gauge, values: Vec<f32>, ceiling: i64| -> Element<'a, Message> {
+            let mut instrument = column![chart::gauge(t, gauge)].spacing(SPACE_2).width(Length::Fill);
+            if values.len() > 1 {
+                instrument = instrument.push(chart::sparkline(t, values, Some(ceiling as f32), 36.0));
+            }
+            instrument.into()
+        };
+        let body = row![
+            with_history(
+                resource_gauge("CPU", cluster, false, cpu_text, " cores"),
+                overview.history.cpu(),
+                cluster.allocatable.cpu
+            ),
+            with_history(
+                resource_gauge("Memory", cluster, true, memory_text, ""),
+                overview.history.memory(),
+                cluster.allocatable.memory
+            ),
+            column![chart::gauge(t, pods_gauge(cluster))].width(Length::Fill),
+        ]
+        .spacing(SPACE_5);
+        widget::card(t, header, body)
+    }
+
+    fn nodes_card<'a>(&'a self, overview: &'a Overview) -> Element<'a, Message> {
+        let t = self.theme();
+        let mut rows = column![].spacing(SPACE_3);
+        for (index, node) in overview.nodes.iter().enumerate() {
+            if index > 0 {
+                rows = rows.push(widget::divider_h(t));
+            }
+            let (state, word) = match (node.ready, node.cordoned) {
+                (true, false) => (Status::Ok, "Ready"),
+                (true, true) => (Status::Warning, "Cordoned"),
+                (false, _) => (Status::Error, "Not ready"),
+            };
+            let name = column![
+                text(node.name.clone()).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).wrapping(Wrapping::None),
+                plancia_ui::status::status(t, state, word),
+            ]
+            .spacing(SPACE_1)
+            .width(180);
+            rows = rows.push(
+                row![
+                    name,
+                    column![chart::gauge(t, resource_gauge("CPU", node, false, cpu_text, ""))].width(Length::Fill),
+                    column![chart::gauge(t, resource_gauge("Memory", node, true, memory_text, ""))].width(Length::Fill),
+                    column![chart::gauge(t, pods_gauge(node))].width(140),
+                ]
+                .spacing(SPACE_5)
+                .align_y(Alignment::Start),
+            );
+        }
+        let body: Element<'a, Message> =
+            if overview.nodes.is_empty() { widget::muted(t, "No nodes to show.") } else { rows.into() };
+        widget::card(t, widget::heading(t, format!("Nodes ({})", overview.nodes.len())), body)
+    }
+
+    /// One line of the problems list: what, where, what is wrong, when.
+    fn problem_row<'a>(&'a self, id: TabId, problem: &'a Problem) -> Element<'a, Message> {
+        let t = self.theme();
+        let open = Message::Reveal(id, problem.group.clone(), problem.kind.clone(), problem.key.clone());
+        let name = button(text(problem.key.name.clone()).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None))
+            .padding(0)
+            .style(style::link(t))
+            .on_press(open);
+        let mut line = row![].spacing(SPACE_2).align_y(Alignment::Center);
+        if let Some(icon) = crate::icons::icon_of(&problem.kind, false) {
+            line = line.push(plancia_ui::tip::tip(
+                t,
+                widget::icon(t, icon, ICON_MD, T::TextSecondary),
+                problem.kind.clone(),
+            ));
+        }
+        line = line.push(name);
+        if let Some(namespace) = &problem.key.namespace {
+            line = line.push(text(namespace.clone()).size(UI_SMALL).color(t.color(T::TextSecondary)));
+        }
+        line = line.push(
+            container(text(problem.detail.clone()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None))
+                .width(Length::Fill)
+                .clip(true),
+        );
+        if let Some(since) = problem.since {
+            let ago = format!("{} ago", age(self.now - since));
+            line = line.push(text(ago).size(MONO).font(font::MONO).color(t.color(T::TextSecondary)));
+        }
+        line.height(ROW_HEIGHT - SPACE_1).into()
+    }
+
+    fn problems_card<'a>(&'a self, id: TabId, overview: &'a Overview) -> Element<'a, Message> {
+        let t = self.theme();
+        let mut body = column![].spacing(SPACE_3);
+        let groups = [
+            Trouble::OomKilled,
+            Trouble::CrashLoop,
+            Trouble::ImagePull,
+            Trouble::Pending,
+            Trouble::BelowDesired,
+            Trouble::Warning,
+        ];
+        for trouble in groups {
+            let of_kind: Vec<&Problem> =
+                overview.problems.iter().filter(|problem| problem.trouble == trouble).collect();
+            if of_kind.is_empty() {
+                continue;
+            }
+            let mut title = row![].spacing(SPACE_2).align_y(Alignment::Center);
+            if trouble == Trouble::OomKilled {
+                title = title.push(widget::icon(t, Icon::OomKilled, ICON_MD, T::DangerText));
+            }
+            let count = format!("{} ({})", trouble.title(), of_kind.len());
+            let colour = if trouble == Trouble::OomKilled { T::DangerText } else { T::TextSecondary };
+            title = title.push(text(count).size(UI_SMALL).font(font::UI_SEMIBOLD).color(t.color(colour)));
+            let mut group = column![title].spacing(2);
+            for problem in of_kind.iter().take(LISTED) {
+                group = group.push(self.problem_row(id, problem));
+            }
+            if of_kind.len() > LISTED {
+                group = group.push(widget::muted(t, format!("and {} more", of_kind.len() - LISTED)));
+            }
+            body = body.push(group);
+        }
+        let body: Element<'a, Message> =
+            if overview.problems.is_empty() { widget::muted(t, "Nothing is wrong right now.") } else { body.into() };
+        let heading = match overview.problems.len() {
+            0 => "Problems".to_string(),
+            count => format!("Problems ({count})"),
+        };
+        widget::card(t, widget::heading(t, heading), body)
+    }
+
+    fn consumers_card<'a>(&'a self, id: TabId, overview: &'a Overview) -> Element<'a, Message> {
+        let t = self.theme();
+        let by_memory = overview.by_memory;
+        let choice = detail::segmented(
+            t,
+            [
+                ("CPU", !by_memory, Message::RankByMemory(id, false)),
+                ("Memory", by_memory, Message::RankByMemory(id, true)),
+            ],
+        );
+        let header = row![widget::heading(t, "Top consumers"), Space::new().width(Length::Fill), choice]
+            .align_y(Alignment::Center);
+        let Some(_) = overview.usage() else {
+            let said = match &overview.metrics {
+                None => "Reading usage...",
+                _ => "Who uses the most is known only with metrics-server, which did not answer.",
+            };
+            return widget::card(t, header, widget::muted(t, said));
+        };
+        let list = |title: &'static str, consumers: &'a [Consumer]| -> Element<'a, Message> {
+            let mut rows = column![text(title).size(UI_SMALL).font(font::UI_SEMIBOLD).color(t.color(T::TextSecondary))]
+                .spacing(SPACE_1)
+                .width(Length::Fill);
+            for consumer in consumers {
+                let amount = if by_memory { memory_text(consumer.usage.memory) } else { cpu_text(consumer.usage.cpu) };
+                let group = match consumer.kind.as_str() {
+                    "Deployment" | "StatefulSet" | "DaemonSet" | "ReplicaSet" => "apps",
+                    "Job" | "CronJob" => "batch",
+                    _ => "",
+                };
+                let open = Message::Reveal(id, group.to_string(), consumer.kind.clone(), consumer.key.clone());
+                let name = button(text(consumer.key.name.clone()).size(UI).wrapping(Wrapping::None))
+                    .padding(0)
+                    .style(style::link(t))
+                    .on_press(open);
+                let mut line = row![].spacing(SPACE_2).align_y(Alignment::Center);
+                if let Some(icon) = crate::icons::icon_of(&consumer.kind, false) {
+                    line = line.push(plancia_ui::tip::tip(
+                        t,
+                        widget::icon(t, icon, ICON_MD, T::TextSecondary),
+                        consumer.kind.clone(),
+                    ));
+                }
+                line = line
+                    .push(container(name).width(Length::Fill).clip(true))
+                    .push(text(amount).size(MONO).font(font::MONO).color(t.color(T::TextSecondary)));
+                rows = rows.push(line.padding(Padding::from([2.0, 0.0])));
+            }
+            if consumers.is_empty() {
+                rows = rows.push(widget::muted(t, "None measured."));
+            }
+            rows.into()
+        };
+        let [pods, workloads, namespaces] = &overview.top;
+        let body =
+            row![list("Pods", pods), list("Workloads", workloads), list("Namespaces", namespaces)].spacing(SPACE_5);
+        widget::card(t, header, body)
+    }
+}
