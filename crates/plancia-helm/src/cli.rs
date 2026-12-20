@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use plancia_core::Gate;
+
 /// A change to a release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -88,7 +90,11 @@ pub fn command_line(action: &Action, target: &Target) -> String {
 
 /// Run `action` with the `helm` binary at `helm`. `Ok` carries what Helm
 /// printed; `Err` what it printed when it failed, or why it did not run.
-pub async fn run(helm: &Path, action: &Action, target: &Target) -> Result<String, String> {
+/// Every action changes a release, so each asks the cluster's `gate`
+/// first: for a read-only cluster `helm` is not started.
+pub async fn run(helm: &Path, action: &Action, target: &Target, gate: &Gate) -> Result<String, String> {
+    let what = format!("{} {}", action.verb().to_lowercase(), target.name);
+    gate.allow(&what).map_err(|refused| refused.to_string())?;
     let output = tokio::process::Command::new(helm)
         .args(arguments(action, target))
         .stdin(std::process::Stdio::null())
@@ -115,6 +121,21 @@ mod tests {
             kubeconfig: "/home/me/.kube/config".into(),
             context: "lab".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_cluster_never_starts_helm() {
+        let gate = Gate::default();
+        gate.set_read_only(true);
+        // A binary that does not exist: were it started, the error would
+        // say so and not this.
+        let missing = Path::new("/nonexistent/helm");
+        for action in [Action::Uninstall, Action::Rollback(2)] {
+            let refused = run(missing, &action, &target(), &gate).await.unwrap_err();
+            assert!(refused.contains("read-only in Plancia") && refused.contains("web"), "{refused}");
+        }
+        let started = run(missing, &Action::Uninstall, &target(), &Gate::default()).await.unwrap_err();
+        assert!(started.starts_with("helm could not be started"), "{started}");
     }
 
     #[test]
@@ -148,7 +169,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_that_cannot_start_or_fails_says_so() {
-        let missing = run(Path::new("/nonexistent/helm"), &Action::Uninstall, &target()).await.unwrap_err();
+        let missing =
+            run(Path::new("/nonexistent/helm"), &Action::Uninstall, &target(), &Gate::default()).await.unwrap_err();
         assert!(missing.starts_with("helm could not be started"), "{missing}");
     }
 }

@@ -27,6 +27,17 @@ pub const USERNAME_ID: &str = "cluster-prometheus-username";
 pub const PASSWORD_ID: &str = "cluster-prometheus-password";
 pub const TOKEN_ID: &str = "cluster-prometheus-token";
 
+/// The two settings of the dialog's Protection section, and what stands
+/// under each.
+pub const PROTECTED_LABEL: &str = "Protected cluster";
+pub const PROTECTED_HELP: &str = "For production. The tile and the title bar are marked, and what removes or moves \
+                                  things (delete, drain, cordon, restart, scale to zero, roll back, uninstall, a \
+                                  sync that prunes, an automation) asks for the cluster's name to be typed first.";
+pub const READ_ONLY_LABEL: &str = "Read-only";
+pub const READ_ONLY_HELP: &str = "Plancia changes nothing in this cluster: no edit, delete, scale, restart, drain or \
+                                  cordon, no Helm or Argo CD action, no automation and no shell. Logs and \
+                                  port-forwards still work.";
+
 /// The way a Prometheus is logged in to, as chosen in the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LoginKind {
@@ -87,9 +98,20 @@ pub enum ClusterDialog {
         full: bool,
         prometheus: String,
         login: LoginDraft,
+        /// Marked as protected (production), and read-only in the app.
+        protected: bool,
+        read_only: bool,
     },
     /// Asking before the cluster leaves the bar and the catalog.
     Remove { context: String },
+}
+
+/// The checkboxes of the cluster's settings, as they stand in the dialog.
+#[derive(Debug, Clone, Copy)]
+struct Ticks {
+    favourite: bool,
+    protected: bool,
+    read_only: bool,
 }
 
 /// What removing a cluster from the app means for it.
@@ -109,6 +131,13 @@ pub enum ClusterMsg {
     Name(String),
     Short(String),
     Favourite(bool),
+    /// The two checkboxes of the dialog's Protection section.
+    Protected(bool),
+    ReadOnly(bool),
+    /// Mark a context as protected or not, or make it read-only or not,
+    /// at once: the rows of the tile's menu.
+    Protect(String, bool),
+    Lock(String, bool),
     /// Where the cluster's Prometheus is, as typed.
     Prometheus(String),
     /// How the cluster's Prometheus is logged in to, and what is typed
@@ -204,6 +233,8 @@ impl App {
                     login: entry
                         .map(|e| LoginDraft::of(self.logins.prometheus_of(&e.source, &context)))
                         .unwrap_or_default(),
+                    protected: entry.is_some_and(|e| self.settings.is_protected(&e.source, &context)),
+                    read_only: entry.is_some_and(|e| self.settings.is_read_only(&e.source, &context)),
                     context,
                     full,
                 });
@@ -276,9 +307,56 @@ impl App {
                 }
                 Task::none()
             }
+            ClusterMsg::Protected(value) => {
+                if let Some(ClusterDialog::Edit { protected, .. }) = &mut self.shell.cluster_dialog {
+                    *protected = value;
+                }
+                Task::none()
+            }
+            ClusterMsg::ReadOnly(value) => {
+                if let Some(ClusterDialog::Edit { read_only, .. }) = &mut self.shell.cluster_dialog {
+                    *read_only = value;
+                }
+                Task::none()
+            }
+            ClusterMsg::Protect(context, on) => {
+                let Some(source) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
+                    return Task::none();
+                };
+                let read_only = self.settings.is_read_only(&source, &context);
+                if !self.settings.set_guard(&source, &context, on, read_only) {
+                    return Task::none();
+                }
+                let label = self.cluster_label(&context);
+                let said = if on { format!("{label} is protected") } else { format!("{label} is no longer protected") };
+                self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
+                self.save_shell_settings()
+            }
+            ClusterMsg::Lock(context, on) => {
+                let Some(source) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
+                    return Task::none();
+                };
+                let protected = self.settings.is_protected(&source, &context);
+                if !self.settings.set_guard(&source, &context, protected, on) {
+                    return Task::none();
+                }
+                let label = self.cluster_label(&context);
+                let said = if on { format!("{label} is read-only") } else { format!("{label} can be changed again") };
+                self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
+                self.save_shell_settings()
+            }
             ClusterMsg::Save => {
-                let Some(ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login }) =
-                    self.shell.cluster_dialog.take()
+                let Some(ClusterDialog::Edit {
+                    context,
+                    name,
+                    short,
+                    favourite,
+                    full,
+                    prometheus,
+                    login,
+                    protected,
+                    read_only,
+                }) = self.shell.cluster_dialog.take()
                 else {
                     return Task::none();
                 };
@@ -295,6 +373,7 @@ impl App {
                 let moved = full && self.settings.set_prometheus(&source, &context, &prometheus);
                 let logged = full && self.logins.set_prometheus(&source, &context, login.login());
                 changed |= moved;
+                changed |= full && self.settings.set_guard(&source, &context, protected, read_only);
                 let mut looked = Task::none();
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.context == context).filter(|_| full) {
                     let id = tab.id;
@@ -390,8 +469,9 @@ impl App {
     /// The open dialog of a cluster.
     pub(crate) fn cluster_dialog(&self) -> Option<Element<'_, Message>> {
         match self.shell.cluster_dialog.as_ref()? {
-            ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login } => {
-                Some(self.cluster_edit_dialog(context, name, short, *favourite, *full, (prometheus, login)))
+            ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login, protected, read_only } => {
+                let ticks = Ticks { favourite: *favourite, protected: *protected, read_only: *read_only };
+                Some(self.cluster_edit_dialog(context, name, short, *full, (prometheus, login), ticks))
             }
             ClusterDialog::Remove { context } => self.cluster_remove_dialog(context),
         }
@@ -402,9 +482,9 @@ impl App {
         context: &'a str,
         name: &'a str,
         short: &'a str,
-        favourite: bool,
         full: bool,
         (prometheus, login): (&'a str, &'a LoginDraft),
+        Ticks { favourite, protected, read_only }: Ticks,
     ) -> Element<'a, Message> {
         let t = self.theme();
         let close = msg(ClusterMsg::Close);
@@ -517,6 +597,22 @@ impl App {
             }
         }
         let mut sections = vec![form::fields(fields)];
+        if full {
+            let protect = msg(ClusterMsg::Protected(!protected));
+            let lock = msg(ClusterMsg::ReadOnly(!read_only));
+            sections.push(form::section(
+                t,
+                "Protection",
+                [
+                    form::Field::bare(widget::checkbox(t, PROTECTED_LABEL, protected, Some(protect)))
+                        .help(t, PROTECTED_HELP)
+                        .view(t),
+                    form::Field::bare(widget::checkbox(t, READ_ONLY_LABEL, read_only, Some(lock)))
+                        .help(t, READ_ONLY_HELP)
+                        .view(t),
+                ],
+            ));
+        }
         if full && let Some(entry) = self.catalog.get(context) {
             let facts = [
                 Field::mono("Context", context),

@@ -17,6 +17,8 @@ mod clusters;
 mod devtools;
 mod dock;
 mod dock_view;
+mod fleet;
+mod fleet_view;
 mod forwards;
 mod forwards_view;
 mod helm;
@@ -27,6 +29,7 @@ mod overview;
 mod overview_view;
 mod palette;
 mod pods;
+mod protect;
 mod runner;
 mod section;
 mod shell;
@@ -34,6 +37,7 @@ mod sidebar;
 mod trace;
 mod tray;
 mod view;
+mod watch;
 
 #[cfg(test)]
 mod shell_tests;

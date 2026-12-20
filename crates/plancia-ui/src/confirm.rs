@@ -12,6 +12,15 @@
 //! the dialog keys every dialog of the app shares), Enter runs the focused
 //! one and Escape cancels. The ring shows once the keyboard is used.
 //!
+//! On a protected cluster the dialog also asks for the cluster's name
+//! ([`Typed`], [`typed_name`]): the action stays disabled until the name
+//! is typed exactly, letter for letter. The same block goes into the
+//! dialogs that are not this one (a sync with its options, a run of an
+//! automation), so the question reads the same everywhere. The field
+//! takes the keyboard when the dialog opens ([`TYPED_ID`]), in place of
+//! Cancel: Enter in it runs the action once the name is right and does
+//! nothing before, Escape cancels, and no button wears the ring.
+//!
 //! Wiring it into the app (M3): `App::key_in_dialog` in
 //! `crates/plancia/src/shell.rs` handles this dialog before the shell's
 //! own and returns `Some(task)`; the dialog must also count in
@@ -19,10 +28,11 @@
 //! to where it was when the dialog closes.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, column, container, opaque, row, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{Space, column, container, opaque, row, text, text_input};
+use iced::{Alignment, Element, Length, Padding};
 
 use crate::chrome::{self, DialogKey, DialogOutcome};
+use crate::icon::Icon;
 use crate::space::*;
 use crate::style::{self, Btn};
 use crate::theme::{ColorToken as T, Theme};
@@ -42,6 +52,80 @@ pub const ACTION: usize = 1;
 /// [`CANCEL`] or [`DialogOutcome::Cancel`] closes.
 pub fn key(focused: &mut usize, key: DialogKey) -> DialogOutcome {
     chrome::dialog_key(focused, 2, key)
+}
+
+/// The widget id of the field the cluster's name is typed into.
+pub const TYPED_ID: &str = "confirm-cluster-name";
+
+/// What stands above the field of [`typed_name`].
+pub const PROTECTED_TITLE: &str = "Protected cluster";
+pub const PROTECTED_ASK: &str = "Type the name of this cluster to confirm:";
+/// What stands under it while the text typed is not the start of the name.
+pub const PROTECTED_WRONG: &str = "That is not the name of this cluster.";
+
+/// Whether what was typed is the cluster's name: exactly, with its
+/// capitals, and nothing before or after it.
+pub fn is_named(name: &str, typed: &str) -> bool {
+    !name.is_empty() && name == typed
+}
+
+/// The name a protected cluster wants typed before something destructive
+/// goes ahead, and what has been typed so far.
+pub struct Typed<'a, M> {
+    /// The cluster's name, as the app shows it.
+    pub name: &'a str,
+    pub typed: &'a str,
+    pub on_input: Box<dyn Fn(String) -> M + 'a>,
+}
+
+impl<M> Typed<'_, M> {
+    /// The name is typed: the action may be offered.
+    pub fn is_ready(&self) -> bool {
+        is_named(self.name, self.typed)
+    }
+}
+
+/// The block that asks for the cluster's name: what it is about, the name
+/// to type, the field, and a word when what is typed cannot become the
+/// name any more. `on_submit` is what Enter does in the field: the
+/// dialog's confirmation. It is sent whatever is typed, and whoever
+/// receives it must hold it back until [`Typed::is_ready`] (the field
+/// has to take Enter in any case, or the key would reach the buttons
+/// under it and cancel).
+pub fn typed_name<'a, M: Clone + 'a>(theme: &'a Theme, typed: Typed<'a, M>, on_submit: M) -> Element<'a, M> {
+    // Wrong from the first letter that departs from the name, not only
+    // at the end: a slip shows while it can still be seen.
+    let wrong = !typed.name.starts_with(typed.typed);
+    let title = row![
+        widget::icon(theme, Icon::ShieldCheck, ICON_MD, T::Danger),
+        text(PROTECTED_TITLE).size(UI).font(font::UI_SEMIBOLD).color(theme.color(T::DangerText)),
+    ]
+    .spacing(SPACE_2)
+    .align_y(Alignment::Center);
+    let field = text_input("", typed.typed)
+        .id(TYPED_ID)
+        .size(UI)
+        .font(font::MONO)
+        .padding(Padding::from([5.0, SPACE_2]))
+        .style(style::field(theme, wrong))
+        .on_input(typed.on_input)
+        // Enter is always the field's, so that it never falls through
+        // to the dialog's buttons: before the name is right the
+        // application drops what it sends.
+        .on_submit(on_submit)
+        .width(Length::Fill);
+    let mut block = column![
+        title,
+        text(PROTECTED_ASK).size(UI).color(theme.color(T::TextSecondary)),
+        text(typed.name.to_string()).size(MONO).font(font::MONO).color(theme.color(T::Text)),
+        field,
+    ]
+    .spacing(SPACE_1)
+    .width(Length::Fill);
+    if wrong {
+        block = block.push(text(PROTECTED_WRONG).size(UI_SMALL).color(theme.color(T::DangerText)));
+    }
+    block.into()
 }
 
 /// What a confirmation dialog asks.
@@ -82,6 +166,20 @@ pub fn confirm<'a, M: Clone + 'a>(
     on_cancel: M,
     on_confirm: M,
 ) -> Element<'a, M> {
+    confirm_typed(theme, ask, ring, on_cancel, on_confirm, None)
+}
+
+/// [`confirm`] for a cluster that may be protected: with `typed` the
+/// dialog asks for the cluster's name, and the action is disabled until
+/// it is typed.
+pub fn confirm_typed<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    ask: &Confirm,
+    ring: Option<usize>,
+    on_cancel: M,
+    on_confirm: M,
+    typed: Option<Typed<'a, M>>,
+) -> Element<'a, M> {
     let medium = |value: String| text(value).size(UI).font(font::UI_MEDIUM).color(theme.color(T::Text));
     let plain = |value: &str| text(value.to_string()).size(UI).color(theme.color(T::TextSecondary));
     let mut place = row![].spacing(SPACE_1);
@@ -109,24 +207,22 @@ pub fn confirm<'a, M: Clone + 'a>(
         ask.action.clone(),
         if ask.destructive { Btn::Danger } else { Btn::Primary },
         ring == Some(ACTION),
-        Some(on_confirm),
+        typed.as_ref().is_none_or(Typed::is_ready).then(|| on_confirm.clone()),
     );
     let buttons = row![Space::new().width(Length::Fill), cancel, action].spacing(SPACE_2);
 
-    let dialog = container(
-        column![
-            widget::heading(theme, ask.title.clone()),
-            place,
-            text(ask.sentence.clone()).size(UI).color(theme.color(T::Text)),
-            container(objects).clip(true),
-            buttons,
-        ]
-        .spacing(SPACE_3)
-        .align_x(Alignment::Start),
-    )
-    .width(WIDTH)
-    .padding(20)
-    .style(style::dialog(theme));
+    let mut body = column![
+        widget::heading(theme, ask.title.clone()),
+        place,
+        text(ask.sentence.clone()).size(UI).color(theme.color(T::Text)),
+        container(objects).clip(true),
+    ]
+    .spacing(SPACE_3)
+    .align_x(Alignment::Start);
+    if let Some(typed) = typed {
+        body = body.push(typed_name(theme, typed, on_confirm));
+    }
+    let dialog = container(body.push(buttons)).width(WIDTH).padding(20).style(style::dialog(theme));
     // The ground takes every press; one beside the dialog cancels.
     let ground = iced::widget::mouse_area(container(opaque(dialog)).center(Length::Fill).style(style::scrim(theme)))
         .on_press(on_cancel);
@@ -153,6 +249,17 @@ mod tests {
         let (names, rest) = ask.listed();
         assert_eq!(names.len(), MAX_LISTED);
         assert_eq!(rest.as_deref(), Some("and 12 more"));
+    }
+
+    #[test]
+    fn only_the_exact_name_opens_the_action() {
+        let typed = |text: &'static str| Typed::<()> { name: "Prod EU", typed: text, on_input: Box::new(|_| ()) };
+        assert!(typed("Prod EU").is_ready());
+        for near in ["", "Prod", "prod eu", "PROD EU", "Prod EU ", " Prod EU", "Prod  EU", "Prod EU2"] {
+            assert!(!typed(near).is_ready(), "{near:?}");
+        }
+        // A cluster without a name can never be confirmed by typing nothing.
+        assert!(!is_named("", ""));
     }
 
     #[test]

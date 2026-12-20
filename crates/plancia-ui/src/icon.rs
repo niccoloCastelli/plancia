@@ -162,6 +162,28 @@ icons! {
     ZoomIn => "lucide" / "zoom-in",
     ZoomOut => "lucide" / "zoom-out",
     ZoomReset => "plancia" / "zoom-reset",
+    // The kinds of Flux, cert-manager, the Gateway API and KEDA.
+    Waves => "lucide" / "waves",
+    GitBranch => "lucide" / "git-branch",
+    Library => "lucide" / "library",
+    FileStack => "lucide" / "file-stack",
+    Archive => "lucide" / "archive",
+    Blocks => "lucide" / "blocks",
+    PackageSearch => "lucide" / "package-search",
+    Bell => "lucide" / "bell",
+    Send => "lucide" / "send",
+    Award => "lucide" / "award",
+    FileBadge => "lucide" / "file-badge",
+    ClipboardList => "lucide" / "clipboard-list",
+    Flag => "lucide" / "flag",
+    Stamp => "lucide" / "stamp",
+    // The routes of the Gateway API use `split`; the file named `route`
+    // is the icon of Endpoints and EndpointSlices.
+    Split => "lucide" / "split",
+    Ticket => "lucide" / "ticket",
+    KeySquare => "lucide" / "key-square",
+    CalendarSync => "lucide" / "calendar-sync",
+    Gateway => "plancia" / "gateway",
 }
 
 impl Icon {

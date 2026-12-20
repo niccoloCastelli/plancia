@@ -21,6 +21,10 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::Events => "activity",
         Section::Helm => "ship-wheel",
         Section::ArgoCd => "refresh-ccw-dot",
+        Section::Flux => "waves",
+        Section::CertManager => "award",
+        Section::GatewayApi => "gateway",
+        Section::Autoscaling => "scaling",
         Section::AccessControl => "lock",
         Section::CustomResources => "puzzle",
         Section::Automations => "workflow",
@@ -66,6 +70,29 @@ pub fn kind_icon_name(kind: &str) -> Option<&'static str> {
         "Lease" => "timer",
         "MutatingWebhookConfiguration" | "ValidatingWebhookConfiguration" => "webhook",
         "IngressClass" => "signpost",
+        // The kinds of the integrations (docs/icons.md).
+        "ScaledObject" | "ScaledJob" => "scaling",
+        "TriggerAuthentication" | "ClusterTriggerAuthentication" => "key-square",
+        "Kustomization" => "blocks",
+        "HelmRelease" => "ship-wheel",
+        "GitRepository" => "git-branch",
+        "OCIRepository" => "package",
+        "HelmRepository" => "library",
+        "HelmChart" => "file-stack",
+        "Bucket" => "archive",
+        "ImageRepository" | "ImagePolicy" | "ImageUpdateAutomation" => "package-search",
+        "Alert" => "bell",
+        "Provider" => "send",
+        "Receiver" => "webhook",
+        "Certificate" => "award",
+        "CertificateRequest" => "file-badge",
+        "Order" => "clipboard-list",
+        "Challenge" => "flag",
+        "Issuer" | "ClusterIssuer" => "stamp",
+        "GatewayClass" => "signpost",
+        "Gateway" => "gateway",
+        "HTTPRoute" | "GRPCRoute" | "TCPRoute" | "TLSRoute" | "UDPRoute" => "split",
+        "ReferenceGrant" => "ticket",
         _ => return None,
     })
 }
@@ -85,6 +112,8 @@ pub mod action {
     pub const ABOUT: &str = "info";
     /// The Clusters entry of the View menu.
     pub const CATALOG: &str = "boxes";
+    /// The fleet page: the health of every open cluster.
+    pub const FLEET: &str = "heart-pulse";
     pub const ZOOM_IN: &str = "zoom-in";
     pub const ZOOM_OUT: &str = "zoom-out";
     pub const ZOOM_RESET: &str = "zoom-reset";
@@ -149,9 +178,17 @@ mod tests {
         for name in [action::RELOAD, action::SETTINGS, action::CONNECT, action::DISCONNECT, action::FAVOURITE] {
             assert!(named(name).is_some(), "{name}");
         }
-        for name in [action::IMPORT, action::QUIT, action::ABOUT, action::CATALOG] {
+        for name in [action::IMPORT, action::QUIT, action::ABOUT, action::CATALOG, action::FLEET] {
             assert!(named(name).is_some(), "{name}");
         }
         assert_eq!(section_icon(Section::AccessControl), Some(Icon::Lock));
+        // The integrations have icons of their own.
+        assert_eq!(section_icon(Section::Flux), Some(Icon::Waves));
+        assert_eq!(section_icon(Section::CertManager), Some(Icon::Award));
+        assert_eq!(section_icon(Section::GatewayApi), Some(Icon::Gateway));
+        assert_eq!(kind_icon("Gateway"), Some(Icon::Gateway));
+        assert_eq!(kind_icon("HTTPRoute"), Some(Icon::Split));
+        assert_eq!(kind_icon("Kustomization"), Some(Icon::Blocks));
+        assert_eq!(kind_icon("ClusterIssuer"), Some(Icon::Stamp));
     }
 }

@@ -64,6 +64,9 @@ impl App {
             1 => vec![
                 MenuItem::checked("Clusters", self.active == Active::Catalog, Message::ShowCatalog)
                     .with_icon(named(action::CATALOG)),
+                MenuItem::checked("Fleet", self.active == Active::Fleet, Message::Fleet(crate::fleet::Event::Show))
+                    .with_icon(named(action::FLEET))
+                    .with_shortcut(keys::keys_of(Command::Fleet)),
                 MenuItem::checked(
                     "Collapse left menu",
                     self.settings.sidebar_collapsed,
@@ -203,6 +206,20 @@ impl App {
         });
         // Under the desktop's own title bar the name is already shown above.
         let title = if self.custom_title_bar { self.window_title() } else { String::new() };
+        // The cluster on screen says how careful it is, on every page.
+        let mut trailing = row![].spacing(SPACE_1).align_y(iced::Alignment::Center);
+        let protect = self.active_tab().map(|tab| self.protection_of(&tab.context)).unwrap_or_default();
+        if protect.is_protected() {
+            let badge = widget::badge(t, Icon::ShieldCheck, chrome::PROTECTED, true);
+            trailing = trailing.push(plancia_ui::tip::tip(t, badge, crate::protect::PROTECTED_TIP));
+        }
+        if protect.read_only {
+            let badge = widget::badge(t, Icon::Lock, chrome::READ_ONLY, false);
+            trailing = trailing.push(plancia_ui::tip::tip(t, badge, crate::protect::READ_ONLY_TIP));
+        }
+        if protect.is_protected() || protect.read_only {
+            trailing = trailing.push(Space::new().width(SPACE_1));
+        }
         chrome::title_bar(
             t,
             &MENUS,
@@ -210,7 +227,7 @@ impl App {
             |index| Message::Menu(Some(index)),
             Message::MenuHover,
             title,
-            Some(row![toggle, appearance].spacing(SPACE_1).into()),
+            Some(trailing.push(toggle).push(appearance).into()),
             controls,
         )
     }
@@ -218,6 +235,9 @@ impl App {
     /// The window's title: the cluster, a middle dot, then the view, e.g.
     /// "dev · Pods". "Plancia" on the Clusters page.
     pub fn window_title(&self) -> String {
+        if self.active == Active::Fleet {
+            return "Plancia \u{b7} Fleet".to_string();
+        }
         let Some(tab) = self.active_tab() else { return "Plancia".to_string() };
         let view = match tab.browser.current_kind().filter(|_| tab.section.browses()) {
             Some(kind) => tab
@@ -243,6 +263,7 @@ impl App {
         let t = self.theme();
         let tiles = self.cluster_tiles().into_iter().enumerate().map(|(index, (context, favourite))| {
             let tab = self.tabs.iter().find(|tab| tab.context == context);
+            let protect = self.protection_of(context);
             let (status, state) = match tab {
                 Some(tab) => connection_status(&tab.state),
                 None => (plancia_ui::Status::Inactive, "Not connected"),
@@ -255,6 +276,8 @@ impl App {
                 status,
                 state: state.to_string(),
                 active: tab.is_some_and(|tab| self.active == Active::Cluster(tab.id)),
+                protected: protect.is_protected(),
+                read_only: protect.read_only,
                 shortcut: u8::try_from(index + 1)
                     .ok()
                     .filter(|n| *n <= 9)
@@ -269,6 +292,9 @@ impl App {
         let actions = ClusterBarActions {
             on_home: Message::ShowCatalog,
             home_active: self.active == Active::Catalog,
+            on_fleet: Some(Message::Fleet(crate::fleet::Event::Show)),
+            fleet_active: self.active == Active::Fleet,
+            fleet_shortcut: keys::keys_of(Command::Fleet),
             on_add: Some(Message::ImportKubeconfig),
             on_settings: Some(Message::ShowDialog(Some(Dialog::Settings))),
             settings_shortcut: keys::keys_of(Command::Settings),
@@ -312,6 +338,7 @@ impl App {
         let favourite = if self.is_favourite(context) { "Remove from favourites" } else { "Add to favourites" };
         let cluster = |message: ClusterMsg| Message::Shell(Msg::Cluster(message));
         let known = self.catalog.get(context).is_some();
+        let protect = self.protection_of(context);
         let when = |enabled: bool, label: &str, message: ClusterMsg| {
             if enabled { MenuItem::action(label, cluster(message)) } else { MenuItem::disabled(label) }
         };
@@ -327,6 +354,14 @@ impl App {
                 .with_icon(named("arrow-down")),
             when(known, "Rename", ClusterMsg::Edit(to(), false)).with_icon(named("pencil")),
             when(known, "Settings", ClusterMsg::Edit(to(), true)).with_icon(named(action::SETTINGS)),
+            MenuItem::Separator,
+            // The two settings of the dialog's Protection section, at hand.
+            when(known, "Protected", ClusterMsg::Protect(to(), !protect.is_protected()))
+                .with_icon(named("shield-check"))
+                .check(protect.is_protected()),
+            when(known, "Read-only", ClusterMsg::Lock(to(), !protect.read_only))
+                .with_icon(named("lock"))
+                .check(protect.read_only),
             MenuItem::Separator,
             when(known, "Remove", ClusterMsg::AskRemove(to())).with_icon(named("trash-2")).destructive(),
         ]
@@ -407,7 +442,8 @@ impl App {
             }
         }
         if let Some(section) = self.shell.group_menu {
-            let index = Section::ALL.iter().position(|s| *s == section).unwrap_or_default();
+            let sections = self.active_tab().map(Self::sections).unwrap_or_default();
+            let index = sections.iter().position(|s| *s == section).unwrap_or_default();
             let items = self.group_menu_items(section);
             let x = CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH;
             let y = TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index);
@@ -908,6 +944,7 @@ impl App {
                 | Message::Open(_)
                 | Message::SelectTab(_)
                 | Message::ShowCatalog
+                | Message::Fleet(_)
                 | Message::Menu(Some(_))
                 | Message::RailMenu(Some(_))
                 | Message::ShowDialog(_)
@@ -918,7 +955,11 @@ impl App {
             return;
         }
         let region = match message {
-            Message::Open(_) | Message::SelectTab(_) | Message::ShowCatalog | Message::RailMenu(Some(_)) => CLUSTER_BAR,
+            Message::Open(_)
+            | Message::SelectTab(_)
+            | Message::ShowCatalog
+            | Message::Fleet(crate::fleet::Event::Show)
+            | Message::RailMenu(Some(_)) => CLUSTER_BAR,
             Message::SelectSection(..) | Message::OpenKind(..) | Message::ToggleGroup(_) => LEFT_MENU,
             _ => return,
         };
@@ -1213,6 +1254,7 @@ impl App {
                 self.shell.from_keyboard = false;
                 self.run_dock(id, effect)
             }
+            Command::Fleet => self.update(Message::Fleet(crate::fleet::Event::Show)),
             Command::ToggleSidebar => self.update_shell(Msg::ToggleSidebar),
             Command::ZoomIn => self.update_shell(Msg::Zoom(Zoom::In)),
             Command::ZoomOut => self.update_shell(Msg::Zoom(Zoom::Out)),
@@ -1315,7 +1357,10 @@ impl App {
     /// Whether the dialog button at `position` wears the focus ring: it
     /// has focus and the dialog is being used with the keyboard.
     pub fn dialog_ring(&self, position: usize) -> bool {
-        self.shell.focus.shows_ring(POPUP) && self.shell.dialog_button == Some(position)
+        // A question that wants the cluster's name starts in its name
+        // field, which draws its own focus: no button wears the ring.
+        let naming = self.active_tab().is_some_and(|tab| tab.name_wanted().is_some());
+        !naming && self.shell.focus.shows_ring(POPUP) && self.shell.dialog_button == Some(position)
     }
 
     /// Keys while a dialog is open. Tab cannot walk a dialog's controls, so

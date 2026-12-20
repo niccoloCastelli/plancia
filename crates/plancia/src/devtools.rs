@@ -9,6 +9,15 @@
 //!   and sort the list, select a row and switch the detail panel to that tab.
 //!   `PLANCIA_EXPAND=<line,line>` opens those lines of the list, one after
 //!   the other, before the row is selected.
+//! - `PLANCIA_LOG=<step,step>` with `PLANCIA_DETAIL=logs` then does these
+//!   to the log, in order: `json`, `range`, `fields`, `highlights` and
+//!   `searches` (the columns), `max` (the dock at full height),
+//!   `search:<text>`, `last:<seconds>`, `from:<moment>` and
+//!   `to:<moment>` (with dots for the colons of a time) then `between`,
+//!   `open:<field>`,
+//!   `filter:<field>=<value>`, `highlight:<pattern>` (a new rule; the
+//!   settings folder should be a scratch one) and `export:<file>` (three
+//!   seconds later, so `PLANCIA_WAIT` should be longer).
 //! - `PLANCIA_NAMESPACES=<a,b>` chooses those namespaces before the list
 //!   opens; `PLANCIA_PICKER=open|<search text>` leaves the namespace
 //!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
@@ -34,6 +43,11 @@
 //!   `PLANCIA_SELECT_ALL=1`, each with a run of its own), `PLANCIA_CONFIRM=1` answers its
 //!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
 //!   the picture, for the run to get somewhere.
+//! - `PLANCIA_DO=delete|restart|cordon|drain` asks for that on the row
+//!   `PLANCIA_SELECT` selected, as its menu does; on a protected cluster
+//!   `PLANCIA_TYPE_NAME=<text>` types that into the question's name
+//!   field, and `PLANCIA_CONFIRM=1` answers the question as its button
+//!   does (which goes nowhere unless the name is right).
 //! - `PLANCIA_ARGO=<row>[:resources|history|refresh|hard|sync|sync-all|refresh-all]` with
 //!   `PLANCIA_SHOW=argocd` opens the Application at that row of the flat
 //!   list and shows that tab of its side panel, or asks Argo CD for that
@@ -45,6 +59,10 @@
 //!   local port (which saves it too), opens it in the browser or leaves
 //!   its edit dialog open;
 //!   `PLANCIA_WAIT` then says when the picture is taken.
+//! - `PLANCIA_SHOW=fleet` shows the fleet page once the first cluster tab
+//!   knows what its cluster serves; `PLANCIA_FLEET=<context,context>`
+//!   opens those contexts beside it first. The picture is taken after
+//!   `PLANCIA_WAIT` (four seconds unless said).
 //! - `PLANCIA_RANGE=1h|6h|24h|7d` starts with that range chosen for the
 //!   charts of Prometheus.
 //! - `PLANCIA_PALETTE=<text>` opens the command palette and types that
@@ -99,6 +117,8 @@ pub fn boot(_app: &mut crate::app::App) {
                     full: kind == "cluster-settings",
                     prometheus: String::new(),
                     login: Default::default(),
+                    protected: _app.protection_of(context).is_protected(),
+                    read_only: _app.protection_of(context).read_only,
                 });
             }
             Some(("remove", context)) => {
@@ -331,10 +351,76 @@ mod enabled {
             }
             _ => {}
         }
+        // The log is the first tab of the dock, which was empty. It is
+        // written to a file once its lines have had time to arrive.
+        let mut export = None;
+        for step in env("PLANCIA_LOG").iter().flat_map(|steps| steps.split(',')) {
+            use crate::browser::logs::{Event as Log, HighlightEdit, Panel};
+            let (what, value) = step.split_once(':').unwrap_or((step, ""));
+            let dock = |event| Message::Dock(tab, crate::dock::Event::Logs(1, event));
+            match what {
+                "json" => steps.push(dock(Log::Json(true))),
+                "range" => steps.push(dock(Log::Panel(Panel::Range))),
+                "fields" => steps.push(dock(Log::Panel(Panel::Fields))),
+                "highlights" => steps.push(dock(Log::Panel(Panel::Highlights))),
+                "searches" => steps.push(dock(Log::Panel(Panel::Searches))),
+                "max" => steps.push(Message::Dock(tab, crate::dock::Event::Mode(plancia_ui::dock::Mode::Maximised))),
+                "search" => steps.push(dock(Log::Search(value.to_string()))),
+                "last" => {
+                    let seconds = value.parse().unwrap_or(900);
+                    steps.push(dock(Log::Range(plancia_core::LogRange::Last(seconds))));
+                }
+                // A time has colons of its own: `from:10.05` is 10:05.
+                "from" => steps.push(dock(Log::RangeFrom(value.replace('.', ":")))),
+                "to" => steps.push(dock(Log::RangeTo(value.replace('.', ":")))),
+                "between" => steps.push(dock(Log::RangeApply)),
+                "open" => steps.push(dock(Log::FieldOpen(value.to_string()))),
+                "filter" => {
+                    let (field, value) = value.split_once('=').unwrap_or((value, ""));
+                    let filter = plancia_core::FieldFilter { field: field.to_string(), value: value.to_string() };
+                    steps.push(dock(Log::Filter(filter)));
+                }
+                "highlight" => {
+                    // The rules of this run come after none: the
+                    // settings folder is a scratch one.
+                    let added = |m: &Message| {
+                        let Message::Dock(_, crate::dock::Event::Logs(_, Log::Highlight(edit))) = m else {
+                            return false;
+                        };
+                        *edit == HighlightEdit::Add
+                    };
+                    let at = steps.iter().filter(|m| added(m)).count();
+                    steps.push(dock(Log::Highlight(HighlightEdit::Add)));
+                    steps.push(dock(Log::Highlight(HighlightEdit::Pattern(at, value.to_string()))));
+                }
+                "export" => export = Some(std::path::PathBuf::from(value)),
+                _ => {}
+            }
+        }
         if let Some(index) = env("PLANCIA_AUTOMATE").and_then(|v| v.parse().ok()) {
             steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Automate(index))));
             if env("PLANCIA_CONFIRM").is_some() {
                 steps.push(Message::Automations(tab, crate::automations::Event::Confirm));
+            }
+        }
+        // `PLANCIA_DO` asks for an operation on what is selected, as its
+        // menu row does; `PLANCIA_TYPE_NAME` types into the name field
+        // of a protected cluster's question, and `PLANCIA_CONFIRM`
+        // answers it as its button does.
+        let operation = match env("PLANCIA_DO").as_deref() {
+            Some("delete") => Some(plancia_core::Operation::Delete),
+            Some("restart") => Some(plancia_core::Operation::Restart),
+            Some("cordon") => Some(plancia_core::Operation::Cordon(true)),
+            Some("drain") => Some(plancia_core::Operation::Drain),
+            _ => None,
+        };
+        if let Some(operation) = operation {
+            steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Do(operation))));
+            if let Some(name) = env("PLANCIA_TYPE_NAME") {
+                steps.push(Message::TypeName(tab, name));
+            }
+            if env("PLANCIA_CONFIRM").is_some() {
+                steps.push(Message::Browse(tab, Action::Ask(crate::browser::AskEvent::Confirm)));
             }
         }
         for line in env("PLANCIA_FOLD").iter().flat_map(|v| v.split(',')).filter_map(|v| v.parse().ok()) {
@@ -408,6 +494,12 @@ mod enabled {
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
             .chain(typing)
             .chain(finding)
+            .chain(match export {
+                Some(path) => Task::perform(tokio::time::sleep(Duration::from_millis(3000)), move |()| {
+                    Message::LogExportPicked(tab, 1, Some(path.clone()))
+                }),
+                None => Task::none(),
+            })
             .chain(later(wait(800), Msg::Ready(tab)))
     }
 
@@ -425,6 +517,19 @@ mod enabled {
         match msg {
             Msg::Show(tab) => {
                 let shown = env("PLANCIA_SHOW").unwrap_or_default();
+                // `PLANCIA_SHOW=fleet`: the fleet page, with the contexts
+                // of `PLANCIA_FLEET` opened beside the first one.
+                if shown == "fleet" {
+                    static SHOWN: AtomicBool = AtomicBool::new(false);
+                    if SHOWN.swap(true, Ordering::Relaxed) {
+                        return Task::none();
+                    }
+                    let others: Vec<String> =
+                        env("PLANCIA_FLEET").iter().flat_map(|v| v.split(',')).map(str::to_string).collect();
+                    let open = others.into_iter().map(|context| Task::done(Message::Open(context)));
+                    let show = Task::done(Message::Fleet(crate::fleet::Event::Show));
+                    return Task::batch(open).chain(show).chain(later(wait(4000), Msg::Capture));
+                }
                 let (section, kind) = shown.split_once('/').unwrap_or((&shown, ""));
                 let plain = |label: &str| label.to_lowercase().replace(' ', "");
                 let Some(section) = Section::ALL.into_iter().find(|s| plain(s.label()) == plain(section)) else {

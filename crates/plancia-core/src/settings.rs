@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::forward::SavedForward;
+use crate::logs::pattern::{Highlight, SavedSearch};
 use crate::prometheus::Login;
 
 /// Light, dark, or whatever the desktop uses.
@@ -104,6 +105,25 @@ pub struct ClusterForwards {
     pub context: String,
     #[serde(default)]
     pub forwards: Vec<SavedForward>,
+}
+
+/// How careful Plancia is with a cluster: the clusters the user marked
+/// as protected (production), or made read-only. No entry means neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterGuard {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    /// Its tile and its pages are marked, and what removes or moves
+    /// things asks for the cluster's name to be typed first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protected: bool,
+    /// Nothing in it is changed from Plancia.
+    #[serde(default, rename = "read-only", skip_serializing_if = "is_false")]
+    pub read_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The login of a cluster's Prometheus.
@@ -273,11 +293,22 @@ pub struct Settings {
     /// The port-forwards saved for each cluster that has some.
     #[serde(rename = "port-forwards", skip_serializing_if = "Vec::is_empty")]
     pub port_forwards: Vec<ClusterForwards>,
+    /// The clusters that are protected or read-only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guards: Vec<ClusterGuard>,
     /// The column layout of each kind that has one, by the name `kubectl`
     /// gives the kind (`pods`, `deployments.apps`). The same for every
     /// cluster.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, ColumnSettings>,
+    /// What is coloured in the lines of a log, in the order the rules
+    /// are tried. The same for every log of every cluster.
+    #[serde(rename = "log-highlights", skip_serializing_if = "Vec::is_empty")]
+    pub log_highlights: Vec<Highlight>,
+    /// The searches of a log kept under a name. The same for every log
+    /// of every cluster.
+    #[serde(rename = "log-searches", skip_serializing_if = "Vec::is_empty")]
+    pub log_searches: Vec<SavedSearch>,
 }
 
 impl Default for Settings {
@@ -301,7 +332,10 @@ impl Default for Settings {
             namespaces: Vec::new(),
             prometheus: Vec::new(),
             port_forwards: Vec::new(),
+            guards: Vec::new(),
             columns: BTreeMap::new(),
+            log_highlights: Vec::new(),
+            log_searches: Vec::new(),
         }
     }
 }
@@ -513,6 +547,39 @@ impl Settings {
         true
     }
 
+    fn guard(&self, kubeconfig: &Path, context: &str) -> Option<&ClusterGuard> {
+        self.guards.iter().find(|g| g.kubeconfig == kubeconfig && g.context == context)
+    }
+
+    /// Whether a cluster is marked as protected (production).
+    pub fn is_protected(&self, kubeconfig: &Path, context: &str) -> bool {
+        self.guard(kubeconfig, context).is_some_and(|guard| guard.protected)
+    }
+
+    /// Whether a cluster is read-only in Plancia.
+    pub fn is_read_only(&self, kubeconfig: &Path, context: &str) -> bool {
+        self.guard(kubeconfig, context).is_some_and(|guard| guard.read_only)
+    }
+
+    /// Mark a cluster as protected and as read-only, or neither: a
+    /// cluster that is neither is forgotten. Returns `false` if nothing
+    /// changed.
+    pub fn set_guard(&mut self, kubeconfig: &Path, context: &str, protected: bool, read_only: bool) -> bool {
+        if self.is_protected(kubeconfig, context) == protected && self.is_read_only(kubeconfig, context) == read_only {
+            return false;
+        }
+        self.guards.retain(|g| !(g.kubeconfig == kubeconfig && g.context == context));
+        if protected || read_only {
+            self.guards.push(ClusterGuard {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                protected,
+                read_only,
+            });
+        }
+        true
+    }
+
     pub fn is_hidden(&self, kubeconfig: &Path, context: &str) -> bool {
         self.hidden.iter().any(|h| h.kubeconfig == kubeconfig && h.context == context)
     }
@@ -567,6 +634,36 @@ impl Settings {
             self.columns.insert(kind.to_string(), columns);
         }
         true
+    }
+
+    /// Keep a search of a log under its name: a search of the same name
+    /// is replaced where it is, a new one goes last. A search without a
+    /// name, or that looks for nothing, is not kept. Returns `false` if
+    /// nothing changed.
+    pub fn save_log_search(&mut self, search: SavedSearch) -> bool {
+        let search = SavedSearch { name: search.name.trim().to_string(), ..search };
+        if search.name.is_empty() || (search.text.is_empty() && search.filters.is_empty()) {
+            return false;
+        }
+        match self.log_searches.iter_mut().find(|kept| kept.name == search.name) {
+            Some(kept) if *kept == search => false,
+            Some(kept) => {
+                *kept = search;
+                true
+            }
+            None => {
+                self.log_searches.push(search);
+                true
+            }
+        }
+    }
+
+    /// Forget the saved search of this name. Returns `false` if there
+    /// was none.
+    pub fn remove_log_search(&mut self, name: &str) -> bool {
+        let before = self.log_searches.len();
+        self.log_searches.retain(|kept| kept.name != name);
+        self.log_searches.len() != before
     }
 
     /// Where a cluster stands in the arranged order, if it was arranged.

@@ -179,10 +179,12 @@ impl App {
             (shown, total) if shown == total => format!("All {total} applications."),
             (shown, total) => format!("The {shown} of {total} applications the filter shows."),
         };
+        let read_only = argo.protect.read_only;
+        let can = shown > 0 && !read_only;
         let all = row![
-            action(t, "Sync all\u{2026}", Btn::Secondary, syncing, (shown > 0).then(|| send(Event::SyncAll))),
-            action(t, "Refresh all\u{2026}", Btn::Secondary, refreshing, (shown > 0).then(|| send(Event::RefreshAll))),
-            widget::muted(t, scope),
+            action(t, "Sync all\u{2026}", Btn::Secondary, syncing, can.then(|| send(Event::SyncAll))),
+            action(t, "Refresh all\u{2026}", Btn::Secondary, refreshing, can.then(|| send(Event::RefreshAll))),
+            if read_only { self.read_only_note() } else { widget::muted(t, scope) },
         ]
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
@@ -301,9 +303,11 @@ impl App {
         let syncing = argo.is_pending(key, |act| matches!(act, Act::Sync { .. }));
         let refreshing = argo.is_pending(key, |act| matches!(act, Act::Refresh { .. }));
         let stopping = argo.is_pending(key, |act| act == Act::Stop);
-        let refresh = |hard| (!refreshing).then(|| send(Event::Refresh { hard }));
+        let read_only = argo.protect.read_only;
+        let refresh = |hard| (!refreshing && !read_only).then(|| send(Event::Refresh { hard }));
+        let can_sync = !running && !operating && !read_only;
         let actions = row![
-            action(t, "Sync\u{2026}", Btn::Primary, syncing, (!running && !operating).then(|| send(Event::Sync))),
+            action(t, "Sync\u{2026}", Btn::Primary, syncing, can_sync.then(|| send(Event::Sync))),
             action(
                 t,
                 "Refresh",
@@ -318,10 +322,19 @@ impl App {
                 argo.is_pending(key, |act| act == Act::Refresh { hard: true }),
                 refresh(true)
             ),
-            action(t, "Stop", Btn::Ghost, stopping, (running && !stopping).then(|| send(Event::Terminate))),
+            action(
+                t,
+                "Stop",
+                Btn::Ghost,
+                stopping,
+                (running && !stopping && !read_only).then(|| send(Event::Terminate))
+            ),
         ]
         .spacing(SPACE_2);
         let mut head = column![row![tabs].height(36), actions].spacing(SPACE_2);
+        if read_only {
+            head = head.push(self.read_only_note());
+        }
         // What goes on, or how the last thing asked for ended.
         let said = match (argo.note(key), &app.operation) {
             (Some(note), _) => Some((note.kind, note.text.clone())),
@@ -571,7 +584,8 @@ impl App {
                     "Roll back to it",
                     Btn::Ghost,
                     argo.is_pending(&panel.key, |act| act == Act::Rollback(entry.id)),
-                    (!app.automated && !busy).then(|| Message::Argo(id, Event::Rollback(entry.id))),
+                    (!app.automated && !busy && !argo.protect.read_only)
+                        .then(|| Message::Argo(id, Event::Rollback(entry.id))),
                 ));
             }
             rows = rows.push(line.height(ROW_HEIGHT)).push(widget::divider_h(t));
@@ -592,12 +606,13 @@ impl App {
         let ring = |position| self.dialog_ring(position).then_some(position);
         let argo = tab.argo.as_ref()?;
         Some(match argo.ask.as_ref()? {
-            Ask::Confirm { ask, .. } | Ask::RefreshAll(ask) => plancia_ui::confirm::confirm(
+            Ask::Confirm { ask, .. } | Ask::RefreshAll(ask) => plancia_ui::confirm::confirm_typed(
                 t,
                 ask,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
                 send(Event::Cancel),
                 send(Event::Confirm),
+                self.typed_name(tab),
             ),
             Ask::Sync { prune, dry_run, only_picked } => {
                 let app = argo.selected()?;
@@ -622,7 +637,7 @@ impl App {
                 } else {
                     body = body.push(widget::muted(t, format!("All {} resources.", app.resources.len())));
                 }
-                let body = body.push(self.argo_sync_options(id, *prune, *dry_run, "Sync"));
+                let body = body.push(self.argo_sync_options(tab, *prune, *dry_run, "Sync"));
                 plancia_ui::chrome::modal(
                     t,
                     plancia_ui::chrome::dialog(t, "Sync Application", 460.0, body, send(Event::Cancel)),
@@ -648,7 +663,7 @@ impl App {
                 }
                 let body = column![list, text(said).size(UI).color(t.color(T::TextSecondary))]
                     .spacing(SPACE_3)
-                    .push(self.argo_sync_options(id, *prune, *dry_run, "Sync all"));
+                    .push(self.argo_sync_options(tab, *prune, *dry_run, "Sync all"));
                 let title = match names.len() {
                     1 => "Sync 1 application".to_string(),
                     count => format!("Sync {count} applications"),
@@ -666,14 +681,19 @@ impl App {
     /// question: the same for one Application and for all.
     fn argo_sync_options<'a>(
         &'a self,
-        id: TabId,
+        tab: &'a ClusterTab,
         prune: bool,
         dry_run: bool,
         action: &'static str,
     ) -> Element<'a, Message> {
         let t = self.theme();
+        let id = tab.id;
         let send = move |event| Message::Argo(id, event);
-        column![
+        // On a protected cluster a sync that prunes wants the cluster's
+        // name: the field comes with the tick, and goes with a dry run.
+        let typed = self.typed_name(tab);
+        let ready = typed.as_ref().is_none_or(plancia_ui::confirm::Typed::is_ready);
+        let mut options = column![
             widget::checkbox(
                 t,
                 "Prune: delete what is no longer in the source",
@@ -686,26 +706,32 @@ impl App {
                 dry_run,
                 Some(send(Event::SyncDryRun(!dry_run))),
             ),
-            row![
-                Space::new().width(Length::Fill),
-                plancia_ui::chrome::dialog_button(
-                    t,
-                    "Cancel",
-                    Btn::Secondary,
-                    self.dialog_ring(0),
-                    Some(send(Event::Cancel))
-                ),
-                plancia_ui::chrome::dialog_button(
-                    t,
-                    action,
-                    Btn::Primary,
-                    self.dialog_ring(1),
-                    Some(send(Event::Confirm))
-                ),
-            ]
-            .spacing(SPACE_2),
         ]
-        .spacing(SPACE_3)
-        .into()
+        .spacing(SPACE_3);
+        if let Some(typed) = typed {
+            options = options.push(plancia_ui::confirm::typed_name(t, typed, send(Event::Confirm)));
+        }
+        options
+            .push(
+                row![
+                    Space::new().width(Length::Fill),
+                    plancia_ui::chrome::dialog_button(
+                        t,
+                        "Cancel",
+                        Btn::Secondary,
+                        self.dialog_ring(0),
+                        Some(send(Event::Cancel))
+                    ),
+                    plancia_ui::chrome::dialog_button(
+                        t,
+                        action,
+                        Btn::Primary,
+                        self.dialog_ring(1),
+                        ready.then(|| send(Event::Confirm))
+                    ),
+                ]
+                .spacing(SPACE_2),
+            )
+            .into()
     }
 }

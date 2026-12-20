@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::discovery::{ApiCatalog, ResourceKind};
 use crate::object::ObjKey;
-use crate::relation::{Names, Relation, relations};
+use crate::relation::{Names, Reach, Relation, relations};
 
 /// One related object. It was named or found; it may not exist (a pod
 /// can name a ConfigMap that was never made).
@@ -58,7 +58,16 @@ fn leading_to(kind: &ResourceKind) -> &'static [(&'static str, &'static str, boo
     const GATEWAY: &str = "gateway.networking.k8s.io";
     match (kind.group.as_str(), kind.kind.as_str()) {
         ("", "Pod") => &[("", "Service", false)],
-        ("", "Service") => &[("networking.k8s.io", "Ingress", false), (GATEWAY, "HTTPRoute", false)],
+        ("", "Service") => &[
+            ("networking.k8s.io", "Ingress", false),
+            (GATEWAY, "HTTPRoute", false),
+            (GATEWAY, "GRPCRoute", false),
+            (GATEWAY, "TCPRoute", false),
+            (GATEWAY, "TLSRoute", false),
+            (GATEWAY, "UDPRoute", false),
+        ],
+        // The Certificate that writes a Secret.
+        ("", "Secret") => &[(crate::certs::GROUP, "Certificate", false)],
         ("apps", "Deployment" | "StatefulSet") => &[
             ("", "Service", true),
             ("autoscaling", "HorizontalPodAutoscaler", false),
@@ -80,7 +89,23 @@ fn owners_above(kind: &ResourceKind) -> &'static [(&'static str, &'static str)] 
 /// every namespace: what a node or a namespace holds is its tree, and for
 /// a node the honeycomb.
 fn looked_for(kind: &ResourceKind, relation: &Relation, child: &ResourceKind) -> bool {
-    relation.names == Names::No && (kind.namespaced || !child.namespaced)
+    relation.names == Names::No
+        && match relation.reach {
+            Reach::Own => kind.namespaced || !child.namespaced,
+            // The few kinds that attach themselves from any namespace:
+            // the routes of a Gateway, what reads a Flux source.
+            Reach::All => true,
+            // What a release installed elsewhere is its tree.
+            Reach::In(_) | Reach::Named => false,
+        }
+}
+
+/// Whether the objects of `needed`, one of the kinds [`needs`] named for
+/// `kind`, are looked for in every namespace rather than in the object's.
+pub fn spans(kind: &ResourceKind, needed: &ResourceKind) -> bool {
+    relations(kind)
+        .iter()
+        .any(|relation| needed.is(relation.group, relation.kind) && matches!(relation.reach, Reach::All))
 }
 
 /// The kinds [`related`] looks through for an object of `kind`, each

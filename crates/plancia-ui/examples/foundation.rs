@@ -28,7 +28,7 @@ pub const WINDOW: iced::Size = iced::Size::new(1000.0, 1330.0);
 /// How wide the left menu of the page is drawn.
 pub const NESTED_WIDTH: f32 = 208.0;
 /// How tall the cluster bars of the page are drawn.
-pub const BAR_HEIGHT: f32 = 340.0;
+pub const BAR_HEIGHT: f32 = 380.0;
 
 fn tile(name: &'static str, favourite: bool, status: Status, state: &'static str) -> ClusterTile<Message> {
     ClusterTile {
@@ -39,24 +39,27 @@ fn tile(name: &'static str, favourite: bool, status: Status, state: &'static str
         status,
         state: state.to_string(),
         active: false,
+        protected: false,
+        read_only: false,
         shortcut: None,
         on_press: Message::Pressed(name),
         on_menu: None,
     }
 }
 
-/// Two favourites and two others: one on screen, one renamed, and the
-/// connection states.
+/// Two favourites and two others: one on screen, one renamed and
+/// protected, one read-only, and the connection states.
 pub fn few_tiles() -> Vec<ClusterTile<Message>> {
     vec![
         ClusterTile { active: true, ..tile("lab-dev", true, Status::Ok, "Connected") },
         ClusterTile {
             name: "Production".to_string(),
             short: Some("P1".to_string()),
+            protected: true,
             ..tile("gke_project_europe-west1_main", true, Status::Inactive, "Not connected")
         },
         tile("staging", false, Status::Progress, "Connecting"),
-        tile("edge-berlin", false, Status::Error, "Unreachable"),
+        ClusterTile { read_only: true, ..tile("edge-berlin", false, Status::Error, "Unreachable") },
     ]
 }
 
@@ -353,6 +356,9 @@ impl Foundation {
         let actions = ClusterBarActions {
             on_home: Message::Pressed("Clusters"),
             home_active: false,
+            on_fleet: Some(Message::Pressed("Fleet")),
+            fleet_active: false,
+            fleet_shortcut: Some("Ctrl+Shift+F".to_string()),
             on_add: Some(Message::Pressed("Add cluster")),
             on_settings: Some(Message::Pressed("Settings")),
             settings_shortcut: Some("Ctrl+,".to_string()),

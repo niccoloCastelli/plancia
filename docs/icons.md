@@ -28,15 +28,16 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (108): the icons of the design system's set, all from the
+Lucide (126): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
 
-Plancia (12): pod, deployment, replica-set, stateful-set, daemon-set, job,
+Plancia (13): pod, deployment, replica-set, stateful-set, daemon-set, job,
 cron-job, oom-killed, drain, window-restore, zoom-reset (the magnifier of
-Lucide's zoom icons with a 1 in the lens), and star-filled (Lucide's star path
-with a fill).
+Lucide's zoom icons with a 1 in the lens), star-filled (Lucide's star path
+with a fill), and gateway (an archway on two feet with an arrow passing
+through).
 
 The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
 `plancia-mark-16-on-light.svg` for light ones, the application icons
@@ -191,6 +192,7 @@ Every name in the mapping below is bundled.
 | Import kubeconfig | import |
 | Quit | log-out |
 | Clusters (View menu) | boxes |
+| Fleet (cluster bar, View menu, command palette) | heart-pulse |
 | About | info |
 | Close cluster | unplug |
 | Open cluster | plug-zap |
@@ -203,6 +205,9 @@ Every name in the mapping below is bundled.
 | Tile menu: Move down | arrow-down |
 | Tile menu: Rename | pencil |
 | Tile menu: Settings | settings |
+| The corner of a protected cluster's tile (the tick of shield-check fills in at that size) | shield |
+| Tile menu: Protected; the Protected badge of the title bar; the name field of a confirmation | shield-check |
+| Tile menu: Read-only; the corner of a read-only cluster's tile, also when it is protected too; the Read-only badge of the title bar; the note beside disabled commands | lock |
 | Tile menu: Remove, after the separator, in danger-text | trash-2 |
 | EndpointSlice | route |
 | PodDisruptionBudget | shield-check |
@@ -230,6 +235,51 @@ Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain uses
 `drain`, drawn for Plancia: a node open at the bottom with an arrow
 carrying its contents out.
 
+### Flux, cert-manager, Gateway API and autoscalers
+
+These sections came after 1.0, and their icons with them: eighteen from
+Lucide and `gateway`, drawn for Plancia. A listener of a Gateway, a line
+of the tree that is a part of its Gateway and not an object, has no icon,
+as the rows of a list have none; `ear`, bundled for it at first, was
+dropped again after the design review.
+
+| Use | Icon |
+|---|---|
+| Flux section | waves |
+| Kustomization | blocks |
+| HelmRelease | ship-wheel |
+| GitRepository | git-branch |
+| OCIRepository | package |
+| HelmRepository | library |
+| HelmChart | file-stack |
+| Bucket | archive |
+| ImageRepository, ImagePolicy, ImageUpdateAutomation | package-search |
+| Alert | bell |
+| Provider | send |
+| Receiver | webhook |
+| Reconcile, Reconcile with source | refresh-cw |
+| cert-manager section, Certificate | award |
+| CertificateRequest | file-badge |
+| Order | clipboard-list |
+| Challenge | flag |
+| Issuer, ClusterIssuer | stamp |
+| Renew a certificate | calendar-sync |
+| Gateway API section, Gateway | gateway |
+| GatewayClass | signpost |
+| HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute | split |
+| ReferenceGrant | ticket |
+| Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
+| TriggerAuthentication, ClusterTriggerAuthentication | key-square |
+
+### The log viewer (after 1.0)
+
+The controls of a log are words, as they were (Follow, Previous, Times,
+Wrap), so the new ones are too: Searches, Range, JSON, Fields, Highlights.
+Icons from the set: `download` saves the lines to a file, `trash-2`
+removes a highlight or a saved search, `plus` adds a highlight, `x` closes
+the column and takes a filter off, `chevron-right` and `chevron-down` open
+and close the values of a field.
+
 ### Port forwards
 
 The Port forwards entry of the Network group and its empty state use
@@ -242,8 +292,13 @@ the set for it.
 
 ## Gaps
 
-No use in the app is without an icon in the set any more: the stand-ins
-(`minimize-2`, the hand-drawn `clusters` and outline star) are gone.
+No use in the app is without an icon in the set: the stand-ins the
+integrations started with, and the earlier ones (`minimize-2`, the
+hand-drawn `clusters` and outline star), are gone.
+
+Asked of the design system, not drawn here: `bookmark` for saved searches
+and `highlighter` for highlights, should the controls of a log become
+icons. Until then both are the words Searches and Highlights.
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

@@ -47,7 +47,9 @@ impl Related {
             // Owners are found by metadata alone: nothing of a Secret or
             // a ConfigMap but its name and owners is ever asked for.
             let metadata_only = needed.is("", "Secret") || needed.is("", "ConfigMap");
-            let query = Query::new(needed, namespace.map(str::to_string), metadata_only);
+            // What attaches itself from any namespace is looked for in all.
+            let within = namespace.filter(|_| !related::spans(kind, &needed));
+            let query = Query::new(needed, within.map(str::to_string), metadata_only);
             related.handles.push(store.subscribe(query.clone()));
             let (objects, status) = store.snapshot(&query).unwrap_or((Vec::new(), WatchStatus::Loading));
             let objects = objects.into_iter().map(|object| (ObjKey::of(&object), object)).collect();

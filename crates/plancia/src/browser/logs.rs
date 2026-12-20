@@ -1,8 +1,18 @@
 //! The logs of a tab of the dock: the lines read so far from one
 //! container or from every container under a workload, what of them
 //! shows, and how the view follows them.
+//!
+//! What shows is decided by the search (plain text or an expression),
+//! by the range of time the log is read for, and, when the lines are
+//! read as JSON, by the values of their fields. How a line shows is its
+//! text, or its fields written out, with the highlights over it.
 
-use plancia_core::{LogLine, LogOptions, ObjKey};
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
+use plancia_core::logs::{export, json};
+use plancia_core::{FieldFilter, Highlight, LogLine, LogOptions, LogRange, Marker, ObjKey, Pattern, SavedSearch};
+use plancia_ui::ColorToken as T;
 
 /// The most lines kept; the oldest go when there are more.
 pub const MAX_LINES: usize = 10_000;
@@ -15,6 +25,105 @@ pub const AUTO_SCROLL_EVERY: u64 = 30;
 pub const AUTO_SCROLL_STEP: f32 = 6.0;
 /// The most containers read together.
 pub const MAX_SOURCES: usize = 20;
+/// The most highlights kept.
+pub const MAX_HIGHLIGHTS: usize = 20;
+
+/// What the column beside the lines holds, when it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    /// The range of time the log is read for.
+    Range,
+    /// The fields of the JSON lines, and the filters on their values.
+    Fields,
+    /// The rules that colour lines and texts.
+    Highlights,
+    /// The searches kept under a name.
+    Searches,
+}
+
+impl Panel {
+    pub fn title(self) -> &'static str {
+        match self {
+            Panel::Range => "Range",
+            Panel::Fields => "Fields",
+            Panel::Highlights => "Highlights",
+            Panel::Searches => "Saved searches",
+        }
+    }
+}
+
+/// A change to the highlights, which are the app's: every log has the
+/// same ones.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HighlightEdit {
+    /// A new rule at the end, of the next colour.
+    Add,
+    Remove(usize),
+    Pattern(usize, String),
+    /// The next colour for this rule.
+    Colour(usize),
+    /// Whether the rule colours the whole line.
+    Line(usize, bool),
+}
+
+impl HighlightEdit {
+    /// Change the rules. Returns `false` if nothing changed.
+    pub fn apply(self, rules: &mut Vec<Highlight>) -> bool {
+        match self {
+            HighlightEdit::Add => {
+                if rules.len() >= MAX_HIGHLIGHTS {
+                    return false;
+                }
+                // The colour after the last rule's, so two rules in a
+                // row are told apart.
+                let colour = rules.last().map(|rule| rule.colour.next()).unwrap_or_default();
+                rules.push(Highlight { colour, ..Highlight::default() });
+                true
+            }
+            HighlightEdit::Remove(at) => {
+                if at >= rules.len() {
+                    return false;
+                }
+                rules.remove(at);
+                true
+            }
+            HighlightEdit::Pattern(at, pattern) => match rules.get_mut(at) {
+                Some(rule) if rule.pattern != pattern => {
+                    rule.pattern = pattern;
+                    true
+                }
+                _ => false,
+            },
+            HighlightEdit::Colour(at) => match rules.get_mut(at) {
+                Some(rule) => {
+                    rule.colour = rule.colour.next();
+                    true
+                }
+                None => false,
+            },
+            HighlightEdit::Line(at, line) => match rules.get_mut(at) {
+                Some(rule) if rule.line != line => {
+                    rule.line = line;
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+/// The soft colour a highlight puts under what it finds.
+pub fn ground(colour: plancia_core::Colour) -> T {
+    use plancia_core::Colour;
+    match colour {
+        Colour::Yellow => T::WarningSoft,
+        Colour::Red => T::DangerSoft,
+        Colour::Green => T::SuccessSoft,
+        Colour::Blue => T::InfoSoft,
+        Colour::Ember => T::AccentSoft,
+        Colour::Grey => T::NeutralSoft,
+    }
+}
 
 /// A container whose log is read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -59,6 +168,37 @@ pub enum Event {
     SelectAll,
     /// Copy the selected text.
     CopySelection,
+    /// Open this column beside the lines, or close it if it is open.
+    Panel(Panel),
+    ClosePanel,
+    /// Read the log for this range.
+    Range(LogRange),
+    /// What is typed as the start and the end of a range.
+    RangeFrom(String),
+    RangeTo(String),
+    /// Read the log between the two moments typed.
+    RangeApply,
+    /// Read the lines that are JSON objects as fields, or not.
+    Json(bool),
+    /// Show or hide a field in the lines.
+    FieldShown(String, bool),
+    /// Open or close the values of a field in the column.
+    FieldOpen(String),
+    /// Put a filter on a value of a field, or take it off.
+    Filter(FieldFilter),
+    ClearFilters,
+    /// What is typed as the name of the search to save.
+    SearchName(String),
+    /// Keep the search and the filters under the name typed.
+    SaveSearch,
+    /// Search as a saved search does.
+    ApplySearch(SavedSearch),
+    /// Forget the saved search of this name.
+    RemoveSearch(String),
+    /// Change the highlights.
+    Highlight(HighlightEdit),
+    /// Write the lines that show to a file.
+    Export,
 }
 
 /// A place in the text: a line, by its index among the lines read, and a
@@ -96,6 +236,32 @@ pub struct Logs {
     /// The length of the longest shown line, with its time and source.
     pub longest: usize,
     pub search: String,
+    /// The search, ready to be looked for; none while nothing is typed
+    /// or what is typed cannot be used.
+    pattern: Option<Pattern>,
+    /// Why the search cannot be used, when it cannot.
+    pub search_error: Option<String>,
+    /// The part of the log that is read.
+    pub range: LogRange,
+    /// The start and the end of a range as they are typed, and what is
+    /// wrong with them.
+    pub range_from: String,
+    pub range_to: String,
+    pub range_error: Option<String>,
+    /// Lines that are JSON objects show as their fields.
+    pub json: bool,
+    /// The fields left out of the lines.
+    pub hidden: BTreeSet<String>,
+    /// The values lines must have in their fields to show.
+    pub filters: Vec<FieldFilter>,
+    /// The fields of the lines read, counted while `json` is on.
+    pub fields: json::Fields,
+    /// The fields whose values are listed in the column.
+    pub opened: BTreeSet<String>,
+    /// The column beside the lines, when one is open.
+    pub panel: Option<Panel>,
+    /// The name typed for the search to save.
+    pub search_name: String,
     /// Keep the end of the log in view as lines arrive.
     pub follow: bool,
     pub previous: bool,
@@ -130,6 +296,19 @@ impl Logs {
             shown: Vec::new(),
             longest: 0,
             search: String::new(),
+            pattern: None,
+            search_error: None,
+            range: LogRange::default(),
+            range_from: String::new(),
+            range_to: String::new(),
+            range_error: None,
+            json: false,
+            hidden: BTreeSet::new(),
+            filters: Vec::new(),
+            fields: json::Fields::default(),
+            opened: BTreeSet::new(),
+            panel: None,
+            search_name: String::new(),
             follow: true,
             previous: false,
             timestamps: true,
@@ -147,7 +326,7 @@ impl Logs {
 
     /// What to ask the cluster for.
     pub fn options(&self) -> LogOptions {
-        LogOptions { previous: self.previous, ..LogOptions::default() }
+        LogOptions { previous: self.previous, range: self.range.clone(), ..LogOptions::default() }
     }
 
     /// Start over: the streams are opened again.
@@ -156,6 +335,7 @@ impl Logs {
         self.lines.clear();
         self.shown.clear();
         self.longest = 0;
+        self.fields = json::Fields::default();
         self.ended = false;
         self.failures.clear();
         self.offset = 0.0;
@@ -183,8 +363,39 @@ impl Logs {
             .then(|| (f32::from(across) * AUTO_SCROLL_STEP, f32::from(down) * AUTO_SCROLL_STEP))
     }
 
-    fn matches(&self, line: &LogLine) -> bool {
-        self.search.is_empty() || line.text.to_lowercase().contains(&self.search.to_lowercase())
+    /// Whether a line shows: the search finds something in its text
+    /// and, while lines are read as JSON, its fields pass the filters.
+    fn admits(&self, line: &LogLine, fields: Option<&[(String, String)]>) -> bool {
+        self.pattern.as_ref().is_none_or(|pattern| pattern.is_match(&line.text))
+            && (!self.json || json::passes(fields, &self.filters))
+    }
+
+    /// The field filters that are in force: none while the lines are
+    /// not read as JSON.
+    pub fn active_filters(&self) -> &[FieldFilter] {
+        if self.json { &self.filters } else { &[] }
+    }
+
+    /// Take a line that was read into what shows and, with `count`,
+    /// into the count of the fields. A line the search leaves out is
+    /// not read as JSON unless it is to be counted.
+    fn admit(&mut self, at: usize, count: bool) {
+        let (source, line) = &self.lines[at];
+        let found = self.pattern.as_ref().is_none_or(|pattern| pattern.is_match(&line.text));
+        let fields = if self.json && (found || count) { json::fields(&line.text) } else { None };
+        if count && let Some(fields) = &fields {
+            self.fields.add(fields);
+        }
+        if !found || !self.admits(line, fields.as_deref()) {
+            return;
+        }
+        let text = match &fields {
+            Some(fields) => json::pretty(fields, &self.hidden).text.chars().count(),
+            None => line.text.chars().count(),
+        };
+        let width = self.width(*source, text);
+        self.shown.push(at as u32);
+        self.longest = self.longest.max(width);
     }
 
     /// The name a source goes by before its lines: the pod, and the
@@ -203,9 +414,11 @@ impl Logs {
         })
     }
 
-    fn width(&self, source: u16, line: &LogLine) -> usize {
+    /// How many characters a line of `text` characters takes with its
+    /// time and its source.
+    fn width(&self, source: u16, text: usize) -> usize {
         let label = self.label(source).map_or(0, |label| label.chars().count() + 1);
-        line.text.chars().count() + label + if self.timestamps { 9 } else { 0 }
+        text + label + if self.timestamps { 9 } else { 0 }
     }
 
     /// Take in what arrived. Items of an earlier generation are ignored
@@ -214,11 +427,8 @@ impl Logs {
         for item in items {
             match item {
                 Item::Line(source, line) => {
-                    if self.matches(&line) {
-                        self.shown.push(self.lines.len() as u32);
-                        self.longest = self.longest.max(self.width(source, &line));
-                    }
                     self.lines.push((source, line));
+                    self.admit(self.lines.len() - 1, true);
                 }
                 Item::Failed(error) => {
                     if !self.failures.contains(&error) {
@@ -230,7 +440,7 @@ impl Logs {
         }
         if self.lines.len() > MAX_LINES {
             self.lines.drain(..DROP);
-            self.refilter();
+            self.refilter(true);
             // The selection moves up with its lines; what of it was in
             // the lines that went is gone.
             let shift = |mark: Mark| match mark.line.checked_sub(DROP as u32) {
@@ -249,15 +459,29 @@ impl Logs {
         }
     }
 
-    fn refilter(&mut self) {
-        self.shown = (0..self.lines.len() as u32).filter(|&at| self.matches(&self.lines[at as usize].1)).collect();
-        self.longest = self
-            .shown
-            .iter()
-            .map(|&at| &self.lines[at as usize])
-            .map(|(source, line)| self.width(*source, line))
-            .max()
-            .unwrap_or(0);
+    /// Work out again what shows. With `count` the fields are counted
+    /// again too: the lines read changed, or how they are read did.
+    fn refilter(&mut self, count: bool) {
+        self.shown.clear();
+        self.longest = 0;
+        if count {
+            self.fields = json::Fields::default();
+        }
+        for at in 0..self.lines.len() {
+            self.admit(at, count);
+        }
+    }
+
+    /// The text of a line as it shows: its fields written out when it
+    /// is a JSON object and lines are read so, else what was written.
+    fn written<'a>(&self, line: &'a LogLine) -> (Cow<'a, str>, Option<json::Pretty>) {
+        match self.json.then(|| json::fields(&line.text)).flatten() {
+            Some(fields) => {
+                let pretty = json::pretty(&fields, &self.hidden);
+                (Cow::Owned(pretty.text.clone()), Some(pretty))
+            }
+            None => (Cow::Borrowed(&line.text), None),
+        }
     }
 
     /// How many lines show, and how many were read.
@@ -275,14 +499,50 @@ impl Logs {
     }
 
     /// The shown line at a position as the view draws it: its time of
-    /// day when times show, its source when several are read, its text.
-    pub fn shown(&self, position: usize) -> Option<plancia_ui::log::Line<'_>> {
+    /// day when times show, its source when several are read, its text,
+    /// with the level and the names of the fields of a JSON line in
+    /// their colours and what `marker` highlights on its ground.
+    pub fn shown(&self, position: usize, marker: &Marker) -> Option<plancia_ui::log::Line<'_>> {
+        use plancia_ui::log::Mark;
         let (source, line) = self.line(position)?;
+        let (text, pretty) = self.written(line);
+        let mut marks = Vec::new();
+        let mut ground = None;
+        if !marker.is_empty() {
+            // A highlight comes before the colours of the fields, so
+            // its ground is the one that shows.
+            let found = marker.marks(&text);
+            ground = found.line.map(self::ground);
+            marks.extend(found.texts.into_iter().map(|(range, colour)| Mark {
+                range,
+                color: None,
+                ground: Some(self::ground(colour)),
+            }));
+        }
+        if let Some(pretty) = pretty {
+            if let Some((range, severity)) = pretty.level {
+                let color = match severity {
+                    json::Severity::Error => Some(T::DangerText),
+                    json::Severity::Warning => Some(T::Warning),
+                    json::Severity::Info => None,
+                    json::Severity::Debug => Some(T::TextMuted),
+                };
+                marks.push(Mark { range, color, ground: None });
+            }
+            marks.extend(pretty.keys.into_iter().map(|range| Mark { range, color: Some(T::SyntaxKey), ground: None }));
+        }
         Some(plancia_ui::log::Line {
             clock: self.timestamps.then(|| line.clock()).filter(|clock| !clock.is_empty()),
-            source: self.label(*source).map(std::borrow::Cow::Owned),
-            text: &line.text,
+            source: self.label(*source).map(Cow::Owned),
+            text,
+            marks,
+            ground,
         })
+    }
+
+    /// The shown line at a position as it reads: time, source and text.
+    fn whole(&self, position: usize) -> Option<String> {
+        self.shown(position, &Marker::default()).map(|shown| shown.whole())
     }
 
     /// The selected bytes of the shown line at a position, if any.
@@ -310,7 +570,7 @@ impl Logs {
             if at > last.line {
                 break;
             }
-            let whole = self.shown(position)?.whole();
+            let whole = self.whole(position)?;
             let start = if at == first.line { plancia_ui::log::floor_boundary(&whole, first.offset) } else { 0 };
             let end = if at == last.line { plancia_ui::log::floor_boundary(&whole, last.offset) } else { whole.len() };
             if position > from {
@@ -325,7 +585,7 @@ impl Logs {
     fn pick(&mut self, pick: plancia_ui::log::Pick) {
         use plancia_ui::log::PickKind;
         let Some(&line) = self.shown.get(pick.line) else { return };
-        let whole = self.shown(pick.line).map(|shown| shown.whole()).unwrap_or_default();
+        let whole = self.whole(pick.line).unwrap_or_default();
         let mark = Mark { line, offset: plancia_ui::log::floor_boundary(&whole, pick.offset) };
         match pick.kind {
             PickKind::Press => {
@@ -373,6 +633,84 @@ impl Logs {
         text
     }
 
+    /// Write the lines that show to `out`: each with its whole
+    /// timestamp, where it comes from and its text as the container
+    /// wrote it. Returns how many were written.
+    pub fn export(&self, out: &mut impl std::io::Write, format: export::Format) -> std::io::Result<usize> {
+        let labels: Vec<Option<String>> = (0..self.sources.len()).map(|source| self.label(source as u16)).collect();
+        let rows = self.shown.iter().filter_map(|&at| {
+            let (source, line) = &self.lines[at as usize];
+            let from = self.sources.get(*source as usize)?;
+            Some(export::Row {
+                time: &line.time,
+                namespace: from.pod.namespace.as_deref(),
+                pod: &from.pod.name,
+                container: &from.container,
+                label: labels.get(*source as usize).and_then(|label| label.as_deref()),
+                text: &line.text,
+            })
+        });
+        export::write(out, format, rows)
+    }
+
+    /// The search and the filters as a search to keep, under the name
+    /// typed or, without one, under what the search looks for.
+    pub fn search_to_save(&self) -> Option<SavedSearch> {
+        let search =
+            SavedSearch { name: String::new(), text: self.search.clone(), filters: self.active_filters().to_vec() };
+        if search.text.is_empty() && search.filters.is_empty() {
+            return None;
+        }
+        let name = match self.search_name.trim() {
+            "" => search.summary(),
+            name => name.to_string(),
+        };
+        Some(SavedSearch { name, ..search })
+    }
+
+    /// Take what is typed in the search field as the search.
+    fn set_search(&mut self, search: String) {
+        (self.pattern, self.search_error) = match Pattern::parse(&search) {
+            Ok(pattern) => (pattern, None),
+            Err(error) => (None, Some(error)),
+        };
+        self.search = search;
+    }
+
+    /// Read the log again for a range. A range that goes on is followed
+    /// from its end, as a log is when it opens; one with an end starts
+    /// at its first line.
+    fn set_range(&mut self, range: LogRange) {
+        self.follow = !range.is_closed();
+        self.range = range;
+        self.restart();
+    }
+
+    /// Read the log between the two moments typed, if they can be read.
+    fn apply_range(&mut self, today: &str) -> bool {
+        let read = |typed: &str| match typed.trim() {
+            "" => Ok(None),
+            typed => plancia_core::logs::moment(typed, today).map(Some),
+        };
+        let range = match (read(&self.range_from), read(&self.range_to)) {
+            (Ok(None), Ok(None)) => Err("Give a start, an end, or both.".to_string()),
+            (Ok(Some(from)), Ok(Some(to))) if from > to => Err("The end is before the start.".to_string()),
+            (Ok(from), Ok(to)) => Ok(LogRange::Between { from, to }),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        };
+        match range {
+            Ok(range) => {
+                self.range_error = None;
+                self.set_range(range);
+                true
+            }
+            Err(error) => {
+                self.range_error = Some(error);
+                false
+            }
+        }
+    }
+
     /// Apply what the user did. Returns whether the view should be taken
     /// to the end of the log now.
     pub fn update(&mut self, event: Event) -> bool {
@@ -397,7 +735,7 @@ impl Logs {
             // does not outlive a change of what shows.
             Event::Timestamps(timestamps) => {
                 self.timestamps = timestamps;
-                self.refilter();
+                self.refilter(false);
                 self.unselect();
                 false
             }
@@ -406,11 +744,102 @@ impl Logs {
                 self.follow
             }
             Event::Search(search) => {
-                self.search = search;
-                self.refilter();
+                self.set_search(search);
+                self.refilter(false);
                 self.unselect();
                 self.follow
             }
+            Event::Panel(panel) => {
+                self.panel = if self.panel == Some(panel) { None } else { Some(panel) };
+                // The fields are those of lines read as JSON.
+                if self.panel == Some(Panel::Fields) && !self.json {
+                    return self.update(Event::Json(true));
+                }
+                false
+            }
+            Event::ClosePanel => {
+                self.panel = None;
+                false
+            }
+            Event::Range(range) => {
+                self.range_error = None;
+                if self.range == range {
+                    return false;
+                }
+                self.set_range(range);
+                self.follow
+            }
+            Event::RangeFrom(typed) => {
+                self.range_from = typed;
+                self.range_error = None;
+                false
+            }
+            Event::RangeTo(typed) => {
+                self.range_to = typed;
+                self.range_error = None;
+                false
+            }
+            Event::RangeApply => self.apply_range(&plancia_core::logs::today()) && self.follow,
+            // What shows changes with how lines are read: a selection
+            // does not outlive it.
+            Event::Json(json) => {
+                self.json = json;
+                self.refilter(true);
+                self.unselect();
+                self.follow
+            }
+            Event::FieldShown(field, shown) => {
+                if shown {
+                    self.hidden.remove(&field);
+                } else {
+                    self.hidden.insert(field);
+                }
+                self.refilter(false);
+                self.unselect();
+                false
+            }
+            Event::FieldOpen(field) => {
+                if !self.opened.remove(&field) {
+                    self.opened.insert(field);
+                }
+                false
+            }
+            Event::Filter(filter) => {
+                match self.filters.iter().position(|other| *other == filter) {
+                    Some(at) => {
+                        self.filters.remove(at);
+                    }
+                    None => self.filters.push(filter),
+                }
+                // A filter is one on lines read as JSON.
+                let counted = self.json;
+                self.json = true;
+                self.refilter(!counted);
+                self.unselect();
+                self.follow
+            }
+            Event::ClearFilters => {
+                self.filters.clear();
+                self.refilter(false);
+                self.unselect();
+                self.follow
+            }
+            Event::SearchName(name) => {
+                self.search_name = name;
+                false
+            }
+            Event::ApplySearch(saved) => {
+                self.set_search(saved.text);
+                // A search with filters is one of lines read as JSON.
+                let counted = self.json;
+                self.json |= !saved.filters.is_empty();
+                self.filters = saved.filters;
+                self.refilter(self.json != counted);
+                self.unselect();
+                self.follow
+            }
+            // These are the dock's and the app's to do.
+            Event::SaveSearch | Event::RemoveSearch(_) | Event::Highlight(_) | Event::Export => false,
             Event::Copy | Event::CopySelection => false,
             Event::Pick(pick) => {
                 self.pick(pick);
@@ -589,6 +1018,323 @@ mod tests {
         let text = logs.selected_text().unwrap();
         assert!(text.starts_with(&logs.line(0).unwrap().1.text) && text.ends_with(&kept[..4]), "{text}");
         assert_eq!(text.lines().count(), 2);
+    }
+
+    const JSON_LINES: [&str; 5] = [
+        r#"{"ts":"2026-12-01T10:00:00Z","level":"info","msg":"listening","port":8080}"#,
+        r#"{"level":"warn","msg":"slow request","path":"/cart","took":1.5}"#,
+        "plain text, not JSON",
+        r#"{"level":"error","msg":"request failed","path":"/pay","http":{"status":502}}"#,
+        r#"{"level":"info","msg":"request done","path":"/cart","http":{"status":200}}"#,
+    ];
+
+    fn json_log() -> Logs {
+        let mut logs = Logs::new(vec![source("web-a", "main")]);
+        logs.update(Event::Timestamps(false));
+        logs.receive(JSON_LINES.map(|text| Item::Line(0, line(text))).into());
+        logs
+    }
+
+    fn texts(logs: &Logs) -> Vec<String> {
+        (0..logs.len()).map(|at| logs.shown(at, &Marker::default()).unwrap().text.into_owned()).collect()
+    }
+
+    fn filter(field: &str, value: &str) -> FieldFilter {
+        FieldFilter { field: field.into(), value: value.into() }
+    }
+
+    #[test]
+    fn the_search_is_plain_text_or_an_expression() {
+        let mut logs = json_log();
+        // Plain text, whatever its case.
+        logs.update(Event::Search("REQUEST".into()));
+        assert_eq!(logs.len(), 3);
+        // An expression between slashes.
+        logs.update(Event::Search("/\"status\":5\\d\\d/".into()));
+        assert_eq!((logs.len(), logs.search_error.clone()), (1, None));
+        assert!(logs.line(0).unwrap().1.text.contains("request failed"));
+        // One that cannot be used says why and hides nothing.
+        logs.update(Event::Search("/(/".into()));
+        assert_eq!(logs.len(), 5);
+        assert!(logs.search_error.as_deref().is_some_and(|error| error.starts_with("The expression cannot be used")));
+        // Lines that arrive are searched with it once it is right again.
+        logs.update(Event::Search("/^plain/".into()));
+        assert_eq!((logs.len(), logs.search_error.clone()), (1, None));
+        logs.receive(vec![Item::Line(0, line("plain again")), Item::Line(0, line("not plain"))]);
+        assert_eq!(logs.len(), 2);
+    }
+
+    #[test]
+    fn a_range_is_chosen_or_typed_and_reads_the_log_again() {
+        let mut logs = json_log();
+        assert_eq!(logs.options().range, LogRange::Tail(500));
+        // A ready-made range: the log starts over, as another generation.
+        logs.update(Event::Range(LogRange::Last(900)));
+        assert_eq!((logs.total(), logs.generation, logs.options().range), (0, 1, LogRange::Last(900)));
+        // The same again reads nothing again.
+        logs.update(Event::Range(LogRange::Last(900)));
+        assert_eq!(logs.generation, 1);
+
+        // Typed: nothing, a moment that cannot be read, an end before the start.
+        assert!(!logs.apply_range("2026-12-01"));
+        assert_eq!(logs.range_error.as_deref(), Some("Give a start, an end, or both."));
+        logs.update(Event::RangeFrom("soon".into()));
+        assert_eq!(logs.range_error, None, "typing takes the complaint away");
+        assert!(!logs.apply_range("2026-12-01"));
+        assert!(logs.range_error.as_deref().is_some_and(|error| error.starts_with("Write a time as")));
+        logs.update(Event::RangeFrom("10:30".into()));
+        logs.update(Event::RangeTo("10:00".into()));
+        assert!(!logs.apply_range("2026-12-01"));
+        assert_eq!(logs.range_error.as_deref(), Some("The end is before the start."));
+        assert_eq!((logs.generation, logs.options().range), (1, LogRange::Last(900)), "nothing was read again");
+
+        // A time alone is of today; a day can be said.
+        logs.update(Event::RangeFrom("2026-11-30 23:00".into()));
+        logs.update(Event::RangeTo("10:00".into()));
+        assert!(logs.apply_range("2026-12-01"));
+        let between =
+            LogRange::Between { from: Some("2026-11-30T23:00:00Z".into()), to: Some("2026-12-01T10:00:00Z".into()) };
+        assert_eq!((logs.generation, logs.options().range, logs.range_error.clone()), (2, between, None));
+        assert!(!logs.follow, "a range with an end starts at its first line");
+        // Without an end the log goes on.
+        logs.update(Event::RangeTo(" ".into()));
+        assert!(logs.apply_range("2026-12-01"));
+        assert_eq!(logs.range, LogRange::Between { from: Some("2026-11-30T23:00:00Z".into()), to: None });
+        assert!(logs.follow, "one that goes on is followed");
+        // The previous run keeps the range.
+        logs.update(Event::Previous(true));
+        assert_eq!(logs.options().range, logs.range);
+        assert!(logs.options().previous);
+    }
+
+    #[test]
+    fn json_lines_show_as_fields_and_are_filtered_by_them() {
+        let mut logs = json_log();
+        assert!(!logs.json && logs.fields.is_empty());
+        assert_eq!(texts(&logs)[0], JSON_LINES[0], "as written until asked");
+
+        // Opening the fields reads the lines as JSON.
+        logs.update(Event::Panel(Panel::Fields));
+        assert!(logs.json && logs.panel == Some(Panel::Fields));
+        assert_eq!(
+            texts(&logs),
+            [
+                "INFO listening port=8080",
+                "WARN slow request path=/cart took=1.5",
+                "plain text, not JSON",
+                "ERROR request failed path=/pay http.status=502",
+                "INFO request done path=/cart http.status=200",
+            ]
+        );
+        assert_eq!(logs.fields.lines, 4);
+        let counted: Vec<(&str, u32)> = logs.fields.list().iter().map(|(name, field)| (*name, field.count)).collect();
+        assert_eq!(
+            counted,
+            [("level", 4), ("msg", 4), ("path", 3), ("http.status", 2), ("port", 1), ("took", 1), ("ts", 1)]
+        );
+        // The longest line is measured as it shows, not as it was written.
+        assert_eq!(logs.longest, "ERROR request failed path=/pay http.status=502".len());
+
+        // The level and the names of the fields have their colours.
+        let shown = logs.shown(3, &Marker::default()).unwrap();
+        let marked: Vec<(&str, Option<T>)> =
+            shown.marks.iter().map(|mark| (&shown.text[mark.range.clone()], mark.color)).collect();
+        assert_eq!(
+            marked,
+            [("ERROR", Some(T::DangerText)), ("path=", Some(T::SyntaxKey)), ("http.status=", Some(T::SyntaxKey))]
+        );
+        let warn = logs.shown(1, &Marker::default()).unwrap();
+        assert_eq!(warn.marks[0].color, Some(T::Warning));
+
+        // A hidden field is left out of the lines; it is still counted.
+        logs.update(Event::FieldShown("path".into(), false));
+        assert_eq!(texts(&logs)[1], "WARN slow request took=1.5");
+        assert_eq!(logs.fields.get("path").unwrap().count, 3);
+        logs.update(Event::FieldShown("path".into(), true));
+        assert_eq!(texts(&logs)[1], "WARN slow request path=/cart took=1.5");
+        // The values of a field open and close.
+        logs.update(Event::FieldOpen("level".into()));
+        assert!(logs.opened.contains("level"));
+        logs.update(Event::FieldOpen("level".into()));
+        assert!(logs.opened.is_empty());
+
+        // A filter on a value; a second value of the field is an
+        // alternative, another field must match too.
+        logs.update(Event::Filter(filter("path", "/cart")));
+        assert_eq!(
+            texts(&logs),
+            ["WARN slow request path=/cart took=1.5", "INFO request done path=/cart http.status=200"]
+        );
+        logs.update(Event::Filter(filter("path", "/pay")));
+        assert_eq!(logs.len(), 3);
+        logs.update(Event::Filter(filter("level", "error")));
+        assert_eq!(texts(&logs), ["ERROR request failed path=/pay http.status=502"]);
+        assert_eq!(logs.fields.lines, 4, "the fields are counted over every line read");
+        // Lines that arrive are read and filtered the same way.
+        logs.receive(vec![
+            Item::Line(0, line(r#"{"level":"error","msg":"again","path":"/cart"}"#)),
+            Item::Line(0, line(r#"{"level":"debug","msg":"noise","path":"/cart"}"#)),
+        ]);
+        assert_eq!((logs.len(), logs.fields.lines), (2, 6));
+        // The search and the filters work together.
+        logs.update(Event::Search("again".into()));
+        assert_eq!(texts(&logs), ["ERROR again path=/cart"]);
+        logs.update(Event::Search(String::new()));
+        // Pressing a filter again takes it off; all can go at once.
+        logs.update(Event::Filter(filter("level", "error")));
+        assert_eq!(logs.len(), 5);
+        logs.update(Event::ClearFilters);
+        assert_eq!((logs.len(), logs.filters.len()), (7, 0));
+
+        // Not read as JSON, the filters are not in force and the lines
+        // are as written; they are again when it is turned back on.
+        logs.update(Event::Filter(filter("level", "warn")));
+        assert_eq!(logs.len(), 1);
+        logs.update(Event::Json(false));
+        assert_eq!((logs.len(), logs.active_filters().len()), (7, 0));
+        assert_eq!(texts(&logs)[0], JSON_LINES[0]);
+        logs.update(Event::Json(true));
+        assert_eq!(logs.len(), 1);
+        // A selection does not outlive a change of how lines show.
+        logs.update(Event::SelectAll);
+        assert!(logs.selection.is_some());
+        logs.update(Event::Json(false));
+        assert_eq!(logs.selection, None);
+        // The column closes on its own button, or on the one that opened it.
+        logs.update(Event::ClosePanel);
+        assert_eq!(logs.panel, None);
+        logs.update(Event::Panel(Panel::Range));
+        logs.update(Event::Panel(Panel::Highlights));
+        assert_eq!(logs.panel, Some(Panel::Highlights));
+        logs.update(Event::Panel(Panel::Highlights));
+        assert_eq!(logs.panel, None);
+        // The fields are counted from the start when the log is read again.
+        logs.update(Event::Json(true));
+        logs.update(Event::Previous(true));
+        assert!(logs.fields.is_empty());
+    }
+
+    #[test]
+    fn highlights_colour_what_they_find_in_the_line_as_it_shows() {
+        use plancia_core::Colour;
+        let mut rules = Vec::new();
+        assert!(HighlightEdit::Add.apply(&mut rules));
+        assert!(HighlightEdit::Pattern(0, "request".into()).apply(&mut rules));
+        assert!(!HighlightEdit::Pattern(0, "request".into()).apply(&mut rules), "the same again changes nothing");
+        assert!(HighlightEdit::Add.apply(&mut rules));
+        assert_eq!(rules[1].colour, Colour::Red, "a new rule takes the next colour");
+        assert!(HighlightEdit::Pattern(1, "/5\\d\\d/".into()).apply(&mut rules));
+        assert!(HighlightEdit::Colour(1).apply(&mut rules));
+        assert!(HighlightEdit::Add.apply(&mut rules));
+        assert!(HighlightEdit::Pattern(2, "error".into()).apply(&mut rules));
+        assert!(HighlightEdit::Line(2, true).apply(&mut rules) && !HighlightEdit::Line(2, true).apply(&mut rules));
+        assert!(HighlightEdit::Add.apply(&mut rules));
+        assert!(HighlightEdit::Remove(3).apply(&mut rules) && !HighlightEdit::Remove(3).apply(&mut rules));
+        assert!(
+            !HighlightEdit::Colour(9).apply(&mut rules) && !HighlightEdit::Pattern(9, "x".into()).apply(&mut rules)
+        );
+        assert_eq!(
+            rules,
+            [
+                Highlight { pattern: "request".into(), colour: Colour::Yellow, line: false },
+                Highlight { pattern: "/5\\d\\d/".into(), colour: Colour::Green, line: false },
+                Highlight { pattern: "error".into(), colour: Colour::Blue, line: true },
+            ]
+        );
+        let marker = Marker::new(&rules);
+
+        // In the line as it was written.
+        let logs = json_log();
+        let shown = logs.shown(3, &marker).unwrap();
+        let found: Vec<(&str, Option<T>)> =
+            shown.marks.iter().map(|mark| (&shown.text[mark.range.clone()], mark.ground)).collect();
+        assert_eq!(found, [("request", Some(T::WarningSoft)), ("502", Some(T::SuccessSoft))]);
+        assert_eq!(shown.ground, Some(T::InfoSoft), "the whole line");
+        assert_eq!(logs.shown(2, &marker).unwrap().ground, None);
+        // In the line as it shows when it is read as JSON: the level is
+        // upper case there, and found whatever its case.
+        let mut logs = json_log();
+        logs.update(Event::Json(true));
+        let shown = logs.shown(3, &marker).unwrap();
+        assert_eq!(shown.text, "ERROR request failed path=/pay http.status=502");
+        let grounds: Vec<&str> = shown
+            .marks
+            .iter()
+            .filter(|mark| mark.ground.is_some())
+            .map(|mark| &shown.text[mark.range.clone()])
+            .collect();
+        assert_eq!((grounds, shown.ground), (vec!["request", "502"], Some(T::InfoSoft)));
+        // There can only be so many rules.
+        let mut many = vec![Highlight::default(); MAX_HIGHLIGHTS];
+        assert!(!HighlightEdit::Add.apply(&mut many));
+        assert_eq!(ground(Colour::Ember), T::AccentSoft);
+    }
+
+    #[test]
+    fn a_search_is_saved_with_its_filters_and_applied_again() {
+        let mut logs = json_log();
+        assert_eq!(logs.search_to_save(), None, "nothing is looked for");
+        logs.update(Event::Search("request".into()));
+        // Without a name it is called by what it looks for.
+        assert_eq!(logs.search_to_save().unwrap().name, "request");
+        logs.update(Event::Json(true));
+        logs.update(Event::Filter(filter("level", "error")));
+        logs.update(Event::SearchName(" Failed requests ".into()));
+        let saved = logs.search_to_save().unwrap();
+        assert_eq!(
+            saved,
+            SavedSearch {
+                name: "Failed requests".into(),
+                text: "request".into(),
+                filters: vec![filter("level", "error")]
+            }
+        );
+        // Filters that are not in force are not saved.
+        logs.update(Event::Json(false));
+        assert!(logs.search_to_save().unwrap().filters.is_empty());
+
+        // Applied to another log: its search, its filters, read as JSON.
+        let mut other = json_log();
+        other.update(Event::Search("something else".into()));
+        other.update(Event::ApplySearch(saved.clone()));
+        assert!(other.json && other.search == "request" && other.filters == saved.filters);
+        assert_eq!(texts(&other), ["ERROR request failed path=/pay http.status=502"]);
+        // One without filters takes them off and leaves how lines show.
+        other.update(Event::ApplySearch(SavedSearch {
+            name: "Slow".into(),
+            text: "/slow|done/".into(),
+            filters: vec![],
+        }));
+        assert!(other.json && other.filters.is_empty());
+        assert_eq!(other.len(), 2);
+    }
+
+    #[test]
+    fn the_lines_that_show_are_written_to_a_file_as_they_were_read() {
+        let mut logs = Logs::new(vec![source("web-a", "main"), source("web-b", "main")]);
+        logs.receive(vec![
+            Item::Line(0, line(r#"{"level":"info","msg":"one"}"#)),
+            Item::Line(1, line("two")),
+            Item::Line(1, LogLine { time: String::new(), text: "three".into() }),
+        ]);
+        logs.update(Event::Json(true));
+        logs.update(Event::Timestamps(false));
+        let mut text = Vec::new();
+        assert_eq!(logs.export(&mut text, export::Format::Text).unwrap(), 3);
+        // Whole timestamps and the text as written, whatever shows.
+        assert_eq!(
+            String::from_utf8(text).unwrap(),
+            "2026-12-01T10:00:00.000Z web-a {\"level\":\"info\",\"msg\":\"one\"}\n2026-12-01T10:00:00.000Z web-b two\nweb-b three\n"
+        );
+        // Only the lines that show.
+        logs.update(Event::Search("t".into()));
+        let mut json = Vec::new();
+        assert_eq!(logs.export(&mut json, export::Format::JsonLines).unwrap(), 2);
+        assert_eq!(
+            String::from_utf8(json).unwrap(),
+            "{\"time\":\"2026-12-01T10:00:00.000Z\",\"namespace\":\"shop\",\"pod\":\"web-b\",\"container\":\"main\",\"text\":\"two\"}\n\
+             {\"namespace\":\"shop\",\"pod\":\"web-b\",\"container\":\"main\",\"text\":\"three\"}\n"
+        );
     }
 
     #[test]

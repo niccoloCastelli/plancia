@@ -10,6 +10,7 @@ use kube::{Client, Config};
 
 use crate::catalog::Catalog;
 use crate::discovery::{self, ApiCatalog, ResourceKind};
+use crate::gate::Gate;
 use crate::kubeconfig::error_chain;
 use crate::object::ObjKey;
 use crate::store::{ResourceStore, StoreOptions};
@@ -56,6 +57,9 @@ pub enum SessionError {
     Api { action: String, code: u16, message: String },
     #[error("could not {action}: {message}")]
     Other { action: String, message: String },
+    /// The user made this cluster read-only in Plancia: nothing was sent.
+    #[error("could not {action}: this cluster is read-only in Plancia, so nothing was changed")]
+    ReadOnly { action: String },
 }
 
 fn detail(message: &str) -> String {
@@ -126,6 +130,8 @@ pub struct ClusterSession {
     pub(crate) client: Client,
     /// The tokio runtime the session was opened on; watches run there.
     pub(crate) runtime: tokio::runtime::Handle,
+    /// What every change asks first; shut for a read-only cluster.
+    pub(crate) gate: Gate,
 }
 
 impl std::fmt::Debug for ClusterSession {
@@ -170,7 +176,7 @@ impl ClusterSession {
             platform: info.platform,
         };
         let runtime = tokio::runtime::Handle::current();
-        Ok(Self { context: context.to_string(), server, version, options, client, runtime })
+        Ok(Self { context: context.to_string(), server, version, options, client, runtime, gate: Gate::default() })
     }
 
     pub fn context(&self) -> &str {
@@ -184,6 +190,19 @@ impl ClusterSession {
 
     pub fn version(&self) -> &ServerVersion {
         &self.version
+    }
+
+    /// The gate the session's changes pass. Clones of the session share
+    /// it, and so does whoever keeps a clone of the gate.
+    pub fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    /// The same session behind this gate: the one the application keeps
+    /// for the cluster and shuts when the cluster is made read-only.
+    pub fn behind(mut self, gate: Gate) -> Self {
+        self.gate = gate;
+        self
     }
 
     /// The underlying client, for the resource engine.

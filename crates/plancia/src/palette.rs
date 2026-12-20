@@ -163,7 +163,8 @@ impl App {
                 let Some(run) = action.on_press else { continue };
                 // The palette does not list itself, and the Clusters page
                 // is among the views.
-                if matches!(run, Message::OpenPalette | Message::ShowCatalog) || seen.contains(&action.label) {
+                let view = matches!(run, Message::ShowCatalog | Message::Fleet(_));
+                if view || matches!(run, Message::OpenPalette) || seen.contains(&action.label) {
                     continue;
                 }
                 seen.push(action.label.clone());
@@ -177,6 +178,18 @@ impl App {
         entries.push(
             Entry::of_kind("Clusters", "View", Message::ShowCatalog).with_icon(crate::icons::named("layout-grid")),
         );
+        entries.push(
+            Entry::new("Fleet", fleet_hint(), Message::Fleet(crate::fleet::Event::Show))
+                .with_icon(crate::icons::named(crate::icons::action::FLEET)),
+        );
+    }
+}
+
+/// What the palette says beside the fleet page: its keys.
+fn fleet_hint() -> Hint {
+    match crate::keys::keys_of(crate::keys::Command::Fleet) {
+        Some(keys) => Hint::Keys(keys),
+        None => Hint::Kind("View".to_string()),
     }
 }
 

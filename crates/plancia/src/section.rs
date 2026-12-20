@@ -15,6 +15,10 @@ pub enum Section {
     Events,
     Helm,
     ArgoCd,
+    Flux,
+    CertManager,
+    GatewayApi,
+    Autoscaling,
     AccessControl,
     CustomResources,
     Automations,
@@ -24,17 +28,21 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 14] = [
+    pub const ALL: [Section; 18] = [
         Section::Cluster,
         Section::Nodes,
         Section::Workloads,
         Section::Config,
         Section::Network,
+        Section::GatewayApi,
         Section::Storage,
         Section::Namespaces,
         Section::Events,
         Section::Helm,
         Section::ArgoCd,
+        Section::Flux,
+        Section::CertManager,
+        Section::Autoscaling,
         Section::AccessControl,
         Section::CustomResources,
         Section::Automations,
@@ -53,6 +61,10 @@ impl Section {
             Section::Events => "Events",
             Section::Helm => "Helm",
             Section::ArgoCd => "Argo CD",
+            Section::Flux => "Flux",
+            Section::CertManager => "cert-manager",
+            Section::GatewayApi => "Gateway API",
+            Section::Autoscaling => "Autoscaling",
             Section::AccessControl => "Access Control",
             Section::CustomResources => "Custom Resources",
             Section::Automations => "Automations",
@@ -88,6 +100,10 @@ impl Section {
             Section::Events => "events",
             Section::Helm => "helm",
             Section::ArgoCd => "argo-cd",
+            Section::Flux => "flux",
+            Section::CertManager => "cert-manager",
+            Section::GatewayApi => "gateway-api",
+            Section::Autoscaling => "autoscaling",
             Section::AccessControl => "access-control",
             Section::CustomResources => "custom-resources",
             Section::Automations => "automations",
@@ -104,9 +120,32 @@ impl Section {
                 | Section::Config
                 | Section::Network
                 | Section::Storage
+                | Section::Flux
+                | Section::CertManager
+                | Section::GatewayApi
+                | Section::Autoscaling
                 | Section::AccessControl
                 | Section::CustomResources
         )
+    }
+
+    /// Whether the section is for something a cluster may not have
+    /// installed: it then shows only where the cluster serves its kinds.
+    pub fn is_integration(self) -> bool {
+        matches!(self, Section::Flux | Section::CertManager | Section::GatewayApi)
+    }
+
+    /// Whether the left menu of a cluster that serves `catalog` has the
+    /// section; `None` while the cluster has not said what it serves. An
+    /// integration shows once the cluster is known to have one of its
+    /// kinds; every other section always.
+    pub fn shows(self, catalog: Option<&ApiCatalog>) -> bool {
+        !self.is_integration() || catalog.is_some_and(|catalog| !self.kinds(catalog).is_empty())
+    }
+
+    /// The sections of the left menu of a cluster, top to bottom.
+    pub fn shown(catalog: Option<&ApiCatalog>) -> Vec<Section> {
+        Section::ALL.into_iter().filter(|section| section.shows(catalog)).collect()
     }
 
     /// For a section that is not built yet: the roadmap milestone that
@@ -132,6 +171,13 @@ impl Section {
     pub fn builtin_kinds(self) -> &'static [(&'static str, &'static str, &'static str)] {
         const RBAC: &str = "rbac.authorization.k8s.io";
         const ADMISSION: &str = "admissionregistration.k8s.io";
+        const SOURCE: &str = plancia_core::flux::SOURCE;
+        const IMAGE: &str = plancia_core::flux::IMAGE;
+        const NOTIFICATION: &str = plancia_core::flux::NOTIFICATION;
+        const CERTS: &str = plancia_core::certs::GROUP;
+        const ACME: &str = plancia_core::certs::ACME;
+        const GATEWAY: &str = plancia_core::gateway::GROUP;
+        const KEDA: &str = plancia_core::autoscale::KEDA;
         match self {
             Section::Nodes => &[("", "Node", "Nodes")],
             Section::Workloads => &[
@@ -148,7 +194,6 @@ impl Section {
                 ("", "Secret", "Secrets"),
                 ("", "ResourceQuota", "Resource quotas"),
                 ("", "LimitRange", "Limit ranges"),
-                ("autoscaling", "HorizontalPodAutoscaler", "HPAs"),
                 ("policy", "PodDisruptionBudget", "Disruption budgets"),
                 ("scheduling.k8s.io", "PriorityClass", "Priority classes"),
                 ("node.k8s.io", "RuntimeClass", "Runtime classes"),
@@ -167,6 +212,48 @@ impl Section {
                 ("", "PersistentVolumeClaim", "Volume claims"),
                 ("", "PersistentVolume", "Volumes"),
                 ("storage.k8s.io", "StorageClass", "Storage classes"),
+            ],
+            Section::Flux => &[
+                (plancia_core::flux::KUSTOMIZE, "Kustomization", "Kustomizations"),
+                (plancia_core::flux::HELM, "HelmRelease", "HelmReleases"),
+                (SOURCE, "GitRepository", "GitRepositories"),
+                (SOURCE, "OCIRepository", "OCIRepositories"),
+                (SOURCE, "HelmRepository", "HelmRepositories"),
+                (SOURCE, "HelmChart", "HelmCharts"),
+                (SOURCE, "Bucket", "Buckets"),
+                (IMAGE, "ImageRepository", "ImageRepositories"),
+                (IMAGE, "ImagePolicy", "ImagePolicies"),
+                (IMAGE, "ImageUpdateAutomation", "ImageUpdateAutomations"),
+                (NOTIFICATION, "Alert", "Alerts"),
+                (NOTIFICATION, "Provider", "Providers"),
+                (NOTIFICATION, "Receiver", "Receivers"),
+            ],
+            Section::CertManager => &[
+                (CERTS, "Certificate", "Certificates"),
+                (CERTS, "CertificateRequest", "CertificateRequests"),
+                (ACME, "Order", "Orders"),
+                (ACME, "Challenge", "Challenges"),
+                (CERTS, "Issuer", "Issuers"),
+                (CERTS, "ClusterIssuer", "ClusterIssuers"),
+            ],
+            Section::GatewayApi => &[
+                (GATEWAY, "GatewayClass", "GatewayClasses"),
+                (GATEWAY, "Gateway", "Gateways"),
+                (GATEWAY, "HTTPRoute", "HTTPRoutes"),
+                (GATEWAY, "GRPCRoute", "GRPCRoutes"),
+                (GATEWAY, "TCPRoute", "TCPRoutes"),
+                (GATEWAY, "TLSRoute", "TLSRoutes"),
+                (GATEWAY, "UDPRoute", "UDPRoutes"),
+                (GATEWAY, "ReferenceGrant", "ReferenceGrants"),
+            ],
+            // The autoscaler of Kubernetes itself, then KEDA's kinds
+            // where KEDA is installed.
+            Section::Autoscaling => &[
+                ("autoscaling", "HorizontalPodAutoscaler", "HPAs"),
+                (KEDA, "ScaledObject", "ScaledObjects"),
+                (KEDA, "ScaledJob", "ScaledJobs"),
+                (KEDA, "TriggerAuthentication", "TriggerAuthentications"),
+                (KEDA, "ClusterTriggerAuthentication", "ClusterTriggerAuthentications"),
             ],
             Section::Namespaces => &[("", "Namespace", "Namespaces")],
             Section::Events => &[("", "Event", "Events")],

@@ -311,6 +311,8 @@ pub struct Argo {
     pub filter: String,
     pub detail: Option<Detail>,
     pub ask: Option<Ask>,
+    /// Whether the cluster is protected or read-only.
+    pub protect: crate::protect::Protection,
     pub toasts: Toasts,
     /// What was asked for and is not finished, oldest first.
     pending: Vec<Pending>,
@@ -345,6 +347,7 @@ impl Argo {
             filter: String::new(),
             detail: None,
             ask: None,
+            protect: Default::default(),
             toasts: Toasts::default(),
             pending: Vec::new(),
             next_pending: 0,
@@ -769,6 +772,24 @@ impl Argo {
 
     /// Something the user did. `cluster` names the cluster, for questions.
     pub fn update(&mut self, event: Event, cluster: &str, now: i64) -> Effect {
+        // A read-only cluster has no sync, refresh, stop or rollback: a
+        // refresh too is a change to the Application. The buttons are
+        // disabled, and a key or a dev hook is told so.
+        let writes = matches!(
+            event,
+            Event::Sync
+                | Event::Refresh { .. }
+                | Event::Terminate
+                | Event::Rollback(_)
+                | Event::SyncAll
+                | Event::RefreshAll
+                | Event::Confirm
+        );
+        if self.protect.read_only && writes {
+            self.ask = None;
+            self.toasts.push(toast::Kind::Failure, crate::protect::refusal("Argo CD was not asked"), now);
+            return Effect::None;
+        }
         match event {
             Event::Filter(filter) => {
                 self.filter = filter;
@@ -958,6 +979,19 @@ impl Argo {
             Event::HoverToast(id, hovered) => self.toasts.hover(id, hovered, now),
         }
         Effect::None
+    }
+
+    /// Whether the question on screen wants the name of the cluster
+    /// typed, on a protected cluster: a rollback, and a sync that prunes
+    /// (of one Application or of all), unless it is a dry run. Stopping
+    /// an operation does not: that is the brake.
+    pub fn guarded(&self) -> bool {
+        self.protect.is_protected()
+            && match &self.ask {
+                Some(Ask::Confirm { act, .. }) => matches!(act, Act::Rollback(_)),
+                Some(Ask::Sync { prune, dry_run, .. } | Ask::SyncAll { prune, dry_run, .. }) => *prune && !*dry_run,
+                Some(Ask::RefreshAll(_)) | None => false,
+            }
     }
 
     /// Time passed: toasts whose time is up go away, and what the

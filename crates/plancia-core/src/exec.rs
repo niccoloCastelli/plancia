@@ -59,6 +59,8 @@ impl ClusterSession {
             None => Api::default_namespaced(self.client.clone()),
         };
         let action = format!("open a shell in {container} of {pod}");
+        // A shell can change anything in its container.
+        self.gate.allow(&action)?;
         let params = AttachParams::interactive_tty().container(container);
         let mut process = bounded(&self.server, self.options.request_timeout, api.exec(&pod.name, command, &params))
             .await?

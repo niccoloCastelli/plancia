@@ -322,6 +322,10 @@ pub struct Automations {
     pub view: View,
     pub editor: Option<Editor>,
     pub ask: Option<Ask>,
+    /// Whether the cluster is protected or read-only.
+    pub protect: crate::protect::Protection,
+    /// What every run asks before it starts: shut for a read-only cluster.
+    pub gate: plancia_core::Gate,
     pub runs: Vec<Run>,
     /// The automations started on several resources in this tab.
     pub batches: Vec<Batch>,
@@ -390,6 +394,8 @@ impl Automations {
             view: View::Library,
             editor: None,
             ask: None,
+            protect: Default::default(),
+            gate: Default::default(),
             runs: Vec::new(),
             batches: Vec::new(),
             history: Vec::new(),
@@ -866,6 +872,9 @@ impl Automations {
 
     /// Start a run of a plan: its number among the runs of this tab.
     fn launch(&mut self, mut plan: Plan, now: i64) -> Result<u64, String> {
+        // Every run starts here, alone or in a batch. What an automation
+        // does is its author's, so a read-only cluster runs none.
+        self.gate.allow(&format!("run {}", plan.automation)).map_err(|refused| refused.to_string())?;
         let id = self.next_run;
         self.next_run += 1;
         // Runs started in the same instant must not share a record.
@@ -957,12 +966,17 @@ impl Automations {
     /// when it asks nothing, else after the question. On several it
     /// always asks: that is many runs for one press.
     fn begin(&mut self, automation: Automation, targets: Vec<Target>, now: i64) -> Effect {
+        if self.protect.read_only {
+            self.toasts.push(toast::Kind::Failure, crate::protect::refusal("The automation was not run"), now);
+            return Effect::None;
+        }
         let target = targets.first();
         let inputs = match automation.inputs(target, &self.context) {
             Ok(inputs) => inputs,
             Err(error) => return self.fail(error, now),
         };
-        if automation.asks(&inputs) || targets.len() > 1 {
+        // On a protected cluster every run asks, with the cluster's name.
+        if automation.asks(&inputs) || targets.len() > 1 || self.protect.is_protected() {
             let preview = preview(&automation, target, &self.context, &inputs);
             let offered = inputs.iter().map(|input| input.param.name.clone()).collect();
             self.ask = Some(Ask::Run { automation: Box::new(automation), targets, inputs, offered, preview });
@@ -974,6 +988,13 @@ impl Automations {
         }
     }
 
+    /// Whether the question on screen wants the name of the cluster
+    /// typed: every run on a protected cluster. Deleting an automation
+    /// removes a file on this computer, and does not.
+    pub fn guarded(&self) -> bool {
+        self.protect.is_protected() && matches!(self.ask, Some(Ask::Run { .. }))
+    }
+
     fn edit(&mut self, path: Option<PathBuf>, scope: Scope, text: &str) {
         self.view = View::Library;
         self.editor = Some(Editor::new(path, scope, text));
@@ -982,6 +1003,12 @@ impl Automations {
     /// Something the user did.
     pub fn update(&mut self, event: Event, now: i64) -> Effect {
         self.now = now;
+        // A read-only cluster runs nothing: said before anything else is
+        // looked at. Writing and keeping automations goes on.
+        if self.protect.read_only && matches!(event, Event::Run | Event::RunOn(..) | Event::Again) {
+            self.toasts.push(toast::Kind::Failure, crate::protect::refusal("The automation was not run"), now);
+            return Effect::None;
+        }
         match event {
             Event::Filter(filter) => {
                 self.filter = filter;
@@ -1633,6 +1660,54 @@ command: [dump, \"{{ params.file }}\"]
         model.set_limit(500, 13);
         assert_eq!(model.limit, batch::MOST);
         assert_eq!(model.batches[0].state.summary().to_string(), "1 succeeded, 5 running");
+    }
+
+    #[test]
+    fn a_protected_cluster_always_asks_and_a_read_only_one_runs_nothing() {
+        const TOP: &str = "name: Top\nappliesTo: [Pod]\nmode: exec\ncommand: [top]\n";
+        let (dir, mut model, _runs) = library();
+        std::fs::write(dir.path().join("automations/top.yaml"), TOP).unwrap();
+        model.reload();
+        let target = || vec![pod("db-0", &["postgres"])];
+        // Top asks nothing: on a cluster like any other it runs at once.
+        assert!(matches!(model.update(Event::RunOn("Top".into(), target()), 10), Effect::Started(_)));
+        assert!(!model.guarded());
+        assert_eq!(model.runs.len(), 1);
+
+        // Protected, every run is a question, the one that wants the
+        // cluster's name. Deleting an automation is not: that is a file.
+        model.protect.name = Some("lab".into());
+        assert_eq!(model.update(Event::RunOn("Top".into(), target()), 20), Effect::None);
+        assert!(matches!(model.ask, Some(Ask::Run { .. })) && model.guarded());
+        assert_eq!(model.runs.len(), 1, "not started yet");
+        let _ = model.update(Event::Cancel, 20);
+        let _ = model.update(Event::Select(0), 20);
+        let _ = model.update(Event::AskDelete, 20);
+        assert!(matches!(model.ask, Some(Ask::Delete { .. })) && !model.guarded());
+        let _ = model.update(Event::Cancel, 20);
+
+        // Read-only: nothing is asked and nothing starts.
+        model.protect = crate::protect::Protection { name: None, read_only: true };
+        assert_eq!(model.update(Event::RunOn("Top".into(), target()), 30), Effect::None);
+        assert!(model.ask.is_none());
+        assert_eq!(model.runs.len(), 1);
+        assert!(model.toasts.shown().last().unwrap().text.contains("read-only in Plancia"));
+
+        // The page was not told (a button that was missed), but the gate
+        // is shut: the run is refused where it would start.
+        model.protect = Default::default();
+        model.gate.set_read_only(true);
+        assert_eq!(model.update(Event::RunOn("Top".into(), target()), 40), Effect::None);
+        assert_eq!(model.runs.len(), 1);
+        let refused = &model.toasts.shown().last().unwrap().text;
+        assert!(refused.contains("Could not run Top") && refused.contains("read-only in Plancia"), "{refused}");
+        // A batch too: each of its runs asks the gate.
+        let _ =
+            model.update(Event::RunOn("Top".into(), vec![pod("db-0", &["postgres"]), pod("db-1", &["postgres"])]), 50);
+        let _ = model.update(Event::Confirm, 50);
+        assert_eq!(model.runs.len(), 1, "no run of the batch started");
+        model.gate.set_read_only(false);
+        assert!(matches!(model.update(Event::RunOn("Top".into(), target()), 60), Effect::Started(_)));
     }
 
     #[test]

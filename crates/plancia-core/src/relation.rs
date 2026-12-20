@@ -54,6 +54,46 @@ pub struct Relation {
     /// The parent names its children, so they are known from the parent
     /// alone, without looking at any object of their kind.
     pub names: Names,
+    /// Where the children live, when not in the parent's namespace.
+    pub reach: Reach,
+}
+
+/// Where the children of a relation live. Unless it is [`Reach::Own`],
+/// the keys of the relation say the namespace themselves (`namespace/name`).
+#[derive(Debug, Clone, Copy)]
+pub enum Reach {
+    /// In the parent's namespace, when both live in one.
+    Own,
+    /// In the namespaces of the children the parent names: the objects a
+    /// Flux Kustomization applied.
+    Named,
+    /// In the namespaces the parent says: where a HelmRelease installs.
+    In(fn(&DynamicObject) -> Vec<String>),
+    /// In any namespace: the routes attached to a Gateway.
+    All,
+}
+
+impl Reach {
+    pub fn is_own(&self) -> bool {
+        matches!(self, Reach::Own)
+    }
+
+    /// The namespaces to look in for the children of `parent` through
+    /// `relation`; `None` for all of them.
+    pub fn namespaces(&self, relation: &Relation, parent: &DynamicObject) -> Option<Vec<String>> {
+        match self {
+            Reach::Own => Some(parent.metadata.namespace.clone().into_iter().collect()),
+            Reach::Named => {
+                let mut found: Vec<String> =
+                    relation.named(parent, true).into_iter().flatten().filter_map(|key| key.namespace).collect();
+                found.sort();
+                found.dedup();
+                Some(found)
+            }
+            Reach::In(places) => Some(places(parent)),
+            Reach::All => None,
+        }
+    }
 }
 
 /// How the keys of a parent name its children.
@@ -68,8 +108,18 @@ pub enum Names {
 }
 
 impl Relation {
-    const fn new(group: &'static str, kind: &'static str, via: Via) -> Self {
-        Self { group, kind, via, eager: false, filter: None, reads_spec: true, everywhere: None, names: Names::No }
+    pub(crate) const fn new(group: &'static str, kind: &'static str, via: Via) -> Self {
+        Self {
+            group,
+            kind,
+            via,
+            eager: false,
+            filter: None,
+            reads_spec: true,
+            everywhere: None,
+            names: Names::No,
+            reach: Reach::Own,
+        }
     }
 
     const fn everywhere(mut self, field: &'static str) -> Self {
@@ -77,9 +127,21 @@ impl Relation {
         self
     }
 
-    const fn naming(mut self, names: Names) -> Self {
+    pub(crate) const fn naming(mut self, names: Names) -> Self {
         self.names = names;
         self
+    }
+
+    pub(crate) const fn reaching(mut self, reach: Reach) -> Self {
+        self.reach = reach;
+        self
+    }
+
+    /// Whether the children of `parent` are looked for at all: a relation
+    /// that names its children across namespaces and names none has
+    /// nothing to look for.
+    pub fn asks(&self, parent: &DynamicObject) -> bool {
+        !matches!(self.reach, Reach::Named) || self.named(parent, true).is_some_and(|keys| !keys.is_empty())
     }
 
     /// The children the parent names, when it does: known without any
@@ -110,7 +172,15 @@ impl Relation {
         child: &DynamicObject,
         child_namespaced: bool,
     ) -> bool {
-        if parent_namespaced && child_namespaced && parent.metadata.namespace != child.metadata.namespace {
+        let same = parent.metadata.namespace == child.metadata.namespace;
+        let within = match self.reach {
+            Reach::Own => !(parent_namespaced && child_namespaced) || same,
+            Reach::In(places) => {
+                !child_namespaced || child.metadata.namespace.as_ref().is_some_and(|ns| places(parent).contains(ns))
+            }
+            Reach::Named | Reach::All => true,
+        };
+        if !within {
             return false;
         }
         if self.filter.is_some_and(|keep| !keep(child)) {
@@ -128,12 +198,12 @@ impl Relation {
     }
 
     /// The parent's metadata is enough to find the children.
-    const fn meta(mut self) -> Self {
+    pub(crate) const fn meta(mut self) -> Self {
         self.reads_spec = false;
         self
     }
 
-    const fn eager(mut self) -> Self {
+    pub(crate) const fn eager(mut self) -> Self {
         self.eager = true;
         self
     }
@@ -240,10 +310,43 @@ pub fn relations(kind: &ResourceKind) -> Vec<Relation> {
             Relation::new("", "ServiceAccount", Via::Keys { parent: subjects, child: namespaced_name })
                 .naming(Names::NamespacedName),
         ],
-        // A custom resource: whatever it owns of the kinds operators create.
-        _ if kind.custom => OWNED_BY_CUSTOM.iter().map(|(group, kind)| owned(group, kind)).collect(),
-        _ => Vec::new(),
+        _ => {
+            let known = crate::flux::relations(kind)
+                .or_else(|| crate::certs::relations(kind))
+                .or_else(|| crate::gateway::relations(kind))
+                .or_else(|| crate::autoscale::relations(kind));
+            match known {
+                Some(relations) => relations,
+                // A custom resource: whatever it owns of the kinds operators create.
+                None if kind.custom => OWNED_BY_CUSTOM.iter().map(|(group, kind)| owned(group, kind)).collect(),
+                None => Vec::new(),
+            }
+        }
     }
+}
+
+/// A part of an object that is not an object itself and has children of
+/// its own: a listener of a Gateway, with the routes attached to it. A
+/// tree shows the parts under the object and, under each, the children of
+/// the object that belong to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub name: String,
+    /// What it is, in a word: `Listener`.
+    pub word: &'static str,
+    /// What it shows under a column of this title.
+    pub cells: Vec<(&'static str, CellValue)>,
+    pub status: Option<(Level, String)>,
+}
+
+/// The parts of `object` of `kind`; none for the kinds without parts.
+pub fn parts(kind: &ResourceKind, object: &DynamicObject) -> Vec<Part> {
+    if kind.is(GATEWAY, "Gateway") { crate::gateway::listeners(object) } else { Vec::new() }
+}
+
+/// Whether `child`, a child of `parent` of `kind`, belongs to its part `part`.
+pub fn in_part(kind: &ResourceKind, parent: &DynamicObject, part: &str, child: &DynamicObject) -> bool {
+    kind.is(GATEWAY, "Gateway") && crate::gateway::attaches(child, parent, part)
 }
 
 /// Whether finding the children of an object of `kind` reads its spec.
@@ -256,7 +359,7 @@ pub fn rolls_up(kind: &ResourceKind) -> bool {
     relations(kind).iter().any(|relation| relation.eager)
 }
 
-fn text(object: &DynamicObject, pointer: &str) -> Vec<String> {
+pub(crate) fn text(object: &DynamicObject, pointer: &str) -> Vec<String> {
     object
         .data
         .pointer(pointer)
@@ -267,35 +370,35 @@ fn text(object: &DynamicObject, pointer: &str) -> Vec<String> {
         .collect()
 }
 
-fn list<'a>(value: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
+pub(crate) fn list<'a>(value: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
     value.pointer(pointer).and_then(Value::as_array).into_iter().flatten()
 }
 
-fn strings<'a>(values: impl Iterator<Item = Option<&'a Value>>) -> Vec<String> {
+pub(crate) fn strings<'a>(values: impl Iterator<Item = Option<&'a Value>>) -> Vec<String> {
     let mut found: Vec<String> = values.flatten().filter_map(Value::as_str).map(str::to_string).collect();
     found.sort();
     found.dedup();
     found
 }
 
-fn uid(object: &DynamicObject) -> Vec<String> {
+pub(crate) fn uid(object: &DynamicObject) -> Vec<String> {
     object.metadata.uid.clone().into_iter().collect()
 }
 
-fn owners(object: &DynamicObject) -> Vec<String> {
+pub(crate) fn owners(object: &DynamicObject) -> Vec<String> {
     object.metadata.owner_references.iter().flatten().map(|owner| owner.uid.clone()).collect()
 }
 
-fn name(object: &DynamicObject) -> Vec<String> {
+pub(crate) fn name(object: &DynamicObject) -> Vec<String> {
     object.metadata.name.clone().into_iter().collect()
 }
 
-fn namespace(object: &DynamicObject) -> Vec<String> {
+pub(crate) fn namespace(object: &DynamicObject) -> Vec<String> {
     object.metadata.namespace.clone().into_iter().collect()
 }
 
 /// `namespace/name`, for references that cross namespaces.
-fn namespaced_name(object: &DynamicObject) -> Vec<String> {
+pub(crate) fn namespaced_name(object: &DynamicObject) -> Vec<String> {
     match (&object.metadata.namespace, &object.metadata.name) {
         (Some(namespace), Some(name)) => vec![format!("{namespace}/{name}")],
         _ => Vec::new(),
@@ -432,6 +535,11 @@ pub struct Selector {
 }
 
 impl Selector {
+    /// A selector of exactly these labels.
+    pub(crate) fn of_labels(labels: Vec<(String, String)>) -> Self {
+        Self { labels, expressions: Vec::new() }
+    }
+
     fn labels_of(value: Option<&Value>) -> Vec<(String, String)> {
         let map = value.and_then(Value::as_object);
         map.into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
@@ -491,7 +599,8 @@ impl ChildIndex {
         child_namespaced: bool,
         children: impl Iterator<Item = &'a Arc<DynamicObject>>,
     ) -> Self {
-        let mut index = Self { scoped: parent_namespaced && child_namespaced, ..Self::default() };
+        let scoped = parent_namespaced && child_namespaced && relation.reach.is_own();
+        let mut index = Self { scoped, ..Self::default() };
         for child in children.filter(|child| relation.filter.is_none_or(|keep| keep(child))) {
             match relation.via {
                 Via::Keys { child: keys, .. } => {
@@ -525,14 +634,19 @@ impl ChildIndex {
                 .cloned()
                 .collect(),
             Via::Selector(selector) => match selector(parent) {
-                Some(selector) => self
-                    .by_namespace
-                    .get(&parent.metadata.namespace)
-                    .into_iter()
-                    .flatten()
-                    .filter(|child| selector.matches(child.metadata.labels.as_ref()))
-                    .map(|child| ObjKey::of(child))
-                    .collect(),
+                Some(selector) => {
+                    let places = relation.reach.namespaces(relation, parent);
+                    self.by_namespace
+                        .iter()
+                        .filter(|(namespace, _)| match (&places, namespace) {
+                            (Some(places), Some(namespace)) => places.contains(namespace),
+                            _ => true,
+                        })
+                        .flat_map(|(_, held)| held)
+                        .filter(|child| selector.matches(child.metadata.labels.as_ref()))
+                        .map(|child| ObjKey::of(child))
+                        .collect()
+                }
                 None => Vec::new(),
             },
         };

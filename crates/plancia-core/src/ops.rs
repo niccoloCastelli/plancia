@@ -4,7 +4,9 @@
 //! Every change is one [`Operation`] on one object, run through
 //! [`ClusterSession::operate`]; the application asks first where that is
 //! called for ([`Operation::needs_confirmation`]). Nothing here is called
-//! by a view on its own: reading never writes.
+//! by a view on its own: reading never writes. Each of them asks the
+//! session's [`Gate`](crate::Gate) first, which refuses for a cluster
+//! the user made read-only.
 
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, DeleteParams, DynamicObject, EvictParams, ListParams, Patch, PatchParams, PostParams};
@@ -37,6 +39,14 @@ pub enum Operation {
     /// Cordon a node and evict its pods, as `kubectl drain` with
     /// `--ignore-daemonsets --delete-emptydir-data`.
     Drain,
+    /// Ask Flux to reconcile an object now, as `flux reconcile`; with the
+    /// flag, what it reads first (`--with-source`).
+    Reconcile(bool),
+    /// Have cert-manager issue a Certificate again, as `cmctl renew`.
+    Renew,
+    /// Stop KEDA from scaling a ScaledObject or a ScaledJob, or let it
+    /// scale again.
+    HoldScaling(bool),
 }
 
 impl Operation {
@@ -48,16 +58,20 @@ impl Operation {
             Operation::Scale(_) => is("apps", &["Deployment", "StatefulSet", "ReplicaSet"]),
             Operation::Restart => is("apps", &["Deployment", "StatefulSet", "DaemonSet"]),
             Operation::Pause(_) => is("apps", &["Deployment"]),
-            Operation::Suspend(_) => is("batch", &["CronJob", "Job"]),
+            Operation::Suspend(_) => is("batch", &["CronJob", "Job"]) || crate::flux::suspends(kind),
+            Operation::Reconcile(false) => crate::flux::reconciles(kind),
+            Operation::Reconcile(true) => crate::flux::has_source(kind),
+            Operation::Renew => crate::certs::renews(kind),
+            Operation::HoldScaling(_) => crate::autoscale::pauses(kind),
             Operation::Trigger => is("batch", &["CronJob"]),
             Operation::Cordon(_) | Operation::Drain => is("", &["Node"]),
         }
     }
 
-    /// Whether the user is asked before it runs: it removes something or
-    /// moves workloads.
+    /// Whether the user is asked before it runs: it removes something,
+    /// moves workloads or replaces a certificate.
     pub fn needs_confirmation(&self) -> bool {
-        matches!(self, Operation::Delete | Operation::Drain | Operation::Restart)
+        matches!(self, Operation::Delete | Operation::Drain | Operation::Restart | Operation::Renew)
     }
 
     /// The verb, for a menu row or a button: "Delete", "Restart".
@@ -74,6 +88,11 @@ impl Operation {
             Operation::Cordon(true) => "Cordon",
             Operation::Cordon(false) => "Uncordon",
             Operation::Drain => "Drain",
+            Operation::Reconcile(false) => "Reconcile",
+            Operation::Reconcile(true) => "Reconcile with source",
+            Operation::Renew => "Renew",
+            Operation::HoldScaling(true) => "Pause autoscaling",
+            Operation::HoldScaling(false) => "Resume autoscaling",
         }
     }
 
@@ -90,6 +109,11 @@ impl Operation {
             Operation::Cordon(true) => "Cordoned".to_string(),
             Operation::Cordon(false) => "Uncordoned".to_string(),
             Operation::Drain => "Drained".to_string(),
+            Operation::Reconcile(false) => "Asked Flux to reconcile".to_string(),
+            Operation::Reconcile(true) => "Asked Flux to reconcile, source first,".to_string(),
+            Operation::Renew => "Asked cert-manager to renew".to_string(),
+            Operation::HoldScaling(true) => "Paused the autoscaling of".to_string(),
+            Operation::HoldScaling(false) => "Resumed the autoscaling of".to_string(),
         }
     }
 
@@ -99,6 +123,9 @@ impl Operation {
             Operation::Delete => "This cannot be undone. Whatever owns these objects may create them again.",
             Operation::Restart => "Every pod is replaced by a new one, a few at a time.",
             Operation::Drain => "The node is cordoned and its pods are evicted; pods of DaemonSets stay.",
+            Operation::Renew => {
+                "cert-manager asks the issuer for a new certificate and replaces the one in the Secret when it arrives."
+            }
             _ => "",
         }
     }
@@ -109,12 +136,14 @@ pub fn replicas(object: &DynamicObject) -> Option<i32> {
     object.data.pointer("/spec/replicas").and_then(Value::as_i64).map(|n| n as i32)
 }
 
-/// Whether a Deployment's rollout is paused, a CronJob or Job suspended,
-/// a node cordoned: the state the toggling operations turn around.
+/// Whether a Deployment's rollout is paused, a CronJob, a Job or a Flux
+/// object suspended, a node cordoned, a KEDA scaler paused: the state the
+/// toggling operations turn around.
 pub fn is_held(object: &DynamicObject) -> bool {
     ["/spec/paused", "/spec/suspend", "/spec/unschedulable"]
         .iter()
         .any(|pointer| object.data.pointer(pointer) == Some(&Value::Bool(true)))
+        || crate::autoscale::paused(object)
 }
 
 impl ClusterSession {
@@ -137,6 +166,7 @@ impl ClusterSession {
     ) -> Result<String, SessionError> {
         let api = self.api(kind, key.namespace.as_deref());
         let action = format!("{} {} {key}", operation.verb().to_lowercase(), kind.kind);
+        self.gate.allow(&action)?;
         let fail = |err: kube::Error| classify(err, &self.server, &action);
         let limit = self.options.request_timeout;
         let params = PatchParams { field_manager: Some(FIELD_MANAGER.to_string()), ..PatchParams::default() };
@@ -172,6 +202,75 @@ impl ClusterSession {
             }
             Operation::Cordon(cordon) => {
                 bounded(&self.server, limit, merge(json!({"spec": {"unschedulable": cordon}}))).await?.map_err(fail)?;
+                done
+            }
+            Operation::HoldScaling(hold) => {
+                bounded(&self.server, limit, merge(crate::autoscale::pause_patch(*hold))).await?.map_err(fail)?;
+                done
+            }
+            Operation::Reconcile(with_source) => {
+                // The time to the nanosecond, as `flux reconcile` writes
+                // it: a controller acts when the value changes.
+                let now = k8s_openapi::jiff::Timestamp::now().to_string();
+                let patch = crate::flux::reconcile_patch(&now);
+                let mut asked = 0;
+                if *with_source {
+                    let object = bounded(&self.server, limit, api.get(&key.name)).await?.map_err(fail)?;
+                    // The source first, so that what reads it finds it new.
+                    let mut sources = crate::flux::sources(kind, &object);
+                    sources.reverse();
+                    for (source, at) in sources {
+                        // A source is asked at the versions Flux has served
+                        // it at, the newest first: one of them is there.
+                        for version in crate::flux::SOURCE_VERSIONS {
+                            let resource = ApiResource {
+                                group: crate::flux::SOURCE.into(),
+                                version: version.into(),
+                                api_version: format!("{}/{version}", crate::flux::SOURCE),
+                                plural: crate::flux::source_plural(&source),
+                                kind: source.clone(),
+                            };
+                            let sources: Api<DynamicObject> = match &at.namespace {
+                                Some(namespace) => Api::namespaced_with(self.client.clone(), namespace, &resource),
+                                None => Api::all_with(self.client.clone(), &resource),
+                            };
+                            let merge = Patch::Merge(patch.clone());
+                            match bounded(&self.server, limit, sources.patch(&at.name, &params, &merge)).await? {
+                                Ok(_) => {
+                                    asked += 1;
+                                    break;
+                                }
+                                // Not served at this version, or a chart
+                                // Flux has not made yet: nothing to fetch.
+                                Err(kube::Error::Api(status)) if status.code == 404 => {}
+                                Err(err) => return Err(fail(err)),
+                            }
+                        }
+                    }
+                }
+                bounded(&self.server, limit, merge(patch)).await?.map_err(fail)?;
+                match asked {
+                    0 => done,
+                    1 => Ok(format!("Asked Flux to reconcile {} and its source", key.name)),
+                    count => Ok(format!("Asked Flux to reconcile {} and its {count} sources", key.name)),
+                }
+            }
+            Operation::Renew => {
+                // The condition is part of the status, which is written
+                // whole: read, mark, write back. The resource version the
+                // object was read with keeps a change in between from
+                // being overwritten.
+                let mut certificate = bounded(&self.server, limit, api.get_status(&key.name)).await?.map_err(fail)?;
+                let now = k8s_openapi::jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+                let generation = certificate.metadata.generation;
+                let mut status = certificate.data.get("status").cloned().unwrap_or(Value::Null);
+                crate::certs::mark_for_renewal(&mut status, generation, &now);
+                certificate.data["status"] = status;
+                certificate.metadata.managed_fields = None;
+                let post = PostParams { dry_run: false, field_manager: Some(FIELD_MANAGER.to_string()) };
+                bounded(&self.server, limit, api.replace_status(&key.name, &post, &certificate))
+                    .await?
+                    .map_err(fail)?;
                 done
             }
             Operation::Trigger => {
@@ -235,6 +334,7 @@ impl ClusterSession {
         patch: &Value,
         action: &str,
     ) -> Result<DynamicObject, SessionError> {
+        self.gate.allow(action)?;
         let api = self.api(kind, key.namespace.as_deref());
         let params = PatchParams { field_manager: Some(FIELD_MANAGER.to_string()), ..PatchParams::default() };
         bounded(&self.server, self.options.request_timeout, api.patch(&key.name, &params, &Patch::Merge(patch)))
@@ -255,6 +355,10 @@ impl ClusterSession {
         dry_run: bool,
     ) -> Result<DynamicObject, SessionError> {
         let action = format!("{} {} {key}", if dry_run { "validate" } else { "apply" }, kind.kind);
+        // A dry run stores nothing, so a read-only cluster still answers it.
+        if !dry_run {
+            self.gate.allow(&action)?;
+        }
         let invalid = |message: String| SessionError::Other { action: action.clone(), message };
         let object: DynamicObject =
             serde_saphyr::from_str(yaml).map_err(|err| invalid(format!("the YAML is not valid: {err}")))?;
@@ -347,6 +451,51 @@ mod tests {
         assert!(Operation::Delete.needs_confirmation() && Operation::Drain.needs_confirmation());
         assert!(!Operation::Scale(1).needs_confirmation() && !Operation::Cordon(true).needs_confirmation());
         assert_eq!(Operation::Scale(3).done(), "Scaled to 3");
+    }
+
+    #[test]
+    fn the_integrations_have_their_operations() {
+        let custom = |group: &str, kind: &str| {
+            let mut kind = super::tests::kind(group, kind);
+            kind.custom = true;
+            kind
+        };
+        let kustomization = custom(crate::flux::KUSTOMIZE, "Kustomization");
+        let repository = custom(crate::flux::SOURCE, "GitRepository");
+        let certificate = custom(crate::certs::GROUP, "Certificate");
+        let scaled = custom(crate::autoscale::KEDA, "ScaledObject");
+        assert!(
+            Operation::Reconcile(false).applies_to(&kustomization)
+                && Operation::Reconcile(false).applies_to(&repository)
+        );
+        // Only what reads a source can be reconciled with it.
+        assert!(
+            Operation::Reconcile(true).applies_to(&kustomization)
+                && !Operation::Reconcile(true).applies_to(&repository)
+        );
+        assert!(
+            Operation::Suspend(true).applies_to(&kustomization) && Operation::Suspend(false).applies_to(&repository)
+        );
+        assert!(
+            !Operation::Reconcile(false).applies_to(&certificate) && !Operation::Suspend(true).applies_to(&certificate)
+        );
+        assert!(
+            Operation::Renew.applies_to(&certificate)
+                && !Operation::Renew.applies_to(&custom(crate::certs::GROUP, "Issuer"))
+        );
+        assert!(
+            Operation::HoldScaling(true).applies_to(&scaled)
+                && !Operation::HoldScaling(true).applies_to(&kustomization)
+        );
+        // A renewal replaces a certificate, so it asks; the others turn
+        // something around or only ask a controller to look again.
+        assert!(Operation::Renew.needs_confirmation() && !Operation::Renew.sentence().is_empty());
+        assert!(!Operation::Reconcile(true).needs_confirmation() && !Operation::HoldScaling(true).needs_confirmation());
+        let paused: DynamicObject = serde_json::from_value(
+            json!({"metadata": {"name": "w", "annotations": {"autoscaling.keda.sh/paused": "true"}}}),
+        )
+        .unwrap();
+        assert!(is_held(&paused));
     }
 
     #[test]

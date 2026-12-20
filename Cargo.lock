@@ -3514,6 +3514,7 @@ dependencies = [
  "jiff",
  "k8s-openapi",
  "kube",
+ "regex",
  "serde",
  "serde-saphyr",
  "serde_json",

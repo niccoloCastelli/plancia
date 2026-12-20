@@ -119,6 +119,9 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
     }
     let (icon, kind) = match (look.container, look.kind) {
         _ if look.depth == 0 => (None, ""),
+        // A part of the object above it (a listener) has no icon, like
+        // the rows of a list: its place says what it is.
+        _ if look.part.is_some() => (None, look.part.unwrap_or_default()),
         (Some(init), _) => (Icon::by_name("container"), if init { "Init container" } else { "Container" }),
         (None, Some(kind)) => (crate::icons::icon_of(&kind.kind, kind.custom), kind.kind.as_str()),
         (None, None) => (None, ""),
@@ -705,6 +708,7 @@ impl App {
             .align_y(Alignment::Center)
             .height(PANEL_BAR_HEIGHT);
         let edit = |event| Message::Browse(id, Action::Edit(event));
+        let read_only = tab.browser.protect.read_only;
         match (&panel.edit, panel.tab) {
             // While editing: leave, let the server check, or apply.
             (Some(editing), _) => {
@@ -719,7 +723,12 @@ impl App {
                         Btn::Secondary,
                         (!busy).then(|| edit(EditEvent::Validate)),
                     ))
-                    .push(widget::text_button(t, "Apply", Btn::Primary, (!busy).then(|| edit(EditEvent::Apply))));
+                    .push(widget::text_button(
+                        t,
+                        "Apply",
+                        Btn::Primary,
+                        (!busy && !read_only).then(|| edit(EditEvent::Apply)),
+                    ));
             }
             (None, DetailTab::Yaml) => {
                 let (label, fold) = if panel.yaml.has_folds() { ("Expand all", false) } else { ("Collapse all", true) };
@@ -728,8 +737,8 @@ impl App {
                     .push(widget::icon_button(
                         t,
                         Icon::by_name("pencil").unwrap_or(Icon::Copy),
-                        "Edit the YAML",
-                        (!panel.deleted).then(|| edit(EditEvent::Begin)),
+                        if read_only { crate::protect::READ_ONLY } else { "Edit the YAML" },
+                        (!panel.deleted && !read_only).then(|| edit(EditEvent::Begin)),
                     ))
                     .push(widget::icon_button(
                         t,
@@ -751,13 +760,18 @@ impl App {
                     ));
                 }
                 if panel.shell_in.is_some() {
-                    bar = bar.push(widget::labelled_button(
+                    let shell = widget::labelled_button(
                         t,
                         Some(Icon::Terminal),
                         "Shell",
                         Btn::Ghost,
-                        Some(Message::Browse(id, Action::OpenShell)),
-                    ));
+                        (!read_only).then_some(Message::Browse(id, Action::OpenShell)),
+                    );
+                    // A shell can change anything: a read-only cluster has none.
+                    bar = bar.push(match read_only {
+                        true => plancia_ui::tip::tip(t, shell, crate::protect::READ_ONLY),
+                        false => shell,
+                    });
                 }
             }
         }
@@ -862,6 +876,58 @@ impl App {
         body.into()
     }
 
+    /// One group of facts about the object: texts and states as fields,
+    /// then the objects it names, each a line that opens that object.
+    fn detail_facts<'a>(&'a self, id: TabId, group: &'a plancia_core::facts::Group, room: f32) -> Element<'a, Message> {
+        let t = self.theme();
+        let plain = group.facts.iter().filter(|fact| fact.link.is_none()).map(|fact| {
+            let value: Element<'a, Message> = match fact.level {
+                // A state, and after it what the controller said of it.
+                Some(level) => {
+                    let (word, said) = fact.value.split_once(": ").unwrap_or((fact.value.as_str(), ""));
+                    let mark = plancia_ui::status::status(t, status_of(level), word.to_string());
+                    match said {
+                        "" => mark,
+                        said => {
+                            column![mark, text(said).size(UI_SMALL).color(t.color(T::TextSecondary))].spacing(2).into()
+                        }
+                    }
+                }
+                None => text(fact.value.as_str()).size(UI).color(t.color(T::Text)).into(),
+            };
+            (fact.label.clone(), value, Some(Message::Browse(id, Action::Copy(fact.value.clone()))))
+        });
+        let mut body = column![].spacing(SPACE_3).width(Length::Fill);
+        if group.facts.iter().any(|fact| fact.link.is_none()) {
+            body = body.push(detail::fields(t, plain));
+        }
+        // Links under the same label stand together under it.
+        let linked: Vec<&plancia_core::facts::Fact> = group.facts.iter().filter(|fact| fact.link.is_some()).collect();
+        let mut start = 0;
+        while start < linked.len() {
+            let label = &linked[start].label;
+            let end = start + linked[start..].iter().take_while(|fact| &fact.label == label).count();
+            let lines = linked[start..end].iter().filter_map(|fact| {
+                let link = fact.link.as_ref()?;
+                let custom = self
+                    .tab(id)
+                    .and_then(|tab| tab.browser.catalog())
+                    .and_then(|catalog| catalog.find(&link.group, &link.kind))
+                    .is_some_and(|kind| kind.custom);
+                Some(detail::Link {
+                    icon: crate::icons::icon_of(&link.kind, custom),
+                    kind: link.kind.clone(),
+                    name: fact.value.clone(),
+                    place: link.key.namespace.clone(),
+                    on_press: Some(Message::OpenObject(id, link.group.clone(), link.kind.clone(), link.key.clone())),
+                })
+            });
+            body = body.push(detail::links(t, label.clone(), lines, room));
+            start = end;
+        }
+        body.into()
+    }
+
     fn detail_summary<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         let summary = &panel.summary;
@@ -901,6 +967,11 @@ impl App {
             detail::section(t, "Labels", detail::pairs(t, summary.labels.clone(), room, Some(&copy))),
             detail::section(t, "Annotations", detail::pairs(t, summary.annotations.clone(), room, Some(&copy))),
         ];
+        // What the kind has to say about the object, right after its
+        // properties: one section for each group of facts.
+        for (at, group) in panel.facts.iter().enumerate() {
+            sections.insert(1 + at, detail::section(t, &group.title, self.detail_facts(id, group, room)));
+        }
         if let Some(pods) = &panel.pods {
             // The pods on a node, each a cell; pressing one opens it.
             let body = column![self.pod_comb_caption(pods), self.pod_comb(id, pods)].spacing(SPACE_2);
@@ -1043,12 +1114,13 @@ impl App {
         let answer = move |event| Message::Browse(id, Action::Ask(event));
         let ring = |position| self.dialog_ring(position).then_some(position);
         Some(match tab.browser.ask.as_ref()? {
-            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm(
+            Ask::Confirm { ask, .. } => plancia_ui::confirm::confirm_typed(
                 t,
                 ask,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
                 answer(AskEvent::Cancel),
                 answer(AskEvent::Confirm),
+                self.typed_name(tab),
             ),
             Ask::Scale { target, current, text: typed } => {
                 let field = iced::widget::text_input("Replicas", typed)

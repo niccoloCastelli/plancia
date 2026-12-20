@@ -30,8 +30,12 @@ use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
+mod ecosystem;
+mod fleet;
 mod forwards;
+mod logs;
 mod palette;
+mod protect;
 mod tray;
 
 fn fixture(name: &str) -> PathBuf {
@@ -295,21 +299,28 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             "Workloads",
             "Config",
             "Network",
+            "Gateway API",
             "Storage",
             "Namespaces",
             "Events",
             "Helm",
             "Argo CD",
+            "Flux",
+            "cert-manager",
+            "Autoscaling",
             "Access Control",
             "Custom Resources",
             "Automations",
             "Port forwards"
         ]
     );
-    // Port forwards is an entry of the Network group, which is closed.
-    let entries: Vec<&str> = Section::ALL.iter().filter(|s| s.inside().is_none()).map(|s| s.label()).collect();
-    shows(&app, &entries);
-    hides(&app, &["Port forwards"]);
+    // What a cluster may not have is not in its menu until it says it has
+    // it, and Port forwards is an entry of the Network group, which is closed.
+    let shown: Vec<&str> =
+        Section::ALL.iter().filter(|s| !s.is_integration() && s.inside().is_none()).map(|s| s.label()).collect();
+    assert_eq!(shown.len(), 14);
+    shows(&app, &shown);
+    hides(&app, &["Flux", "cert-manager", "Gateway API", "Port forwards"]);
     for section in Section::ALL {
         let _ = app.update(Message::SelectSection(id, section));
         let mut ui = simulator(&app);
@@ -340,7 +351,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 14, "every section is built");
+    assert_eq!(built.len(), 18, "every section is built");
 }
 
 #[test]
@@ -1338,7 +1349,10 @@ fn one_namespace_choice_drives_every_namespaced_list() {
     shows(&app, &["16", "2 namespaces"]);
     let browser = &app.tab(id).unwrap().browser;
     assert_eq!(browser.count(&kind("pods")), Some(16));
-    assert_eq!(browser.count(&kind("deployments")), None, "a kind nobody watches has no count");
+    // The overview's watch of every namespace is still running: the
+    // Deployments are counted from it, in the chosen namespaces.
+    assert_eq!(browser.count(&kind("deployments")), Some(1), "one of the two is in a chosen namespace");
+    assert_eq!(browser.count(&kind("secrets")), None, "a kind nobody watches has no count");
 
     // Another namespaced kind reads the same choice without being told.
     let _ = app.update(Message::OpenKind(id, Section::Workloads, kind("deployments")));
@@ -3684,11 +3698,20 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     assert_eq!(app.tab(id).unwrap().browser.detail.as_ref().unwrap().tab, DetailTab::Summary, "the panel stays");
     read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["listening on :8080", "starting", "out of memory"]);
-    shows(&app, &["2 containers, ended \u{b7} 3 lines", "web-new-a", "web-new-b", "out of memory", "10:00:00"]);
+    shows(
+        &app,
+        &[
+            "2 containers, ended \u{b7} 3 lines \u{b7} Last 500 lines",
+            "web-new-a",
+            "web-new-b",
+            "out of memory",
+            "10:00:00",
+        ],
+    );
     // Searching keeps the lines that match.
     log(&mut app, Event::Search("MEMORY".into()));
     assert_eq!(logs(&app), ["out of memory"]);
-    shows(&app, &["2 containers, ended \u{b7} 1 of 3 lines"]);
+    shows(&app, &["2 containers, ended \u{b7} 1 of 3 lines \u{b7} Last 500 lines"]);
     hides(&app, &["listening on :8080"]);
     log(&mut app, Event::Search(String::new()));
     log(&mut app, Event::Timestamps(false));
@@ -3719,7 +3742,7 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     assert_eq!(dock_tabs(&app, id), ["web", "web-new-b", "> web-new-b"]);
     read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["starting", "out of memory"]);
-    shows(&app, &["main, ended \u{b7} 2 lines"]);
+    shows(&app, &["main, ended \u{b7} 2 lines \u{b7} Last 500 lines"]);
     // A pod also has a Shell action, for its first container that is not
     // an init container.
     shows(&app, &["Shell"]);
@@ -3728,7 +3751,7 @@ fn logs_are_read_for_a_pod_and_for_everything_under_a_workload() {
     assert!(logs(&app).is_empty());
     read_front_log(&runtime, &mut app, id);
     assert_eq!(logs(&app), ["the run before"]);
-    shows(&app, &["main, the previous run \u{b7} 1 lines"]);
+    shows(&app, &["main, the previous run \u{b7} 1 lines \u{b7} Last 500 lines"]);
     // Copying takes the lines that show.
     let dock = app.tab(id).unwrap().dock.active.unwrap();
     let copied = app.tabs[0].dock.update(crate::dock::Event::Logs(dock, Event::Copy), "fake");

@@ -15,6 +15,7 @@ covers version 1.0 on Linux and macOS.
 - [The cluster's overview](#the-clusters-overview)
 - [Helm](#helm)
 - [Argo CD](#argo-cd)
+- [Flux, cert-manager, the Gateway API and autoscalers](#flux-cert-manager-the-gateway-api-and-autoscalers)
 - [Automations](#automations)
 - [Settings](#settings)
 - [The system tray](#the-system-tray)
@@ -65,11 +66,53 @@ the kubeconfig work as they do with `kubectl`.
   stars it as a favourite, moves it, renames it, opens its settings or
   removes it from view. Ctrl+1 to Ctrl+9 open the first nine, Ctrl+Tab
   goes to the next open one.
+- The **Fleet** page (the pulse button under Clusters in the cluster bar,
+  View, Fleet, or Ctrl+Shift+F) shows every open cluster side by side,
+  the ones with problems first: whether it is connected, how many nodes
+  are ready, how many pods fail, how many were OOM-killed, CPU and memory
+  in use and asked for, and the version of Kubernetes. Press a cluster's
+  name for its overview, or a figure for its nodes or for its pods
+  filtered to the ones counted. Pods are counted in the namespaces chosen
+  for that cluster. Only clusters that are open are read.
 - **File, Import kubeconfig** adds another file. Only its path is kept;
   credentials stay in the file. Nothing Plancia does changes a kubeconfig
   file.
 - A cluster's **settings** hold the name and the two letters it goes by in
-  Plancia, and where its Prometheus is.
+  Plancia, where its Prometheus is, and how careful Plancia is with it
+  (below).
+
+### Protected and read-only clusters
+
+Two settings of a cluster, in its settings and in the menu of its tile, for
+the clusters where a slip costs most. Both are Plancia's own: they are kept
+in its settings file and change nothing in the cluster or the kubeconfig.
+
+- **Protected** is for production. The tile is drawn in red with a shield
+  on its corner (a lock when it is read-only too), and the title bar shows **Protected** on every page of
+  the cluster. Whatever removes or moves things then asks for the
+  cluster's name, typed exactly as Plancia shows it, before its button can
+  be pressed: deleting anything, draining or cordoning a node, restarting
+  a workload, scaling one to zero, rolling back or uninstalling a Helm
+  release, an Argo CD rollback or a sync that prunes (a dry run does not
+  ask), and every run of an automation. Enter in the field confirms once
+  the name is right. Scaling to another number, pausing, suspending,
+  triggering a CronJob, uncordoning, applying edited YAML, a Helm upgrade
+  and stopping an Argo CD operation go on as on any cluster.
+- **Read-only** turns every change off. The commands that would change
+  the cluster are disabled, with a note or a tooltip that says why: edit
+  and apply YAML, delete, scale, restart, pause, suspend, trigger, cordon,
+  drain, every Helm and Argo CD action (a refresh included), every run of
+  an automation, and shells, since a shell can change anything. Lists,
+  logs and port-forwards work as always, and automations can still be
+  written and saved. The shells that are open close when a cluster is made
+  read-only; an automation that is running goes on to its end. Besides the
+  disabled commands, Plancia refuses the change itself where it would be
+  sent, so nothing reaches the cluster even from a command that was missed.
+
+The title bar shows **Read-only** beside or instead of **Protected**; a
+cluster can be either or both. Read-only is not a permission of the
+cluster: `kubectl` and other tools with the same kubeconfig can still
+change it.
 
 Start Plancia on one cluster with `plancia --context NAME`.
 
@@ -80,8 +123,10 @@ the open cluster, the page, and the **side panel** of the selected
 resource. Shells and logs open in a **dock** under the page.
 
 The left menu follows the grouping of OpenLens: Overview, Nodes, Workloads,
-Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Access Control,
-Custom Resources, Automations. Ctrl+B collapses it to icons; drag its edge
+Config, Network, Storage, Namespaces, Events, Helm, Argo CD, Autoscaling,
+Access Control, Custom Resources, Automations. In a cluster that has them
+installed, Gateway API joins them after Network, and Flux and cert-manager
+after Argo CD. Ctrl+B collapses it to icons; drag its edge
 to resize it.
 
 **Namespaces.** One choice for the whole cluster, at the foot of the left
@@ -154,7 +199,7 @@ cluster has Prometheus.
 
 - **Logs** of anything with containers: a pod, or every pod of a workload.
   Follow, search, the previous run of a container, one container or all.
-  Text can be selected and copied.
+  Text can be selected and copied. More under [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
 - Both open as tabs of the dock under the page and stay open while you
   look at something else. Ctrl+W closes the tab on screen (Ctrl+Shift+W
@@ -181,6 +226,36 @@ cluster has Prometheus.
   then twice as long each time, 30 seconds at most) and looks for a pod
   again; meanwhile it shows Retrying. Forwards stop when the cluster is
   disconnected or its tab is closed.
+
+### The log viewer
+
+The line above a log has its controls; the line under it says what is read
+and how much of it shows.
+
+- **Search** keeps the lines that contain what you type, whatever its
+  case. Between slashes it is a regular expression: `/timeout|refused/`.
+- **Range** chooses what part of the log is read: the last 500 lines (the
+  default), the last minutes or hours, everything, or between two moments
+  you type. Times are in UTC, as the times of the log are: `10:05` for
+  today, `2026-12-01 10:05` for another day. Without an end the log is
+  followed. Choosing a range reads the log again; the newest 10,000 lines
+  are kept.
+- **JSON** shows lines that are JSON objects as their fields:
+  `WARN slow request path=/cart took=1.5`. **Fields** lists the fields
+  found. Untick one to leave it out of the lines; open one to see its most
+  frequent values, and press a value to keep only the lines that have it.
+  Values of the same field are alternatives; different fields must all
+  match. The filters in force show on top of the column: press one to
+  remove it.
+- **Highlights** colours what matches a rule: a pattern (as in the
+  search), a colour (press the swatch for the next one) and whether the
+  whole line is coloured or only the text found. The first rule that
+  matches wins. Highlights are the same for every log and are kept.
+- **Searches** saves the search that is on, with its field filters, under
+  a name, and applies a saved one with a press. They are kept too.
+- The **download** button beside Copy saves the lines that show to a file
+  you choose: text with full timestamps, or JSON Lines if the name ends in
+  `.jsonl`, `.ndjson` or `.json`.
 
 ## The cluster's overview
 
@@ -212,6 +287,46 @@ and health, read from Argo CD's custom resources with cluster access alone.
 An Application shows its source and destination, its resources, its last
 operation and its history, and can be synced (all or some resources,
 pruning, dry run), refreshed, stopped and rolled back.
+
+## Flux, cert-manager, the Gateway API and autoscalers
+
+Each of these is a section of the left menu with a list for every kind,
+and its rows open like any other: into what they lead to, to any depth.
+Flux, cert-manager and Gateway API show only in a cluster that serves
+their kinds; Autoscaling is always there, with KEDA's kinds where KEDA is
+installed. Everything is read from the custom resources, with cluster
+access alone.
+
+- **Flux.** Kustomizations, Helm releases, the sources (Git and OCI
+  repositories, Helm repositories and charts, buckets) and, where
+  installed, the kinds of image automation and notification. A row says
+  Ready, Reconciling, Stalled or Suspended, its revision, the controller's
+  last message and when that changed. A source opens into the
+  Kustomizations and Helm releases that read it; a Kustomization into what
+  it applied (its inventory), a Helm release into what it installed, each
+  with its own status and tree. The side panel of a Kustomization lists
+  its whole inventory. The row menu has Reconcile, Reconcile with source,
+  Suspend and Resume.
+- **cert-manager.** Certificates with their state, when they expire, their
+  DNS names, issuer and Secret. One that has expired is red; one that is
+  past its renewal time and was not renewed is amber. A Certificate opens
+  into its requests, their ACME orders and challenges, its Secret and its
+  issuer; an issuer opens into the Certificates that name it. Renew, in
+  the row menu, asks first and then has cert-manager issue the
+  certificate again, as `cmctl renew` does.
+- **Gateway API.** A Gateway class opens into its Gateways, a Gateway into
+  its listeners, a listener into the routes attached to it, from whatever
+  namespace, and a route into its Services and their pods. Rows say
+  Accepted, Programmed or the reason they are not; the side panel of a
+  Gateway has every listener with its conditions, that of a route every
+  parent with the Gateway's answer, and the backends.
+- **Autoscaling.** A HorizontalPodAutoscaler shows its target, each metric
+  as its reading against its target (`cpu 43%/80%`), the replicas it has
+  and wants, and whether it is at its maximum or cannot scale. A KEDA
+  ScaledObject shows its triggers and whether it is Active, Idle, on its
+  Fallback or Paused; it opens into the autoscaler KEDA made for it and on
+  to the workload. Pause autoscaling and Resume autoscaling set and remove
+  KEDA's `autoscaling.keda.sh/paused` annotation.
 
 ## Automations
 
@@ -263,6 +378,7 @@ Cmd, except Ctrl+Tab.
 | Ctrl+K | Command palette |
 | Ctrl+1 to Ctrl+9 | Open that cluster of the cluster bar |
 | Ctrl+Tab | Next open cluster |
+| Ctrl+Shift+F | Fleet: every open cluster side by side |
 | Ctrl+B | Collapse or expand the left menu |
 | Ctrl+Shift+N | Namespace checklist |
 | `/` or Ctrl+F | Filter the list |
@@ -291,7 +407,7 @@ On this computer it keeps, under `~/.config/plancia/`:
 
 | File or folder | What |
 |---|---|
-| `settings.toml` | The settings, with the saved port forwards of each cluster |
+| `settings.toml` | The settings, with the highlights and the saved searches of logs, and the saved port forwards of each cluster |
 | `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `runs/` | The records of the last 200 runs of automations |

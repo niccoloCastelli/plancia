@@ -512,3 +512,102 @@ fn settings_of_older_versions_load_without_port_forwards() {
     assert_eq!((kept[0].port, kept[0].local, kept[0].autostart), (8080, None, true));
     assert_eq!(kept[0].scheme, plancia_core::forward::Scheme::Http);
 }
+
+#[test]
+fn a_cluster_is_protected_or_read_only_and_the_file_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plancia/settings.toml");
+    let (file, other) = (Path::new("/clusters/prod.yaml"), Path::new("/clusters/dev.yaml"));
+    let mut settings = Settings::default();
+    assert!(!settings.is_protected(file, "prod") && !settings.is_read_only(file, "prod"));
+    assert!(!settings.set_guard(file, "prod", false, false), "neither is what it was");
+
+    assert!(settings.set_guard(file, "prod", true, false));
+    assert!(!settings.set_guard(file, "prod", true, false), "nothing changed");
+    assert!(settings.is_protected(file, "prod") && !settings.is_read_only(file, "prod"));
+    // The pair of file and context is the cluster: the same context of
+    // another file is another cluster.
+    assert!(!settings.is_protected(other, "prod") && !settings.is_protected(file, "dev"));
+
+    assert!(settings.set_guard(other, "dev", false, true));
+    assert!(settings.is_read_only(other, "dev") && !settings.is_protected(other, "dev"));
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[[guards]]") && text.contains("protected = true") && text.contains("read-only = true"));
+    assert!(!text.contains("protected = false") && !text.contains("read-only = false"), "{text}");
+    assert_eq!(Settings::load(&path).settings, settings);
+
+    // Neither any more: the cluster leaves the file.
+    assert!(settings.set_guard(file, "prod", false, false));
+    assert!(settings.set_guard(other, "dev", false, false));
+    assert!(settings.guards.is_empty());
+    settings.save(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("guards"));
+}
+
+#[test]
+fn a_settings_file_from_before_protection_reads_as_unprotected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    std::fs::write(&path, "theme = \"dark\"\n").unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    assert!(loaded.settings.guards.is_empty());
+}
+
+#[test]
+fn log_highlights_and_saved_searches_are_remembered() {
+    use plancia_core::{Colour, FieldFilter, Highlight, SavedSearch};
+    let mut settings = Settings::default();
+    assert!(settings.log_highlights.is_empty() && settings.log_searches.is_empty());
+    settings.log_highlights = vec![
+        Highlight { pattern: "error".into(), colour: Colour::Red, line: true },
+        Highlight { pattern: "/\\d{3}/".into(), colour: Colour::Blue, line: false },
+    ];
+    let filter = FieldFilter { field: "level".into(), value: "warn".into() };
+    let slow = SavedSearch { name: "Slow".into(), text: "took".into(), filters: vec![filter.clone()] };
+    assert!(settings.save_log_search(slow.clone()));
+    assert!(!settings.save_log_search(slow.clone()), "the same again changes nothing");
+    assert!(settings.save_log_search(SavedSearch {
+        name: " Refused ".into(),
+        text: "/refused/".into(),
+        filters: vec![]
+    }));
+    // A search without a name, or that looks for nothing, is not kept.
+    assert!(!settings.save_log_search(SavedSearch { name: "  ".into(), text: "x".into(), filters: vec![] }));
+    assert!(!settings.save_log_search(SavedSearch { name: "Empty".into(), ..Default::default() }));
+    // The same name again replaces the search where it is.
+    assert!(settings.save_log_search(SavedSearch { name: "Slow".into(), text: "slow".into(), filters: vec![] }));
+    let names: Vec<&str> = settings.log_searches.iter().map(|search| search.name.as_str()).collect();
+    assert_eq!(names, ["Slow", "Refused"]);
+    assert_eq!(settings.log_searches[0].text, "slow");
+    assert!(settings.save_log_search(slow.clone()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    for part in [
+        "[[log-highlights]]",
+        "pattern = \"error\"",
+        "colour = \"red\"",
+        "whole-line = true",
+        "[[log-searches]]",
+        "name = \"Slow\"",
+        "field = \"level\"",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let read = Settings::load(&path).settings;
+    assert_eq!(read, settings);
+    assert_eq!(read.log_searches[0], slow);
+
+    assert!(settings.remove_log_search("Slow") && !settings.remove_log_search("Slow"));
+    assert_eq!(settings.log_searches.len(), 1);
+    // A file from before the log features has neither; a rule with only
+    // a pattern is yellow and marks the text it finds.
+    std::fs::write(&path, "theme = \"light\"\n\n[[log-highlights]]\npattern = \"oom\"\n").unwrap();
+    let read = Settings::load(&path).settings;
+    assert_eq!(read.log_highlights, [Highlight { pattern: "oom".into(), colour: Colour::Yellow, line: false }]);
+    assert!(read.log_searches.is_empty());
+}

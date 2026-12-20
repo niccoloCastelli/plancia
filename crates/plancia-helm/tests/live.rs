@@ -77,19 +77,19 @@ async fn live_release_is_decoded_compared_rolled_back_and_uninstalled() {
     assert!(changed.contains(&DiffLine::Added("  mode: \"fast\"".into())), "{changed:?}");
 
     // Changes go through the helm command, as the app runs it.
-    let said = cli::run(&helm, &Action::Rollback(1), &target).await.expect("rollback");
+    let said = cli::run(&helm, &Action::Rollback(1), &target, &plancia_core::Gate::default()).await.expect("rollback");
     assert!(said.to_lowercase().contains("rollback"), "{said}");
     let third = revision(&session, 3).await.expect("revision 3");
     assert!(third.manifest.contains("mode: \"slow\""), "the rollback deployed revision 1 again");
     let values = chart.join("upgrade-values.yaml");
     std::fs::write(&values, "mode: faster\n").unwrap();
     let upgrade = Action::Upgrade { chart: chart.display().to_string(), version: String::new(), values };
-    cli::run(&helm, &upgrade, &target).await.expect("upgrade");
+    cli::run(&helm, &upgrade, &target, &plancia_core::Gate::default()).await.expect("upgrade");
     assert_eq!(revision(&session, 4).await.expect("revision 4").values["mode"], "faster");
-    cli::run(&helm, &Action::Uninstall, &target).await.expect("uninstall");
+    cli::run(&helm, &Action::Uninstall, &target, &plancia_core::Gate::default()).await.expect("uninstall");
     assert!(revision(&session, 4).await.is_err(), "the release is gone");
     // A command that fails says what Helm said.
-    let failed = cli::run(&helm, &Action::Rollback(1), &target).await.unwrap_err();
+    let failed = cli::run(&helm, &Action::Rollback(1), &target, &plancia_core::Gate::default()).await.unwrap_err();
     assert!(failed.to_lowercase().contains("not found"), "{failed}");
     let _ = std::fs::remove_dir_all(&chart);
 }

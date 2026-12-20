@@ -107,6 +107,27 @@ pub fn chip(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
     }
 }
 
+/// The badge of a protected cluster: `danger-soft` with a `danger-line`
+/// border and `danger-text` words.
+pub fn danger_chip(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::DangerSoft).into()),
+        text_color: Some(theme.color(T::DangerText)),
+        border: Border { color: theme.color(T::DangerLine), width: 1.0, radius: RADIUS_SM.into() },
+        ..Default::default()
+    }
+}
+
+/// The disc under the shield or the lock on the corner of a cluster's
+/// tile: the colour of the bar, so the mark reads over the tile's edge.
+pub fn guard_mark(theme: &Theme) -> impl Fn(&iced::Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(theme.color(T::BgSubtle).into()),
+        border: border::rounded(RADIUS_FULL),
+        ..Default::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Btn {
     Primary,
