@@ -11,8 +11,8 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 ## Status
 
-Milestones **M0, Foundation**, **M1, Resource engine**, and **M2,
-Hierarchy**, are done.
+Milestones **M0, Foundation**, **M1, Resource engine**, **M2, Hierarchy**,
+and **M3, Operations**, are done.
 
 - The app lists the contexts of your kubeconfig, connects to the ones you
   open, and shows each cluster's version and namespaces. Every cluster has
@@ -64,9 +64,21 @@ Hierarchy**, are done.
   list was left, and changes reach the window in batches, at most one
   every 100 ms.
 
-Plancia does not change anything in a cluster yet: it only gets, lists and
-watches. Events, Helm, Argo CD and Automations are placeholders that name
-the milestone that brings them. Measurements taken at M1 are in
+- The row menu changes the cluster: delete, scale, restart, pause and
+  resume, suspend, trigger a CronJob, cordon and drain. What removes or
+  moves things asks first, with the objects by name.
+- The YAML of an object can be edited in the side panel: Validate lets the
+  server check it without storing anything, Apply replaces the object.
+- ConfigMaps and Secrets list their data; a Secret's values show only when
+  asked. Events has its own section, and the side panel lists the events
+  about its object.
+- Whatever has containers has a Logs tab (follow, search, previous run,
+  one container or every pod of a workload); a pod has a Shell tab with a
+  terminal in a container, and its ports can be forwarded to this machine.
+
+Plancia changes a cluster only when you ask it to, through one of the
+actions above; browsing only gets, lists and watches. Helm, Argo CD and
+Automations are placeholders that name the milestone that brings them. Measurements taken at M1 are in
 [docs/spec.md](docs/spec.md#measurements).
 
 ## Build and run
@@ -150,6 +162,13 @@ cargo run --release -- --check --list
 cargo run --release -- --check --context my-context --get pods --namespace default --watch 10
 ```
 
+`--attach` opens a shell in a container in the terminal it is run in; the
+Shell tab of the app is this, inside a terminal widget.
+
+```bash
+cargo run --release -- --attach my-pod --container main --context my-context --namespace default
+```
+
 ## Workspace
 
 | Crate | Depends on | Holds |
@@ -179,6 +198,11 @@ list and watch of a few kinds, one of them custom), and the UI tests use
 iced's headless simulator. The UI tests also write pictures of each screen
 to `target/snapshots/`. Set `ICED_TEST_BACKEND=tiny-skia` to run them without
 a GPU.
+
+The write operations, logs, exec and port-forward also have tests against
+a real cluster, which run only when `PLANCIA_LIVE_CONTEXT` names a context
+of a throwaway cluster (they change it); the top of
+`crates/plancia-core/tests/live.rs` says what the cluster needs.
 
 The same fake server runs on its own, filled with pods, for trying the app
 without a cluster or with a very long list. It prints the kubeconfig to use:

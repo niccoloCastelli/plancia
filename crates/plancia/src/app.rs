@@ -1087,7 +1087,11 @@ impl App {
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
             Effect::FocusEditor => return operation::focus(plancia_ui::code::EDITOR_ID),
-            Effect::FollowLog => return operation::snap_to_end(log_id()),
+            // To the last line, without moving sideways: a snap to the end
+            // would show the ends of the lines instead of their starts.
+            Effect::FollowLog => {
+                return operation::scroll_to(log_id(), AbsoluteOffset { x: None, y: Some(f32::MAX) });
+            }
             Effect::FocusShell(terminal) => return iced_term::TerminalView::focus(terminal),
             Effect::FocusScale => {
                 return Task::batch([

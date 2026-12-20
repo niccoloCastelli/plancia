@@ -5,8 +5,8 @@
 //! - `PLANCIA_SHOW=<section>/<kind>` (e.g. `workloads/pods`) opens that
 //!   list as soon as the first cluster tab knows what its cluster serves.
 //! - `PLANCIA_FILTER=<text>`, `PLANCIA_SORT=<column index>`,
-//!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml` then filter and sort
-//!   the list, select a row and switch the detail panel to its YAML tab.
+//!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml|logs|shell` then filter
+//!   and sort the list, select a row and switch the detail panel to that tab.
 //!   `PLANCIA_EXPAND=<line,line>` opens those lines of the list, one after
 //!   the other, before the row is selected.
 //! - `PLANCIA_NAMESPACES=<a,b>` chooses those namespaces before the list
@@ -248,8 +248,11 @@ mod enabled {
         if let Some(row) = env("PLANCIA_SELECT").and_then(|v| v.parse().ok()) {
             steps.push(Message::SelectRow(tab, row));
         }
-        if env("PLANCIA_DETAIL").as_deref() == Some("yaml") {
-            steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml));
+        match env("PLANCIA_DETAIL").as_deref() {
+            Some("yaml") => steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml)),
+            Some("logs") => steps.push(Message::ShowDetailTab(tab, DetailTab::Logs)),
+            Some("shell") => steps.push(Message::ShowDetailTab(tab, DetailTab::Shell)),
+            _ => {}
         }
         for line in env("PLANCIA_FOLD").iter().flat_map(|v| v.split(',')).filter_map(|v| v.parse().ok()) {
             steps.push(Message::Browse(tab, Action::Fold(line)));

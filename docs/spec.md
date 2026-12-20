@@ -218,7 +218,7 @@ Development runs in ten milestones, each ending in something usable and each wit
 
 ### Status
 
-M0, M1 and M2 are done (20 December 2026). M3 is next.
+M0 to M3 are done (20 December 2026). M4 is next.
 
 ### Decisions made in M1
 
@@ -257,6 +257,19 @@ M0, M1 and M2 are done (20 December 2026). M3 is next.
 - **Slim pods and ReplicaSets.** Of these two kinds the store keeps only what lists, relations and roll-ups read (`slim.rs`), and their list is read from the server one object at a time, each slimmed before the next is parsed. The side panel reads the whole object from the cluster when one is selected, as it does for lists watched as metadata only. JSON objects keep the order of their fields (`preserve_order`), which also lets a slimmed map give back the room of what was dropped.
 - **Kept across restarts.** The namespaces chosen for a cluster and the column layout of each kind (widths and hidden columns; the same for every cluster) are in the settings file. A chosen namespace that no longer exists is dropped when the cluster's namespaces are known.
 - **Not in M2.** A "Related" section in the side panel (the tree in the list is the only place relations show), an OOM-killed filter for pod lists and the roll-up on Namespaces (both with the cluster page, M4), and the tree widget in the gallery example.
+
+### Decisions made in M3
+
+- **Operations are data in `plancia-core`** (`ops.rs`): delete, scale, restart, pause and resume a rollout, suspend and resume, trigger a CronJob, cordon, uncordon and drain. Each says which kinds it applies to and whether it asks first. The row menu offers what applies to everything selected; an operation that turns a state around is offered in the direction the first object calls for. Delete, Restart and Drain ask in the confirmation dialog with the objects by name (focus on Cancel); Scale asks for a number. A toast says how each went, and the first failure in the server's words. Operations run one object after the other, so one failure does not stop the rest.
+- **Drain** cordons the node and evicts its pods through the eviction API, so disruption budgets hold. Pods of DaemonSets, mirror pods and finished pods stay. It does not wait for the pods to be gone.
+- **Editing YAML.** Edit in the YAML tab reads the latest version whole (a Secret's values included, as stored) into an editor. Validate sends it as a server dry-run; Apply replaces the object. The text keeps the resource version it was read with, so an object that changed meanwhile is refused, never overwritten. The name, namespace and kind cannot be changed. While an edit is open the panel stays on its object: Escape and other rows do not take it away, Cancel does.
+- **Secrets and ConfigMaps** list their data in the summary. A Secret's values are decoded and stay hidden until Reveal values is pressed; the copy button copies a value either way.
+- **Events** is a section with the cluster's events, the last one seen first, with type, reason, object, message and count. The side panel lists the events about its object, read when it opens and again when the object changes, at most every five seconds.
+- **Logs** are a tab of the side panel for whatever has containers: one container, a pod, or every pod under a workload (up to 20 containers, each line with its pod). It starts from the last 500 lines of each and follows; leaving the end stops following and returning resumes it. Search keeps the lines that match; Previous reads the run before the last restart; Times and Wrap change how lines show (wrapped, the last 500 show); Copy takes what shows. The newest 10,000 lines are kept.
+- **Port-forward.** The side panel of a pod lists the ports its containers declare, each with Forward: a free local port, open to this machine only, carried to the pod through the API server. Open forwards show on the pod and in a bar above every list of the cluster, with Stop; they end with the connection to the cluster. Forwarding to a Service and choosing the local port come later.
+- **Shell.** The Shell tab of a pod is a terminal (`iced_term`, on alacritty's terminal). It runs Plancia itself in a pseudo-terminal with `--attach`, which opens a shell in the container through the API server (bash where the image has it, else sh) and carries keys and output. So a shell needs no `kubectl`, and `plancia --attach POD --container NAME --context NAME` works in any terminal. The terminal keeps its own dark colours in the light theme for now.
+- **Tests.** The fake API server takes writes when a test asks for it. `crates/plancia-core/tests/live.rs` runs the write operations, YAML apply, logs, exec and port-forward against a real throwaway cluster when `PLANCIA_LIVE_CONTEXT` is set; it was run against k3s 1.31 in a container.
+- **Not in M3.** Watching a rollout or a drain to its end, a diff before applying YAML, forwarding to a Service, an icon for Drain (its menu row has none), the terminal in the gallery, and the M2 leftovers (a Related section in the side panel, the tree in the gallery).
 
 ### Where the resource views differ because of iced 0.14
 

@@ -204,6 +204,14 @@ above: a container with `container`, a custom resource with `component`,
 a built-in kind without its own with `box`. The OOM badge uses
 `oom-killed`. M2 needed no icon that the set did not have.
 
+### Operations (M3)
+
+The row menu uses the action icons above: `scroll-text` Logs, `terminal`
+Shell, `chevrons-up-down` Scale, `rotate-cw` Restart, `pause` and `play`
+for pausing, suspending, resuming and triggering, `ban` Cordon, `play`
+Uncordon, `trash-2` Delete, and `pencil` for editing the YAML. Drain has
+no icon in the set: its row keeps the slot empty until one is designed.
+
 ## Gaps
 
 No use in the app is without an icon in the set any more: the stand-ins

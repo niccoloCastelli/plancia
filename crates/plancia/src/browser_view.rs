@@ -706,21 +706,8 @@ impl App {
                     ));
                 }
             }
-            (None, DetailTab::Logs) => {
-                if let Some(logs) = &panel.logs {
-                    let log = move |event| Message::Browse(id, Action::Logs(event));
-                    let toggle = |label: &'static str, on: bool, event: crate::browser::logs::Event| {
-                        widget::text_button(t, label, if on { Btn::Secondary } else { Btn::Ghost }, Some(log(event)))
-                    };
-                    use crate::browser::logs::Event;
-                    bar = bar
-                        .push(toggle("Follow", logs.follow, Event::Follow(!logs.follow)))
-                        .push(toggle("Previous", logs.previous, Event::Previous(!logs.previous)))
-                        .push(toggle("Times", logs.timestamps, Event::Timestamps(!logs.timestamps)))
-                        .push(toggle("Wrap", logs.wrap, Event::Wrap(!logs.wrap)))
-                        .push(widget::icon_button(t, Icon::Copy, "Copy the lines shown", Some(log(Event::Copy))));
-                }
-            }
+            // The log has its own controls, beside its search field.
+            (None, DetailTab::Logs) => {}
         }
         let mut head =
             column![bar].spacing(SPACE_2).padding(Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });
@@ -823,8 +810,20 @@ impl App {
             (false, false) => "live",
         };
         let said = text(format!("{from}, {state} \u{b7} {lines}")).size(UI_SMALL).color(t.color(T::TextSecondary));
-        let mut head = column![row![container(search).width(220), said].spacing(SPACE_3).align_y(Alignment::Center)]
-            .spacing(SPACE_2);
+        let toggle = |label: &'static str, on: bool, event: Event| {
+            widget::text_button(t, label, if on { Btn::Secondary } else { Btn::Ghost }, Some(log(event)))
+        };
+        let controls = row![
+            container(search).width(Length::Fill),
+            toggle("Follow", logs.follow, Event::Follow(!logs.follow)),
+            toggle("Previous", logs.previous, Event::Previous(!logs.previous)),
+            toggle("Times", logs.timestamps, Event::Timestamps(!logs.timestamps)),
+            toggle("Wrap", logs.wrap, Event::Wrap(!logs.wrap)),
+            widget::icon_button(t, Icon::Copy, "Copy the lines shown", Some(log(Event::Copy))),
+        ]
+        .spacing(SPACE_1)
+        .align_y(Alignment::Center);
+        let mut head = column![controls, said].spacing(SPACE_2);
         if logs.left_out > 0 {
             let note = format!("{} more containers are not read: open one of the pods for its own.", logs.left_out);
             head = head.push(widget::muted(t, note));
