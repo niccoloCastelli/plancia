@@ -69,11 +69,13 @@ the kubeconfig work as they do with `kubectl`.
 - The **Fleet** page (the pulse button under Clusters in the cluster bar,
   View, Fleet, or Ctrl+Shift+F) shows every open cluster side by side,
   the ones with problems first: whether it is connected, how many nodes
-  are ready, how many pods fail, how many were OOM-killed, CPU and memory
-  in use and asked for, and the version of Kubernetes. Press a cluster's
-  name for its overview, or a figure for its nodes or for its pods
-  filtered to the ones counted. Pods are counted in the namespaces chosen
-  for that cluster. Only clusters that are open are read.
+  are ready, how many pods fail, how many were OOM-killed, how many are
+  pending, CPU and memory in use and asked for, and the version of
+  Kubernetes. Pods are those of the whole cluster. A pod that is pending
+  is not failing: it is counted on its own. Press a cluster's name for
+  its overview, or a figure for its nodes or for its pods filtered to
+  the ones counted, in every namespace. Only clusters that are open are
+  read.
 - **File, Import kubeconfig** adds another file. Only its path is kept;
   credentials stay in the file. Nothing Plancia does changes a kubeconfig
   file.
