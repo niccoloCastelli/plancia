@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 pub const GROUP: &str = "argoproj.io";
 /// The server Argo CD calls the cluster it runs in.
 pub const IN_CLUSTER: &str = "https://kubernetes.default.svc";
+/// The annotation that asks the controller to compare an Application
+/// again; the controller removes it when it has.
+pub const REFRESH: &str = "argocd.argoproj.io/refresh";
 /// Who Plancia says started an operation.
 const USERNAME: &str = "plancia";
 
@@ -96,6 +99,10 @@ pub struct Application {
     pub revision: String,
     /// Where it deploys to: the cluster's URL or name, and the namespace.
     pub destination: String,
+    /// The cluster's URL and the name Argo CD knows it by, as the
+    /// Application gives them: one of the two, the other is empty.
+    pub destination_server: String,
+    pub destination_name: String,
     pub destination_namespace: String,
     /// Argo CD syncs it by itself when it is out of sync.
     pub automated: bool,
@@ -106,6 +113,11 @@ pub struct Application {
     /// What Argo CD complains about: `(type, message)`.
     pub conditions: Vec<(String, String)>,
     pub reconciled: Option<i64>,
+    /// The refresh that was asked for and the controller has not done
+    /// yet: `normal` or `hard`.
+    pub refresh: Option<String>,
+    /// An operation was asked for and the controller has not taken it up.
+    pub requested: bool,
 }
 
 impl Application {
@@ -229,6 +241,8 @@ pub fn application(object: &DynamicObject) -> Application {
             server if !server.is_empty() => server,
             _ => text(data, "/spec/destination/name"),
         },
+        destination_server: text(data, "/spec/destination/server"),
+        destination_name: text(data, "/spec/destination/name"),
         destination_namespace: text(data, "/spec/destination/namespace"),
         automated: data.pointer("/spec/syncPolicy/automated").is_some_and(|automated| !automated.is_null()),
         operation,
@@ -236,7 +250,21 @@ pub fn application(object: &DynamicObject) -> Application {
         history,
         conditions: list(data, "/status/conditions").map(|c| (text(c, "/type"), text(c, "/message"))).collect(),
         reconciled: parse_time(&text(data, "/status/reconciledAt")),
+        refresh: object.metadata.annotations.as_ref().and_then(|annotations| annotations.get(REFRESH)).cloned(),
+        requested: data.get("operation").is_some_and(|operation| !operation.is_null()),
     }
+}
+
+/// Whether two API server addresses are the same cluster: as written,
+/// but for the case of scheme and host, a trailing slash and the port
+/// `https` has anyway.
+pub fn same_server(a: &str, b: &str) -> bool {
+    fn plain(url: &str) -> String {
+        let url = url.trim().trim_end_matches('/').to_lowercase();
+        let url = url.strip_suffix(":443").filter(|_| url.starts_with("https://")).unwrap_or(&url);
+        url.to_string()
+    }
+    !a.trim().is_empty() && plain(a) == plain(b)
 }
 
 /// What a sync does beyond applying the manifests.
@@ -275,7 +303,7 @@ pub fn sync_patch(options: &SyncOptions) -> Value {
 /// source again; `hard` also drops the cached manifests.
 pub fn refresh_patch(hard: bool) -> Value {
     let kind = if hard { "hard" } else { "normal" };
-    json!({"metadata": {"annotations": {"argocd.argoproj.io/refresh": kind}}})
+    json!({"metadata": {"annotations": {REFRESH: kind}}})
 }
 
 /// The patch that asks the controller to stop the operation in progress.
@@ -384,6 +412,25 @@ mod tests {
         let app = application(&multi);
         assert_eq!((app.path.as_str(), app.revision.as_str()), ("argo-cd (+1 more)", "10.10.3, ccccccc"));
         assert!(app.automated && !app.is_in_cluster() && app.operation.is_none());
+        assert_eq!((app.destination_name.as_str(), app.destination_server.as_str()), ("prod", ""));
+    }
+
+    #[test]
+    fn what_was_asked_and_not_done_yet_is_read() {
+        let mut asked = shop();
+        assert!(!application(&asked).requested && application(&asked).refresh.is_none());
+        asked.metadata.annotations = Some([(REFRESH.to_string(), "hard".to_string())].into());
+        asked.data["operation"] = json!({"sync": {}});
+        let app = application(&asked);
+        assert_eq!((app.refresh.as_deref(), app.requested), (Some("hard"), true));
+    }
+
+    #[test]
+    fn servers_are_compared_as_addresses() {
+        assert!(same_server("https://Prod.example.test:6443/", "https://prod.example.test:6443"));
+        assert!(same_server("https://prod.example.test:443", "https://prod.example.test"));
+        assert!(!same_server("https://prod.example.test:6443", "https://prod.example.test"));
+        assert!(!same_server("", ""));
     }
 
     #[test]

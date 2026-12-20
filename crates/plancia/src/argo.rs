@@ -5,6 +5,11 @@
 //! kind; what they say is read by `plancia-argocd`. Asking for a sync, a
 //! refresh, the end of an operation or a rollback is a patch of the
 //! Application, which Argo CD's controller acts on.
+//!
+//! A patch that was taken says nothing about what the controller does
+//! with it, so the section follows each thing it asked for ([`Pending`])
+//! on the Application itself until the controller has done it, has
+//! failed, or has shown no sign of life for too long, and says so.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -63,8 +68,132 @@ pub enum Ask {
     Confirm {
         ask: Box<Confirm>,
         patch: Value,
-        label: String,
+        act: Act,
     },
+}
+
+/// What Argo CD is asked to do with an Application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Sync { dry_run: bool },
+    Refresh { hard: bool },
+    Stop,
+    Rollback(i64),
+}
+
+impl Act {
+    /// What it is called in a sentence: "the sync of shop".
+    fn noun(self) -> String {
+        match self {
+            Act::Sync { dry_run: false } => "sync".to_string(),
+            Act::Sync { dry_run: true } => "dry run of the sync".to_string(),
+            Act::Refresh { hard: false } => "refresh".to_string(),
+            Act::Refresh { hard: true } => "hard refresh".to_string(),
+            Act::Stop => "stop".to_string(),
+            Act::Rollback(id) => format!("rollback to deployment {id}"),
+        }
+    }
+
+    /// One word for while it goes on: the Sync column of the row.
+    pub fn word(self) -> &'static str {
+        match self {
+            Act::Sync { .. } => "Syncing",
+            Act::Refresh { .. } => "Refreshing",
+            Act::Stop => "Stopping",
+            Act::Rollback(_) => "Rolling back",
+        }
+    }
+
+    /// While it goes on: "Syncing shop".
+    fn going(self, name: &str) -> String {
+        match self {
+            Act::Sync { dry_run: true } => format!("Dry run of the sync of {name}"),
+            Act::Refresh { hard: true } => format!("Refreshing {name} from scratch"),
+            Act::Stop => format!("Stopping the operation of {name}"),
+            Act::Rollback(id) => format!("Rolling {name} back to deployment {id}"),
+            act => format!("{} {name}", act.word()),
+        }
+    }
+
+    /// When it is done: "Synced shop".
+    fn done(self, name: &str) -> String {
+        match self {
+            Act::Sync { dry_run: false } => format!("Synced {name}"),
+            Act::Sync { dry_run: true } => format!("The dry run of the sync of {name} succeeded"),
+            Act::Refresh { hard: false } => format!("Refreshed {name}"),
+            Act::Refresh { hard: true } => format!("Refreshed {name} from scratch"),
+            Act::Stop => format!("Stopped the operation of {name}"),
+            Act::Rollback(id) => format!("Rolled {name} back to deployment {id}"),
+        }
+    }
+
+    /// Two of the same slot do not run at once on an Application: an
+    /// operation (a sync or a rollback), a refresh, a stop.
+    fn slot(self) -> u8 {
+        match self {
+            Act::Sync { .. } | Act::Rollback(_) => 0,
+            Act::Refresh { .. } => 1,
+            Act::Stop => 2,
+        }
+    }
+
+    /// How long the controller may show nothing before the section gives
+    /// up waiting, in seconds. A refresh reads the repository again.
+    fn patience(self) -> i64 {
+        match self {
+            Act::Refresh { .. } => REFRESH_PATIENCE,
+            _ => PATIENCE,
+        }
+    }
+}
+
+/// Seconds without a sign of the controller after which an operation or
+/// a stop that was asked for is given up on.
+pub const PATIENCE: i64 = 30;
+/// The same for a refresh.
+pub const REFRESH_PATIENCE: i64 = 60;
+
+/// How far something that was asked for has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The patch is on its way to the API server.
+    Sending,
+    /// The API server took the patch; the controller has not shown that
+    /// it saw it.
+    Waiting,
+    /// The controller is at it: the operation runs.
+    Running,
+}
+
+/// Something Argo CD was asked to do and has not finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub id: u64,
+    pub key: ObjKey,
+    pub act: Act,
+    pub stage: Stage,
+    /// The toast that says it is going on.
+    toast: u64,
+    /// When the stage began.
+    since: i64,
+    /// The Application before the patch: its last operation (when it
+    /// started and ended, its phase), when it was last compared, and its
+    /// resource version.
+    operation: (Option<i64>, Option<i64>, String),
+    reconciled: Option<i64>,
+    version: Option<String>,
+    /// The resource version the patch left.
+    written: Option<String>,
+    /// The refresh annotation was seen on the Application.
+    seen: bool,
+}
+
+/// What the side panel says under the buttons about the last thing that
+/// was asked for the Application: that it goes on, or how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub kind: toast::Kind,
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -90,8 +219,9 @@ pub enum Event {
     Rollback(i64),
     Cancel,
     Confirm,
-    /// The patch was sent, or could not be.
-    Done(String, Result<(), String>),
+    /// The patch of this [`Pending`] was taken, leaving the Application
+    /// at that resource version, or was refused.
+    Done(u64, Result<Option<String>, String>),
     DismissToast(u64),
     HoverToast(u64, bool),
 }
@@ -100,12 +230,12 @@ pub enum Event {
 pub enum Effect {
     None,
     /// Patch the Application: what for (in the words of an error), and
-    /// what to say when it is done.
+    /// the [`Pending`] to report the answer to with [`Event::Done`].
     Patch {
         key: ObjKey,
         patch: Value,
         action: String,
-        label: String,
+        pending: u64,
     },
 }
 
@@ -125,6 +255,11 @@ pub struct Argo {
     pub detail: Option<Detail>,
     pub ask: Option<Ask>,
     pub toasts: Toasts,
+    /// What was asked for and is not finished, oldest first.
+    pending: Vec<Pending>,
+    next_pending: u64,
+    /// How the last thing asked for each Application went.
+    notes: HashMap<ObjKey, Note>,
     pub table_offset: f32,
     _handle: Option<WatchHandle>,
 }
@@ -150,6 +285,9 @@ impl Argo {
             detail: None,
             ask: None,
             toasts: Toasts::default(),
+            pending: Vec::new(),
+            next_pending: 0,
+            notes: HashMap::new(),
             table_offset: 0.0,
             _handle: handle,
         };
@@ -157,8 +295,8 @@ impl Argo {
         argo
     }
 
-    /// Merge a batch from the store.
-    pub fn apply(&mut self, updates: &[Update]) {
+    /// Merge a batch from the store, at time `now`.
+    pub fn apply(&mut self, updates: &[Update], now: i64) {
         let mut changed = false;
         for update in updates.iter().filter(|update| Some(&update.query) == self.query.as_ref()) {
             for object in &update.applied {
@@ -174,6 +312,7 @@ impl Argo {
         }
         if changed {
             self.rebuild();
+            self.settle(now);
         }
     }
 
@@ -257,15 +396,188 @@ impl Argo {
         app.resources.iter().filter(|resource| detail.picked.contains(&pick_key(resource))).cloned().collect()
     }
 
-    fn patch(&self, patch: Value, verb: &str, label: &str) -> Effect {
-        match &self.detail {
-            Some(detail) => Effect::Patch {
-                key: detail.key.clone(),
-                patch,
-                action: format!("{verb} Application {}", detail.key.name),
-                label: label.to_string(),
-            },
-            None => Effect::None,
+    /// Ask Argo CD for something on the selected Application: remember
+    /// it, say that it goes on, and send the patch.
+    fn patch(&mut self, patch: Value, verb: &str, act: Act, now: i64) -> Effect {
+        let Some(key) = self.detail.as_ref().map(|detail| detail.key.clone()) else { return Effect::None };
+        // One of a kind at a time: its button is disabled meanwhile.
+        if self.pending.iter().any(|pending| pending.key == key && pending.act.slot() == act.slot()) {
+            return Effect::None;
+        }
+        let id = self.next_pending;
+        self.next_pending += 1;
+        let app = self.selected();
+        let operation = app.and_then(|app| app.operation.as_ref());
+        let going = act.going(&key.name);
+        let pending = Pending {
+            id,
+            key: key.clone(),
+            act,
+            stage: Stage::Sending,
+            toast: 0,
+            since: now,
+            operation: operation.map_or((None, None, String::new()), stamp),
+            reconciled: app.and_then(|app| app.reconciled),
+            version: self.objects.get(&key).and_then(|object| object.metadata.resource_version.clone()),
+            written: None,
+            seen: false,
+        };
+        let toast = self.toasts.push(toast::Kind::Running, going.clone(), now);
+        self.pending.push(Pending { toast, ..pending });
+        self.notes
+            .insert(key.clone(), Note { kind: toast::Kind::Running, text: format!("{going}: sending the request.") });
+        Effect::Patch { key: key.clone(), patch, action: format!("{verb} Application {}", key.name), pending: id }
+    }
+
+    /// What is going on with an Application because it was asked for
+    /// here, the oldest first.
+    pub fn pending(&self, key: &ObjKey) -> impl Iterator<Item = &Pending> {
+        self.pending.iter().filter(move |pending| &pending.key == key)
+    }
+
+    /// Whether this was asked for the Application and is not finished:
+    /// its button waits.
+    pub fn is_pending(&self, key: &ObjKey, act: impl Fn(Act) -> bool) -> bool {
+        self.pending(key).any(|pending| act(pending.act))
+    }
+
+    /// The word for what goes on with an Application, for its row: what
+    /// was asked for here, or an operation someone else started.
+    pub fn activity(&self, app: &Application) -> Option<&'static str> {
+        let key = ObjKey::new(Some(&app.namespace), &app.name);
+        if let Some(pending) = self.pending(&key).last() {
+            return Some(pending.act.word());
+        }
+        match app.operation.as_ref().map(|operation| operation.phase.as_str()) {
+            Some("Running") => Some("Syncing"),
+            Some("Terminating") => Some("Stopping"),
+            _ => None,
+        }
+    }
+
+    /// What the side panel says about the last thing asked for an
+    /// Application.
+    pub fn note(&self, key: &ObjKey) -> Option<&Note> {
+        self.notes.get(key)
+    }
+
+    /// End a [`Pending`]: its running toast becomes the outcome, which
+    /// the side panel keeps.
+    fn finish(&mut self, id: u64, kind: toast::Kind, text: String, now: i64) {
+        self.finish_with(id, kind, text, "", now);
+    }
+
+    /// The same, with more that only the side panel has room for.
+    fn finish_with(&mut self, id: u64, kind: toast::Kind, text: String, more: &str, now: i64) {
+        let Some(at) = self.pending.iter().position(|pending| pending.id == id) else { return };
+        let pending = self.pending.remove(at);
+        // A toast that was closed meanwhile comes back with the outcome.
+        self.toasts.dismiss(pending.toast);
+        self.toasts.push(kind, text.clone(), now);
+        self.notes.insert(
+            pending.key,
+            Note { kind, text: if more.is_empty() { format!("{text}.") } else { format!("{text}{more}") } },
+        );
+    }
+
+    /// Say where a [`Pending`] that goes on has got.
+    fn progress(&mut self, id: u64, stage: Stage, said: String, now: i64) {
+        let Some(pending) = self.pending.iter_mut().find(|pending| pending.id == id) else { return };
+        if pending.stage != stage {
+            pending.stage = stage;
+            pending.since = now;
+        }
+        let note = Note { kind: toast::Kind::Running, text: said };
+        if self.notes.get(&pending.key) != Some(&note) {
+            self.notes.insert(pending.key.clone(), note);
+        }
+    }
+
+    /// Compare what was asked for with what the Applications say now:
+    /// what the controller finished is reported, and so is what it has
+    /// not reacted to for too long.
+    fn settle(&mut self, now: i64) {
+        let stopping: BTreeSet<ObjKey> =
+            self.pending.iter().filter(|pending| pending.act == Act::Stop).map(|pending| pending.key.clone()).collect();
+        for pending in self.pending.clone() {
+            if pending.stage == Stage::Sending {
+                continue;
+            }
+            let name = pending.key.name.clone();
+            let found = self
+                .apps
+                .iter()
+                .find(|app| Some(&app.namespace) == pending.key.namespace.as_ref() && app.name == name)
+                .cloned();
+            let Some(app) = found else {
+                let said = format!("{name} is gone: the {} was not followed to its end", pending.act.noun());
+                self.finish(pending.id, toast::Kind::Failure, said, now);
+                continue;
+            };
+            let version = self.objects.get(&pending.key).and_then(|object| object.metadata.resource_version.clone());
+            let operation = app.operation.as_ref();
+            let going = pending.act.going(&name);
+            // Whether the controller finished it, and how.
+            let outcome = match pending.act {
+                Act::Refresh { .. } => {
+                    if app.refresh.is_some() {
+                        if let Some(held) = self.pending.iter_mut().find(|held| held.id == pending.id) {
+                            held.seen = true;
+                        }
+                        None
+                    } else {
+                        // The controller takes the annotation away when it
+                        // has compared. An Application that was not read
+                        // again since the patch says nothing yet.
+                        let read_again = version != pending.version && is_after(&version, &pending.written);
+                        (pending.seen || app.reconciled != pending.reconciled || read_again)
+                            .then(|| Ok(pending.act.done(&name)))
+                    }
+                }
+                Act::Sync { .. } | Act::Rollback(_) => match operation {
+                    // The operation before the patch is still what is there.
+                    Some(operation) if stamp(operation) != pending.operation => match operation.phase.as_str() {
+                        "Succeeded" => Some(Ok(pending.act.done(&name))),
+                        "Failed" | "Error" => Some(Err(match operation.message.as_str() {
+                            "" => format!("The {} of {name} failed", pending.act.noun()),
+                            message => format!("The {} of {name} failed: {message}", pending.act.noun()),
+                        })),
+                        phase => {
+                            let said = match operation.message.as_str() {
+                                "" => format!("{going}: {phase}."),
+                                message => {
+                                    format!("{going}: {phase}. {}", plancia_ui::widget::sentence(message.to_string()))
+                                }
+                            };
+                            self.progress(pending.id, Stage::Running, said, now);
+                            continue;
+                        }
+                    },
+                    _ => None,
+                },
+                Act::Stop => match operation {
+                    Some(operation) if operation.is_running() => None,
+                    _ => Some(Ok(pending.act.done(&name))),
+                },
+            };
+            match outcome {
+                Some(Ok(said)) => self.finish(pending.id, toast::Kind::Success, said, now),
+                // A sync that was stopped here ended as asked: the stop says so.
+                Some(Err(_)) if stopping.contains(&pending.key) => {
+                    self.toasts.dismiss(pending.toast);
+                    self.pending.retain(|held| held.id != pending.id);
+                }
+                Some(Err(said)) => self.finish(pending.id, toast::Kind::Failure, said, now),
+                None if pending.stage == Stage::Waiting && now - pending.since >= pending.act.patience() => {
+                    let said = format!("No response to the {} of {name}", pending.act.noun());
+                    let more = format!(
+                        " after {} seconds: is Argo CD's application controller running?",
+                        pending.act.patience()
+                    );
+                    self.finish_with(pending.id, toast::Kind::Failure, said, &more, now);
+                }
+                None => self.progress(pending.id, Stage::Waiting, format!("{going}: waiting for Argo CD."), now),
+            }
         }
     }
 
@@ -291,6 +603,8 @@ impl Argo {
             Event::Select(position) => match self.lines.get(position).cloned() {
                 Some(Line::Group { .. }) => return self.update(Event::Toggle(position), cluster, now),
                 Some(Line::App(at)) => {
+                    // What ended is said once: the panel opens without it.
+                    self.notes.retain(|_, note| note.kind == toast::Kind::Running);
                     // A press on the open Application closes its panel.
                     if self.is_selected(position) {
                         self.detail = None;
@@ -306,7 +620,10 @@ impl Argo {
                 }
                 None => {}
             },
-            Event::Close => self.detail = None,
+            Event::Close => {
+                self.detail = None;
+                self.notes.retain(|_, note| note.kind == toast::Kind::Running);
+            }
             Event::Show(tab) => {
                 if let Some(detail) = &mut self.detail {
                     detail.tab = tab;
@@ -342,8 +659,7 @@ impl Argo {
                 }
             }
             Event::Refresh { hard } => {
-                let label = if hard { "Asked for a hard refresh" } else { "Asked for a refresh" };
-                return self.patch(plancia_argocd::refresh_patch(hard), "refresh", label);
+                return self.patch(plancia_argocd::refresh_patch(hard), "refresh", Act::Refresh { hard }, now);
             }
             Event::Terminate => {
                 let Some(app) = self.selected() else { return Effect::None };
@@ -356,11 +672,8 @@ impl Argo {
                     action: "Stop the operation".to_string(),
                     destructive: true,
                 };
-                self.ask = Some(Ask::Confirm {
-                    ask: Box::new(ask),
-                    patch: plancia_argocd::terminate_patch(),
-                    label: "Asked to stop the operation".to_string(),
-                });
+                self.ask =
+                    Some(Ask::Confirm { ask: Box::new(ask), patch: plancia_argocd::terminate_patch(), act: Act::Stop });
             }
             Event::Rollback(id) => {
                 let Some(app) = self.selected() else { return Effect::None };
@@ -378,11 +691,7 @@ impl Argo {
                             action: format!("Roll back to deployment {id}"),
                             destructive: false,
                         };
-                        self.ask = Some(Ask::Confirm {
-                            ask: Box::new(ask),
-                            patch,
-                            label: format!("Asked to roll back to deployment {id}"),
-                        });
+                        self.ask = Some(Ask::Confirm { ask: Box::new(ask), patch, act: Act::Rollback(id) });
                     }
                     Err(reason) => {
                         self.toasts.push(
@@ -397,24 +706,31 @@ impl Argo {
             Event::Confirm => match self.ask.take() {
                 Some(Ask::Sync { prune, dry_run, only_picked }) => {
                     let resources = if only_picked { self.picked() } else { Vec::new() };
-                    let label = match (dry_run, resources.len()) {
-                        (true, _) => "Asked for a dry run of the sync".to_string(),
-                        (false, 0) => "Asked for a sync".to_string(),
-                        (false, count) => format!("Asked for a sync of {count} resources"),
-                    };
                     let patch = plancia_argocd::sync_patch(&SyncOptions { prune, dry_run, resources });
-                    return self.patch(patch, "sync", &label);
+                    return self.patch(patch, "sync", Act::Sync { dry_run }, now);
                 }
-                Some(Ask::Confirm { patch, label, .. }) => return self.patch(patch, "change", &label),
+                Some(Ask::Confirm { patch, act, .. }) => {
+                    let verb = match act {
+                        Act::Stop => "stop the operation of",
+                        Act::Rollback(_) => "roll back",
+                        _ => "change",
+                    };
+                    return self.patch(patch, verb, act, now);
+                }
                 None => {}
             },
-            Event::Done(label, result) => match result {
-                Ok(()) => {
-                    self.toasts.push(toast::Kind::Success, label, now);
+            Event::Done(id, result) => match result {
+                Ok(written) => {
+                    if let Some(pending) = self.pending.iter_mut().find(|pending| pending.id == id) {
+                        pending.stage = Stage::Waiting;
+                        pending.since = now;
+                        pending.written = written;
+                    }
+                    // The store may already hold what the controller did.
+                    self.settle(now);
                 }
-                Err(error) => {
-                    self.toasts.push(toast::Kind::Failure, plancia_ui::widget::sentence(error), now);
-                }
+                // The API server refused the patch, or did not answer.
+                Err(error) => self.finish(id, toast::Kind::Failure, plancia_ui::widget::sentence(error), now),
             },
             Event::DismissToast(id) => self.toasts.dismiss(id),
             Event::HoverToast(id, hovered) => self.toasts.hover(id, hovered, now),
@@ -422,10 +738,28 @@ impl Argo {
         Effect::None
     }
 
-    /// Time passed: toasts whose time is up go away.
+    /// Time passed: toasts whose time is up go away, and what the
+    /// controller did not react to is given up on.
     pub fn tick(&mut self, now: i64) {
         self.toasts.tick(now);
+        self.settle(now);
     }
+}
+
+/// Whether an Application at one resource version was read after the
+/// patch that left it at another. The API server counts versions up;
+/// where they are not numbers, a different one is taken to be later.
+fn is_after(version: &Option<String>, written: &Option<String>) -> bool {
+    let number = |version: &Option<String>| version.as_ref().and_then(|version| version.parse::<u64>().ok());
+    match (number(version), number(written)) {
+        (Some(version), Some(written)) => version > written,
+        _ => version != written,
+    }
+}
+
+/// What tells one operation of an Application from the next.
+fn stamp(operation: &plancia_argocd::Operation) -> (Option<i64>, Option<i64>, String) {
+    (operation.started, operation.finished, operation.phase.clone())
 }
 
 /// The name of the group of Applications no ApplicationSet generated.

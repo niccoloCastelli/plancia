@@ -729,7 +729,7 @@ impl App {
                     helm.apply(&updates, &tab.browser.namespaces);
                 }
                 if let Some(argo) = &mut tab.argo {
-                    argo.apply(&updates);
+                    argo.apply(&updates, self.now);
                 }
                 if let Some(overview) = &mut tab.overview {
                     let was_live = overview.is_live("Node") && overview.is_live("Pod");
@@ -822,16 +822,18 @@ impl App {
                 let Some(argo) = &mut tab.argo else { return Task::none() };
                 match argo.update(event, &tab.context, now) {
                     crate::argo::Effect::None => Task::none(),
-                    crate::argo::Effect::Patch { key, patch, action, label } => {
+                    crate::argo::Effect::Patch { key, patch, action, pending } => {
+                        let done = move |result| Message::Argo(id, crate::argo::Event::Done(pending, result));
                         let (Some(session), Some(kind)) = (tab.session.clone(), argo.kind.clone()) else {
-                            return Task::none();
+                            // Said, not dropped: the button would wait forever.
+                            return Task::done(done(Err(format!("could not {action}: the cluster is not connected"))));
                         };
                         Task::perform(
                             async move {
-                                let result = session.patch(&kind, &key, &patch, &action).await;
-                                (label, result.map_err(|err| err.to_string()))
+                                let patched = session.patch(&kind, &key, &patch, &action).await;
+                                patched.map(|object| object.metadata.resource_version).map_err(|err| err.to_string())
                             },
-                            move |(label, result)| Message::Argo(id, crate::argo::Event::Done(label, result)),
+                            done,
                         )
                     }
                 }
@@ -930,6 +932,9 @@ impl App {
                 let Some(found) = tab.browser.catalog().and_then(|catalog| catalog.find(&group, &kind)).cloned() else {
                     return Task::none();
                 };
+                // The object may be in another cluster that is open: an
+                // Application's resource in the cluster it deploys to.
+                self.active = Active::Cluster(id);
                 // The section that lists the kind; a custom or unlisted one
                 // is under Custom Resources.
                 let section = Section::ALL

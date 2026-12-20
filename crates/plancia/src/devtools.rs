@@ -33,6 +33,11 @@
 //!   the row `PLANCIA_SELECT` selected, `PLANCIA_CONFIRM=1` answers its
 //!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
 //!   the picture, for the run to get somewhere.
+//! - `PLANCIA_ARGO=<row>[:resources|history|refresh|hard|sync]` with
+//!   `PLANCIA_SHOW=argocd` opens the Application at that row of the flat
+//!   list and shows that tab of its side panel, or asks Argo CD for that
+//!   as the buttons do (a sync is confirmed as the dialog offers it);
+//!   `PLANCIA_WAIT` then says when the picture is taken.
 //! - `PLANCIA_SCREENSHOT=<file.png>` saves a picture of the window once
 //!   all of that has happened (or, without `PLANCIA_SHOW`, once the first
 //!   cluster tab has connected), then exits.
@@ -371,6 +376,30 @@ mod enabled {
                             if let Some(show) = show {
                                 steps = steps.chain(Task::done(Message::Helm(tab, crate::helm::Event::Show(show))));
                             }
+                        }
+                        // `PLANCIA_ARGO=<row>[:<what>]` opens an Application
+                        // and asks Argo CD for something, as its buttons do.
+                        if let Some(choice) = env("PLANCIA_ARGO") {
+                            use crate::argo::{Event, Grouping, Tab};
+                            let (row, what) = choice.split_once(':').unwrap_or((&choice, ""));
+                            let mut events =
+                                vec![Event::Group(Grouping::None), Event::Select(row.parse().unwrap_or(0))];
+                            events.extend(match what {
+                                "resources" => vec![Event::Show(Tab::Resources)],
+                                "history" => vec![Event::Show(Tab::History)],
+                                "refresh" => vec![Event::Refresh { hard: false }],
+                                "hard" => vec![Event::Refresh { hard: true }],
+                                "sync" => vec![Event::Sync, Event::Confirm],
+                                _ => Vec::new(),
+                            });
+                            steps = open_section(tab, section)
+                                .chain(Task::perform(tokio::time::sleep(Duration::from_millis(1200)), |()| {
+                                    Message::Tick
+                                }));
+                            for event in events {
+                                steps = steps.chain(Task::done(Message::Argo(tab, event)));
+                            }
+                            steps = steps.chain(later(wait(1500), Msg::Ready(tab)));
                         }
                         if let Some(choice) = env("PLANCIA_AUTOMATION") {
                             use crate::automations::{Event, View};

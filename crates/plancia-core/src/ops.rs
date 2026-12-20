@@ -226,19 +226,19 @@ impl ClusterSession {
     /// Change an object with a JSON merge patch. For what has no
     /// [`Operation`] of its own: the fields a controller acts on, such as
     /// the ones Argo CD reads on an Application. `action` says what is
-    /// being done, for the error: "sync Application shop".
+    /// being done, for the error: "sync Application shop". Answers the
+    /// object as the server keeps it after the patch.
     pub async fn patch(
         &self,
         kind: &ResourceKind,
         key: &ObjKey,
         patch: &Value,
         action: &str,
-    ) -> Result<(), SessionError> {
+    ) -> Result<DynamicObject, SessionError> {
         let api = self.api(kind, key.namespace.as_deref());
         let params = PatchParams { field_manager: Some(FIELD_MANAGER.to_string()), ..PatchParams::default() };
         bounded(&self.server, self.options.request_timeout, api.patch(&key.name, &params, &Patch::Merge(patch)))
             .await?
-            .map(drop)
             .map_err(|err| classify(err, &self.server, action))
     }
 

@@ -16,10 +16,10 @@ use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::table::{Cell, Column, ColumnWidth, Table, TreeCell};
 use plancia_ui::typography::*;
-use plancia_ui::{ColorToken as T, Icon, drawer, empty, font, input, toast, widget};
+use plancia_ui::{ColorToken as T, Icon, Status, drawer, empty, font, input, toast, widget};
 
 use crate::app::{App, ClusterTab, Message, TabId, table_id};
-use crate::argo::{Argo, Ask, Detail, Event, Grouping, Line, Tab, is_picked};
+use crate::argo::{Act, Argo, Ask, Detail, Event, Grouping, Line, Tab, is_picked};
 use crate::browser::Action;
 use crate::browser_view::{panel_layout, status_of};
 
@@ -40,7 +40,58 @@ fn columns() -> Vec<Column> {
     ]
 }
 
+/// Where an Application deploys to, as far as Plancia can go there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// The cluster on screen.
+    Here,
+    /// Another cluster that is connected in a tab: the tab, and the
+    /// context it shows.
+    Tab(TabId, String),
+    /// A cluster that is not connected here: nothing is opened for it.
+    Elsewhere,
+}
+
+/// A button that waits for its own request: the spinner before its
+/// label, and no press.
+fn action<'a>(
+    t: &'a plancia_ui::Theme,
+    label: &'static str,
+    kind: Btn,
+    waits: bool,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    if waits {
+        widget::labelled_button(t, Some(Icon::LoaderCircle), label, kind, None)
+    } else {
+        widget::text_button(t, label, kind, on_press)
+    }
+}
+
 impl App {
+    /// Where an Application of a tab deploys to. The cluster Argo CD runs
+    /// in is the one on screen; any other is looked for among the
+    /// clusters that are connected, by the address of its API server and
+    /// by its name (the kubeconfig's cluster or context).
+    pub(crate) fn argo_place(&self, id: TabId, app: &Application) -> Place {
+        if app.is_in_cluster() {
+            return Place::Here;
+        }
+        let found = self.tabs.iter().filter(|tab| tab.state.is_connected()).find(|tab| {
+            self.catalog.get(&tab.context).is_some_and(|entry| {
+                let server = entry.server.as_deref().unwrap_or_default();
+                plancia_argocd::same_server(&app.destination_server, server)
+                    || (!app.destination_name.is_empty()
+                        && (app.destination_name == entry.cluster || app.destination_name == entry.context))
+            })
+        });
+        match found {
+            Some(tab) if tab.id == id => Place::Here,
+            Some(tab) => Place::Tab(tab.id, tab.context.clone()),
+            None => Place::Elsewhere,
+        }
+    }
+
     /// The page of the Argo CD section.
     pub(crate) fn argo_page<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
         let t = self.theme();
@@ -159,7 +210,11 @@ impl App {
                             label: Cow::Borrowed(app.name.as_str()),
                             ..TreeCell::default()
                         }),
-                        Cell::Status(status_of(sync_level(&app.sync)), Cow::Borrowed(app.sync.as_str())),
+                        // What goes on with it comes before how it compares.
+                        match argo.activity(app) {
+                            Some(word) => Cell::Status(Status::Progress, Cow::Borrowed(word)),
+                            None => Cell::Status(status_of(sync_level(&app.sync)), Cow::Borrowed(app.sync.as_str())),
+                        },
                         Cell::Status(status_of(health_level(&app.health)), Cow::Borrowed(app.health.as_str())),
                         Cell::Secondary(Cow::Borrowed(app.project.as_str())),
                         Cell::Text(Cow::Owned(destination)),
@@ -214,23 +269,66 @@ impl App {
             [tab("Summary", Tab::Summary), tab("Resources", Tab::Resources), tab("History", Tab::History)],
         );
         let running = app.operation.as_ref().is_some_and(|operation| operation.is_running());
+        // A button whose request is out waits, with a spinner, until
+        // Argo CD has done it or has not answered for too long.
+        let key = &panel.key;
+        let operating = argo.is_pending(key, |act| matches!(act, Act::Sync { .. } | Act::Rollback(_)));
+        let syncing = argo.is_pending(key, |act| matches!(act, Act::Sync { .. }));
+        let refreshing = argo.is_pending(key, |act| matches!(act, Act::Refresh { .. }));
+        let stopping = argo.is_pending(key, |act| act == Act::Stop);
+        let refresh = |hard| (!refreshing).then(|| send(Event::Refresh { hard }));
         let actions = row![
-            widget::text_button(t, "Sync\u{2026}", Btn::Primary, (!running).then(|| send(Event::Sync))),
-            widget::text_button(t, "Refresh", Btn::Secondary, Some(send(Event::Refresh { hard: false }))),
-            widget::text_button(t, "Hard refresh", Btn::Ghost, Some(send(Event::Refresh { hard: true }))),
-            widget::text_button(t, "Stop", Btn::Ghost, running.then(|| send(Event::Terminate))),
+            action(t, "Sync\u{2026}", Btn::Primary, syncing, (!running && !operating).then(|| send(Event::Sync))),
+            action(
+                t,
+                "Refresh",
+                Btn::Secondary,
+                argo.is_pending(key, |act| act == Act::Refresh { hard: false }),
+                refresh(false)
+            ),
+            action(
+                t,
+                "Hard refresh",
+                Btn::Ghost,
+                argo.is_pending(key, |act| act == Act::Refresh { hard: true }),
+                refresh(true)
+            ),
+            action(t, "Stop", Btn::Ghost, stopping, (running && !stopping).then(|| send(Event::Terminate))),
         ]
         .spacing(SPACE_2);
-        let head = column![row![tabs].height(36), actions].spacing(SPACE_2).padding(Padding {
-            top: SPACE_3,
-            bottom: 0.0,
-            left: SPACE_4,
-            right: SPACE_4,
-        });
+        let mut head = column![row![tabs].height(36), actions].spacing(SPACE_2);
+        // What goes on, or how the last thing asked for ended.
+        let said = match (argo.note(key), &app.operation) {
+            (Some(note), _) => Some((note.kind, note.text.clone())),
+            // An operation someone else started.
+            (None, Some(operation)) if operation.is_running() => Some((
+                toast::Kind::Running,
+                match operation.message.as_str() {
+                    "" => format!("An operation is {}.", operation.phase.to_lowercase()),
+                    message => format!("An operation is {}: {message}", operation.phase.to_lowercase()),
+                },
+            )),
+            _ => None,
+        };
+        if let Some((kind, said)) = said {
+            let (glyph, token) = match kind {
+                toast::Kind::Running => (Icon::LoaderCircle, T::Info),
+                toast::Kind::Success => (Icon::CircleCheck, T::Success),
+                toast::Kind::Failure => (Icon::CircleAlert, T::Danger),
+            };
+            head = head.push(
+                row![
+                    widget::icon(t, glyph, ICON_SM, token),
+                    text(said).size(UI_SMALL).color(t.color(T::TextSecondary)).width(Length::Fill),
+                ]
+                .spacing(SPACE_2),
+            );
+        }
+        let head = head.padding(Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });
         let content: Element<'a, Message> = match panel.tab {
-            Tab::Summary => self.argo_summary(app),
+            Tab::Summary => self.argo_summary(id, app),
             Tab::Resources => self.argo_resources(id, argo, panel, app),
-            Tab::History => self.argo_history(id, app),
+            Tab::History => self.argo_history(id, argo, panel, app),
         };
         let meta = detail::meta_line(
             t,
@@ -242,16 +340,25 @@ impl App {
         detail::side_panel(t, app.name.clone(), meta, width, send(Event::Close), column![head, content])
     }
 
-    fn argo_summary<'a>(&'a self, app: &'a Application) -> Element<'a, Message> {
+    fn argo_summary<'a>(&'a self, id: TabId, app: &'a Application) -> Element<'a, Message> {
         let t = self.theme();
         let ago = |at: i64| format!("{} ago", age(self.now - at));
         let fact = |label: &'static str, value: String| {
             let shown: Element<'a, Message> = text(value).size(UI).color(t.color(T::Text)).into();
             (label.to_string(), shown, None)
         };
-        let destination = match (app.is_in_cluster(), app.destination_namespace.as_str()) {
-            (true, namespace) => format!("{namespace} in this cluster"),
-            (false, namespace) => format!("{namespace} in {}", app.destination),
+        // A cluster that is connected in another tab is a way there; one
+        // that is not is only named.
+        let namespace = app.destination_namespace.as_str();
+        let destination: (String, Element<'a, Message>, Option<Message>) = match self.argo_place(id, app) {
+            Place::Here => fact("Destination", format!("{namespace} in this cluster")),
+            Place::Elsewhere => fact("Destination", format!("{namespace} in {}", app.destination)),
+            Place::Tab(there, context) => {
+                let label = if namespace.is_empty() { context } else { format!("{namespace} in {context}") };
+                let link =
+                    button(text(label).size(UI)).padding(0).style(style::link(t)).on_press(Message::SelectTab(there));
+                ("Destination".to_string(), link.into(), None)
+            }
         };
         let facts = detail::fields(
             t,
@@ -261,7 +368,7 @@ impl App {
                 fact("Path or chart", app.path.clone()),
                 fact("Follows", app.target_revision.clone()),
                 fact("Compared with", app.revision.clone()),
-                fact("Destination", destination),
+                destination,
                 fact("Automated sync", if app.automated { "On" } else { "Off" }.to_string()),
                 fact("Generated by", app.set.clone().unwrap_or_else(|| "nothing".to_string())),
                 fact("Compared", app.reconciled.map(ago).unwrap_or_default()),
@@ -325,21 +432,33 @@ impl App {
                 .into();
         }
         let picked = argo.picked().len();
-        let note = match picked {
+        let mut note = match picked {
             0 => "Tick resources to sync only those.".to_string(),
             count => format!("{count} ticked: Sync offers to sync only those."),
         };
+        // Where the resources are: in the cluster of a tab, their names
+        // open them there.
+        let place = self.argo_place(id, app);
+        let there = match &place {
+            Place::Here => Some(id),
+            Place::Tab(there, context) => {
+                note = format!("{note} They are in {context}: a name opens it there.");
+                Some(*there)
+            }
+            Place::Elsewhere => None,
+        };
         let rows = app.resources.iter().enumerate().map(|(index, resource)| {
             let tick = widget::checkbox(t, "", is_picked(panel, resource), Some(send(Event::Pick(index))));
-            let name: Element<'a, Message> = if app.is_in_cluster() {
-                // In this cluster: the name opens the list of its kind on it.
+            let name: Element<'a, Message> = if let Some(there) = there {
+                // In a cluster that is open: the name opens the list of
+                // its kind on it, in that cluster's tab.
                 let namespace =
                     resource.namespace.clone().or(Some(app.destination_namespace.clone()).filter(|n| !n.is_empty()));
                 let key = plancia_core::ObjKey::new(namespace.as_deref(), &resource.name);
                 button(text(resource.name.clone()).size(UI).wrapping(Wrapping::None))
                     .padding(0)
                     .style(style::link(t))
-                    .on_press(Message::Reveal(id, resource.group.clone(), resource.kind.clone(), key))
+                    .on_press(Message::Reveal(there, resource.group.clone(), resource.kind.clone(), key))
                     .into()
             } else {
                 text(resource.name.clone()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None).into()
@@ -387,12 +506,21 @@ impl App {
         .into()
     }
 
-    fn argo_history<'a>(&'a self, id: TabId, app: &'a Application) -> Element<'a, Message> {
+    fn argo_history<'a>(
+        &'a self,
+        id: TabId,
+        argo: &'a Argo,
+        panel: &'a Detail,
+        app: &'a Application,
+    ) -> Element<'a, Message> {
         let t = self.theme();
         if app.history.is_empty() {
             return container(widget::muted(t, "Nothing was deployed yet.")).padding(SPACE_4).into();
         }
         let current = app.history.first().map(|entry| entry.id);
+        // No rollback while an operation runs or one was asked for.
+        let busy = app.operation.as_ref().is_some_and(|operation| operation.is_running())
+            || argo.is_pending(&panel.key, |act| matches!(act, Act::Sync { .. } | Act::Rollback(_)));
         let mut rows = column![].spacing(SPACE_2);
         if app.automated {
             rows = rows.push(widget::muted(
@@ -413,11 +541,12 @@ impl App {
             if Some(entry.id) == current {
                 line = line.push(widget::muted(t, "current"));
             } else {
-                line = line.push(widget::text_button(
+                line = line.push(action(
                     t,
                     "Roll back to it",
                     Btn::Ghost,
-                    (!app.automated).then(|| Message::Argo(id, Event::Rollback(entry.id))),
+                    argo.is_pending(&panel.key, |act| act == Act::Rollback(entry.id)),
+                    (!app.automated && !busy).then(|| Message::Argo(id, Event::Rollback(entry.id))),
                 ));
             }
             rows = rows.push(line.height(ROW_HEIGHT)).push(widget::divider_h(t));
