@@ -462,7 +462,7 @@ M9 is the release: what was still missing from the specification (the command pa
 - **Open in browser** runs `xdg-open` (Linux) or `open` (macOS) on `http://localhost:<local port>` or `https://...`; no crate was added. The scheme defaults from the forwarded port and its name (`default_scheme`: 443, ports ending in 443, names containing `https`) and is changed in Edit.
 - **Toasts** are the shell's, so they show on any page: a forward the user started says where it listens; saved forwards that start with the connection say so once, together; a forward that loses its pod says why, and that same toast says when it is back; failures stay until dismissed.
 - **Tests.** Unit tests for the settings (round trip, a 1.0 file, a hand-written minimal entry), the scheme, the backoff, the choice of pod and port, and the model's restart logic; app tests through the simulator for the view, the dialog, the keyboard and the side panel; `live_a_forward_to_a_service_follows_its_pods` in `crates/plancia-core/tests/live.rs` against a throwaway k3s (a Service with a named target port, a taken port, a deleted pod).
-- **Not built:** forwards to workloads, UDP, a choice of listening address, several forwards to one port of one target, a Save icon (the button has a label only; the design system has no icon for it).
+- **Not built:** forwards to workloads, UDP, a choice of listening address, several forwards to one port of one target.
 
 ### Where the resource views differ because of iced 0.14
 

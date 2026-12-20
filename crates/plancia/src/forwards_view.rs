@@ -165,7 +165,8 @@ impl App {
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
         if entry.is_some_and(|entry| !entry.saved) {
-            actions = actions.push(widget::text_button(t, "Save", Btn::Secondary, on(Event::Save)));
+            let save = widget::labelled_button(t, named(action::SAVE), "Save", Btn::Secondary, on(Event::Save));
+            actions = actions.push(save);
         }
         actions
             .push(widget::labelled_button(t, named(action::EDIT), "Edit", Btn::Secondary, on(Event::Edit)))
@@ -213,7 +214,8 @@ impl App {
         control = control.push(widget::icon_button(t, Icon::ExternalLink, "Open in browser", open));
         control = control.push(stop);
         if !entry.saved {
-            control = control.push(widget::text_button(t, "Save", Btn::Ghost, Some(send(Event::Save(entry_id)))));
+            let save = Some(send(Event::Save(entry_id)));
+            control = control.push(widget::labelled_button(t, named(action::SAVE), "Save", Btn::Ghost, save));
         }
         (control.into(), Some(Message::Browse(id, crate::browser::Action::Copy(address))))
     }

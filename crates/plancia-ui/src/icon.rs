@@ -122,6 +122,7 @@ icons! {
     RotateCw => "lucide" / "rotate-cw",
     Route => "lucide" / "route",
     Ruler => "lucide" / "ruler",
+    Save => "lucide" / "save",
     Scaling => "lucide" / "scaling",
     ScrollText => "lucide" / "scroll-text",
     Server => "lucide" / "server",

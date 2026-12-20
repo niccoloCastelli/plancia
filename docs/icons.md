@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (107): the icons of the design system's set, all from the
+Lucide (108): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -117,6 +117,7 @@ Every name in the mapping below is bundled.
 | Scale | chevrons-up-down |
 | Port forward | cable |
 | Copy | copy |
+| Save (a port-forward, a search, a view) | save |
 | YAML | braces |
 | Roll back | undo-2 |
 | Revision history | history |
@@ -236,7 +237,8 @@ The Port forwards entry of the Network group and its empty state use
 `external-link` Open in browser, `copy` Copy address, `pencil` Edit,
 `trash-2` Delete. In the side panel of a pod or a Service: `external-link`
 and `square` beside the local address, `rotate-cw` to try a failed forward
-again. Save has a label and no icon: the set has none for it.
+again. Save, in the header and in the side panel, uses `save`, added to
+the set for it.
 
 ## Gaps
 

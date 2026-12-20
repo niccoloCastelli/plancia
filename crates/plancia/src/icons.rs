@@ -95,6 +95,8 @@ pub mod action {
     pub const STOP: &str = "square";
     pub const COPY: &str = "copy";
     pub const EDIT: &str = "pencil";
+    /// Keep something: a port-forward.
+    pub const SAVE: &str = "save";
 }
 
 /// The icon with this file name, if it is bundled.
