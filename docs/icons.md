@@ -277,7 +277,7 @@ dropped again after the design review.
 | Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
 | TriggerAuthentication, ClusterTriggerAuthentication | key-square |
 
-### Files of a container and the node shell (after 1.1.0)
+### Files of a container and the node shell (1.2.0)
 
 | Use | Icon |
 |---|---|
@@ -328,7 +328,7 @@ and `square` beside the local address, `rotate-cw` to try a failed forward
 again. Save, in the header and in the side panel, uses `save`, added to
 the set for it.
 
-### Access (after 1.1.0)
+### Access (1.2.0)
 
 The Access entry of the Access Control group and of the command palette,
 its empty states and the Check access command (row menu of a service

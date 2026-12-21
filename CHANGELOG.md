@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - Saved views: a list as it was arranged (namespaces, filter, columns
   with their order, widths and sort) is kept under a name from the Views
