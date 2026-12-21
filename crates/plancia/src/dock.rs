@@ -1,12 +1,15 @@
-//! The dock of a cluster: shells and logs as tabs under the page, the way
-//! Lens has them. A tab is opened from the menu of a row or from the side
-//! panel and stays, whatever is browsed above it, until it is closed or
-//! the cluster is. Closing a shell ends it; closing a log stops reading it.
+//! The dock of a cluster: shells, logs and the files of containers as
+//! tabs under the page, the way Lens has them. A tab is opened from the
+//! menu of a row or from the side panel and stays, whatever is browsed
+//! above it, until it is closed or the cluster is. Closing a shell ends
+//! it (a shell on a node also deletes its pod); closing a log stops
+//! reading it; closing a files tab stops the copies it runs.
 
 use plancia_core::ObjKey;
 use plancia_ui::dock::Mode;
 
 use crate::browser::logs::{self, Logs, Source};
+use crate::files::Files;
 
 /// Names a tab of a dock for as long as the dock lives.
 pub type DockId = u64;
@@ -39,6 +42,12 @@ impl Terminal {
         Self::start(args)
     }
 
+    /// Start a shell on `node` of the cluster of `context`: the process
+    /// makes the pod it runs through and deletes it when it ends.
+    fn open_on_node(context: &str, node: &str) -> Option<Self> {
+        Self::start(["--node-shell", node, "--context", context].map(str::to_string).to_vec())
+    }
+
     /// A terminal that runs Plancia itself with these arguments. `None`
     /// when it cannot be started (and in tests, which start no processes).
     pub fn start(args: Vec<String>) -> Option<Self> {
@@ -69,6 +78,11 @@ pub enum Content {
     /// A shell in a container of a pod. Without a terminal it could not
     /// be started.
     Shell { pod: ObjKey, container: String, terminal: Option<Box<Terminal>> },
+    /// A shell on a node, through a privileged pod that lives as long as
+    /// the shell. Without a terminal it could not be started.
+    NodeShell { node: String, terminal: Option<Box<Terminal>> },
+    /// The files of a container of a pod.
+    Files(Box<Files>),
 }
 
 #[derive(Debug)]
@@ -82,20 +96,27 @@ pub struct Tab {
 
 impl Tab {
     pub fn is_shell(&self) -> bool {
-        matches!(self.content, Content::Shell { .. })
+        matches!(self.content, Content::Shell { .. } | Content::NodeShell { .. })
     }
 
     pub fn logs(&self) -> Option<&Logs> {
         match &self.content {
             Content::Logs(logs) => Some(logs),
-            Content::Shell { .. } => None,
+            _ => None,
+        }
+    }
+
+    pub fn files(&self) -> Option<&Files> {
+        match &self.content {
+            Content::Files(files) => Some(files),
+            _ => None,
         }
     }
 
     pub fn terminal(&self) -> Option<&Terminal> {
         match &self.content {
-            Content::Shell { terminal, .. } => terminal.as_deref(),
-            Content::Logs(_) => None,
+            Content::Shell { terminal, .. } | Content::NodeShell { terminal, .. } => terminal.as_deref(),
+            Content::Logs(_) | Content::Files(_) => None,
         }
     }
 }
@@ -186,8 +207,10 @@ impl Dock {
     /// its own.
     pub fn shell_on_screen(&self) -> bool {
         self.active_tab().filter(|_| self.shows_content()).is_some_and(|tab| match &tab.content {
-            Content::Shell { terminal, .. } => terminal.as_ref().is_none_or(|terminal| !terminal.ended),
-            Content::Logs(_) => false,
+            Content::Shell { terminal, .. } | Content::NodeShell { terminal, .. } => {
+                terminal.as_ref().is_none_or(|terminal| !terminal.ended)
+            }
+            Content::Logs(_) | Content::Files(_) => false,
         })
     }
 
@@ -215,9 +238,9 @@ impl Dock {
     /// keyboard, a log that follows goes to its end.
     fn arrive(&self) -> Effect {
         match self.active_tab().filter(|_| self.shows_content()).map(|tab| &tab.content) {
-            Some(Content::Shell { terminal: Some(terminal), .. }) => {
-                Effect::FocusShell(terminal.term.widget_id().clone())
-            }
+            Some(
+                Content::Shell { terminal: Some(terminal), .. } | Content::NodeShell { terminal: Some(terminal), .. },
+            ) => Effect::FocusShell(terminal.term.widget_id().clone()),
             Some(Content::Logs(logs)) if logs.follow => Effect::FollowLog,
             _ => Effect::None,
         }
@@ -244,6 +267,41 @@ impl Dock {
         let terminal = Terminal::open(context, &pod, &container).map(Box::new);
         self.push(title, Content::Shell { pod, container, terminal });
         self.arrive()
+    }
+
+    /// Open a shell on `node` in a new tab and show it. Every call is a
+    /// shell, and a pod, of its own.
+    pub fn open_node_shell(&mut self, context: &str, node: String) -> Effect {
+        let terminal = Terminal::open_on_node(context, &node).map(Box::new);
+        // The name on the tab says whose shell it is.
+        self.push(format!("{node} (root)"), Content::NodeShell { node, terminal });
+        self.arrive()
+    }
+
+    /// Open the files of a container in a tab called `title` and show
+    /// it; `None` when a tab already shows them, which comes to the
+    /// front instead. The new tab's id comes back with what it asks for
+    /// first.
+    pub fn open_files(
+        &mut self,
+        title: String,
+        place: plancia_core::files::Place,
+    ) -> Option<(DockId, Vec<crate::files::Effect>)> {
+        let open = self.tabs.iter().find(|tab| tab.files().is_some_and(|files| files.place == place));
+        if let Some(id) = open.map(|tab| tab.id) {
+            self.show(id);
+            return None;
+        }
+        let (files, effects) = Files::open(place);
+        Some((self.push(title, Content::Files(Box::new(files))), effects))
+    }
+
+    /// The files of a tab, to change them.
+    pub fn files_mut(&mut self, id: DockId) -> Option<&mut Files> {
+        match self.tab_mut(id).map(|tab| &mut tab.content) {
+            Some(Content::Files(files)) => Some(files),
+            _ => None,
+        }
     }
 
     /// Close a tab: its shell ends, its log is no longer read. The tab
@@ -327,9 +385,15 @@ impl Dock {
                 if logs.update(event) && on_screen { Effect::FollowLog } else { Effect::None }
             }
             Event::Reopen(id) => {
-                if let Some(Content::Shell { pod, container, terminal }) = self.tab_mut(id).map(|tab| &mut tab.content)
-                {
-                    *terminal = Terminal::open(context, pod, container).map(Box::new);
+                match self.tab_mut(id).map(|tab| &mut tab.content) {
+                    Some(Content::Shell { pod, container, terminal }) => {
+                        *terminal = Terminal::open(context, pod, container).map(Box::new);
+                    }
+                    // A new pod: the one of the shell that ended is gone.
+                    Some(Content::NodeShell { node, terminal }) => {
+                        *terminal = Terminal::open_on_node(context, node).map(Box::new);
+                    }
+                    _ => {}
                 }
                 self.show(id)
             }
@@ -368,7 +432,11 @@ impl Dock {
     pub fn terminal_event(&mut self, event: iced_term::Event) {
         let iced_term::Event::BackendCall(id, command) = event;
         let terminal = self.tabs.iter_mut().find_map(|tab| match &mut tab.content {
-            Content::Shell { terminal: Some(terminal), .. } if terminal.term.id == id => Some(terminal),
+            Content::Shell { terminal: Some(terminal), .. } | Content::NodeShell { terminal: Some(terminal), .. }
+                if terminal.term.id == id =>
+            {
+                Some(terminal)
+            }
             _ => None,
         });
         let Some(terminal) = terminal else { return };

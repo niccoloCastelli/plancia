@@ -321,6 +321,15 @@ pub struct Settings {
     /// on several resources. The same for every cluster.
     #[serde(rename = "automation-runs")]
     pub automation_runs: u16,
+    /// The image of the pod a shell on a node runs through; empty for
+    /// the default (`node_shell::DEFAULT_IMAGE`). The same for every
+    /// cluster.
+    #[serde(rename = "node-shell-image", skip_serializing_if = "String::is_empty")]
+    pub node_shell_image: String,
+    /// The namespace that pod is made in; empty for the default
+    /// (`node_shell::DEFAULT_NAMESPACE`).
+    #[serde(rename = "node-shell-namespace", skip_serializing_if = "String::is_empty")]
+    pub node_shell_namespace: String,
     /// Whether closing the window leaves Plancia running in the system
     /// tray, where the desktop has one.
     #[serde(rename = "close-to-tray")]
@@ -386,6 +395,8 @@ impl Default for Settings {
             dock_height: 280,
             zoom: 100,
             automation_runs: 4,
+            node_shell_image: String::new(),
+            node_shell_namespace: String::new(),
             close_to_tray: true,
             kubeconfigs: Vec::new(),
             favourites: Vec::new(),

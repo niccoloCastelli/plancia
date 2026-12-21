@@ -95,12 +95,19 @@ async fn bridge(_: &Catalog, _: &str, _: &ObjKey, _: &str) -> Result<(), String>
 
 #[cfg(unix)]
 async fn bridge(catalog: &Catalog, context: &str, pod: &ObjKey, container: &str) -> Result<(), String> {
-    use tokio::signal::unix::{SignalKind, signal};
     println!("Opening a shell in {container} of {pod}...\r");
     let session =
         ClusterSession::connect(catalog, context, ConnectOptions::default()).await.map_err(|err| err.to_string())?;
     let command: Vec<String> = plancia_core::exec::DEFAULT_SHELL.iter().map(|part| part.to_string()).collect();
-    let mut shell = session.shell(pod, container, &command).await.map_err(|err| err.to_string())?;
+    let shell = session.shell(pod, container, &command).await.map_err(|err| err.to_string())?;
+    carry(shell).await
+}
+
+/// Carry keys to a shell and its output to the screen until one of the
+/// two ends, with the terminal in raw mode and the shell told its size.
+#[cfg(unix)]
+async fn carry(mut shell: plancia_core::exec::Shell) -> Result<(), String> {
+    use tokio::signal::unix::{SignalKind, signal};
     let _raw = Raw::enter();
     if let Some((columns, rows)) = terminal_size() {
         shell.resize(columns, rows).await;
@@ -137,4 +144,97 @@ async fn bridge(catalog: &Catalog, context: &str, pod: &ObjKey, container: &str)
     }
     drop(_raw);
     shell.wait().await
+}
+
+/// Write a line to the terminal, if it is still there. The terminal of
+/// a closed tab is gone, and `println!` would stop the process before
+/// it has cleaned up.
+fn say(line: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = write!(out, "{line}\r\n");
+    let _ = out.flush();
+}
+
+/// `plancia --node-shell`: a root shell on a node, in the terminal this
+/// process runs in, through a privileged pod made for it
+/// (`plancia_core::node_shell`). The pod is deleted when the shell ends,
+/// when it could not be started, and when this process is told to stop:
+/// the terminal was closed (SIGHUP), the app quit, or Ctrl+C before the
+/// shell was there.
+pub fn run_on_node(context: &str, node: &str) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("plancia: cannot start the async runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let settings =
+        plancia_core::settings::default_path().map(|path| Settings::load(&path).settings).unwrap_or_default();
+    let catalog = Catalog::load_with_extras(&settings.kubeconfigs);
+    let options =
+        plancia_core::node_shell::Options::from_settings(&settings.node_shell_image, &settings.node_shell_namespace);
+    let ended = runtime.block_on(node_bridge(&catalog, context, node, &options));
+    runtime.shutdown_background();
+    match ended {
+        Ok(()) => {
+            say("");
+            say("The shell ended. Its pod was deleted.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            say("");
+            say(&plancia_ui::widget::sentence(error));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn node_bridge(_: &Catalog, _: &str, _: &str, _: &plancia_core::node_shell::Options) -> Result<(), String> {
+    Err("a shell on a node is not available on this system yet".to_string())
+}
+
+#[cfg(unix)]
+async fn node_bridge(
+    catalog: &Catalog,
+    context: &str,
+    node: &str,
+    options: &plancia_core::node_shell::Options,
+) -> Result<(), String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    // Listened to from the start: unheard, a hang-up ends the process
+    // on the spot and the pod stays.
+    let mut hangup = signal(SignalKind::hangup()).map_err(|err| err.to_string())?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(|err| err.to_string())?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|err| err.to_string())?;
+    say(&format!("Opening a shell on node {node}..."));
+    let session =
+        ClusterSession::connect(catalog, context, ConnectOptions::default()).await.map_err(|err| err.to_string())?;
+    let pod = plancia_core::node_shell::pod_key(node, options);
+    let work = async {
+        // What an earlier shell could not clean up, if anything.
+        let _ = session.sweep_node_shells(&options.namespace).await;
+        say(&format!("Starting pod {pod} with image {}...", options.image));
+        session.start_node_shell(node, &pod, options).await.map_err(|err| err.to_string())?;
+        let shell = session.node_shell(&pod).await.map_err(|err| err.to_string())?;
+        say("You are root on the node. The pod is deleted when this shell ends.");
+        carry(shell).await
+    };
+    let ended = tokio::select! {
+        ended = work => ended,
+        _ = hangup.recv() => Err("the terminal was closed".to_string()),
+        _ = terminate.recv() => Err("the shell was stopped".to_string()),
+        _ = interrupt.recv() => Err("the shell was stopped".to_string()),
+    };
+    // Whatever happened, the pod goes; it may not have been made yet,
+    // which is no failure.
+    let removed = tokio::time::timeout(std::time::Duration::from_secs(15), session.remove_node_shell(&pod)).await;
+    match (ended, removed) {
+        (ended, Ok(Ok(()))) => ended,
+        (Ok(()), Ok(Err(error))) => Err(format!("the shell ended, but its pod {pod} could not be deleted: {error}")),
+        (Ok(()), Err(_)) => Err(format!("the shell ended, but its pod {pod} could not be deleted in time")),
+        (Err(error), _) => Err(format!("{error}. Its pod {pod} could not be deleted and may still be there")),
+    }
 }

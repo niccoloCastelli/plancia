@@ -5,13 +5,15 @@
 //! change it, but a button can be missed. So whatever writes asks the
 //! gate first, in the code that sends the write and not in the view:
 //! [`ClusterSession::operate`], [`ClusterSession::patch`],
-//! [`ClusterSession::apply_yaml`] and [`ClusterSession::shell`] here, the
+//! [`ClusterSession::apply_yaml`], [`ClusterSession::shell`],
+//! [`ClusterSession::upload`] and [`ClusterSession::start_node_shell`] here, the
 //! `helm` commands of `plancia-helm`, and the application where it starts
 //! a run of an automation or a shell. [`Gate::allow`] is the one place
 //! that says no.
 //!
-//! Reading is never asked about: lists, logs, metrics and port-forwards
-//! go on as they are.
+//! Reading is never asked about: lists, logs, metrics, port-forwards,
+//! and the listing and copying out of a container's files go on as they
+//! are.
 //!
 //! One kind of request is neither: an access review (`access`). The API
 //! takes it as a `create`, but it is a question: the server answers
@@ -24,6 +26,8 @@
 //! [`ClusterSession::patch`]: crate::ClusterSession::patch
 //! [`ClusterSession::apply_yaml`]: crate::ClusterSession::apply_yaml
 //! [`ClusterSession::shell`]: crate::ClusterSession::shell
+//! [`ClusterSession::upload`]: crate::ClusterSession::upload
+//! [`ClusterSession::start_node_shell`]: crate::ClusterSession::start_node_shell
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -195,6 +195,11 @@ icons! {
     // What the user kept: a saved view or search, and taking a pin off.
     Bookmark => "lucide" / "bookmark",
     PinOff => "lucide" / "pin-off",
+    // The files of a container.
+    Folder => "lucide" / "folder",
+    File => "lucide" / "file",
+    CornerLeftUp => "lucide" / "corner-left-up",
+    FolderUp => "lucide" / "folder-up",
 }
 
 impl Icon {
