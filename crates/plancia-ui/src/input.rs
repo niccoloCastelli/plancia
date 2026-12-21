@@ -104,6 +104,32 @@ pub fn text_area<'a, M: Clone + 'a>(
         .into()
 }
 
+/// A drop-down that says what it is for while nothing is chosen, at a
+/// width of its own, so that it is as wide before the first choice as
+/// after it.
+pub fn select_sized<'a, O, L, M>(
+    theme: &'a Theme,
+    options: L,
+    selected: Option<O>,
+    placeholder: &str,
+    width: f32,
+    on_select: impl Fn(O) -> M + 'a,
+) -> Element<'a, M>
+where
+    O: ToString + PartialEq + Clone + 'a,
+    L: Borrow<[O]> + 'a,
+    M: Clone + 'a,
+{
+    pick_list(options, selected, on_select)
+        .placeholder(placeholder)
+        .width(width)
+        .text_size(UI)
+        .padding(Padding::from([5.0, SPACE_2]))
+        .style(style::select(theme))
+        .menu_style(style::select_menu(theme))
+        .into()
+}
+
 /// A drop-down for one of `options`.
 pub fn select<'a, O, L, M>(
     theme: &'a Theme,

@@ -611,7 +611,7 @@ fn risk_of(entry: &Entry) -> Option<Risk> {
     if gives(entry, &["impersonate"], "", &["users", "groups", "serviceaccounts"])
         || gives(entry, &["impersonate"], "authentication.k8s.io", &["userextras", "uids"])
     {
-        return danger("Can impersonate");
+        return danger("Impersonates");
     }
     if gives(entry, &["get", "list", "watch"], "", &["secrets"]) {
         return warning("Reads secrets");
@@ -1331,7 +1331,7 @@ mod tests {
         assert_eq!(risk(&groups, "pods"), None);
         assert_eq!(risk(&groups, &format!("clusterroles.{RBAC}")), Some((Level::Danger, "Can escalate")));
         assert_eq!(risk(&groups, &format!("roles.{RBAC}")), None, "reading roles is not escalating");
-        assert_eq!(risk(&groups, "serviceaccounts"), Some((Level::Danger, "Can impersonate")));
+        assert_eq!(risk(&groups, "serviceaccounts"), Some((Level::Danger, "Impersonates")));
         assert_eq!(risk(&groups, "*.apps"), Some((Level::Warning, "Wildcard")));
         // Secrets: every one of them is marked, a named one is not.
         let secrets: Vec<_> = groups[0].entries.iter().filter(|entry| entry.what.label() == "secrets").collect();

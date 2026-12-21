@@ -720,7 +720,9 @@ fn lines(groups: &[ScopeGroup], filter: &str, closed: &BTreeSet<String>, opened:
         let mut body: Vec<Line> = Vec::new();
         for missing in &group.missing {
             let (status, word) = match missing.why {
-                Why::Dangling => (Status::Warning, "Role not found"),
+                // Not a risk and not a fault of the subject: what the
+                // binding would grant is simply not known.
+                Why::Dangling => (Status::Unknown, "Role not found"),
                 Why::Unread => (Status::Unknown, "Role not read"),
             };
             let granted = format!("through {}", missing.binding.label());
@@ -743,7 +745,11 @@ fn lines(groups: &[ScopeGroup], filter: &str, closed: &BTreeSet<String>, opened:
             });
         }
         for entry in &group.entries {
-            let label = entry.what.label();
+            let label = match &entry.what {
+                // A star alone would read as "every resource".
+                What::Url(url) if url == "*" => "* (non-resource paths)".to_string(),
+                what => what.label(),
+            };
             let verbs = entry.verbs.join(", ");
             let names = entry.names.join(", ");
             let sources: Vec<String> = entry.sources.iter().map(access::Source::label).collect();
@@ -761,10 +767,6 @@ fn lines(groups: &[ScopeGroup], filter: &str, closed: &BTreeSet<String>, opened:
             let several = entry.sources.len() > 1;
             let open = several && opened.contains(&id);
             let single = entry.sources.first().filter(|_| !several);
-            let what = match &entry.what {
-                What::Url(_) => "path",
-                What::Resource { .. } => "resource",
-            };
             body.push(Line {
                 id: id.clone(),
                 kind: LineKind::Entry,
@@ -772,13 +774,7 @@ fn lines(groups: &[ScopeGroup], filter: &str, closed: &BTreeSet<String>, opened:
                 toggle: several.then_some(open),
                 label,
                 verbs,
-                // Every object of the resource, the ones named, or, for what
-                // is not a resource at all, the word that says so.
-                names: match (names.is_empty(), what) {
-                    (true, "resource") => "all".to_string(),
-                    (true, _) => "path".to_string(),
-                    (false, _) => names,
-                },
+                names,
                 granted: match single {
                     Some(_) => sources[0].clone(),
                     None => format!("{} roles", entry.sources.len()),
@@ -794,7 +790,15 @@ fn lines(groups: &[ScopeGroup], filter: &str, closed: &BTreeSet<String>, opened:
                         kind: LineKind::Source,
                         depth: 2,
                         toggle: None,
-                        label: source.role.as_ref().map_or_else(|| sources[at].clone(), ObjRef::label),
+                        // The name alone: the icon says it is a role, and
+                        // its tooltip which kind.
+                        label: source.role.as_ref().map_or_else(
+                            || sources[at].clone(),
+                            |role| match &role.namespace {
+                                Some(namespace) => format!("{namespace}/{}", role.name),
+                                None => role.name.clone(),
+                            },
+                        ),
                         verbs: source.verbs.join(", "),
                         names: String::new(),
                         granted: match &source.binding {
@@ -916,7 +920,7 @@ mod tests {
         assert_eq!(access.subject_label().as_deref(), Some("Service account shop/web"));
         assert_eq!(labels(&access), ["Cluster-wide", "ClusterRole gone", "Namespace shop", "pods", "secrets"]);
         let missing = &access.lines[1];
-        assert_eq!(missing.mark, Some((Status::Warning, "Role not found".to_string())));
+        assert_eq!(missing.mark, Some((Status::Unknown, "Role not found".to_string())));
         assert_eq!(missing.granted, "through ClusterRoleBinding ghost");
         let pods = &access.lines[3];
         assert_eq!(
@@ -939,15 +943,7 @@ mod tests {
         access.update(Event::Toggle(3), None);
         assert_eq!(
             labels(&access),
-            [
-                "Cluster-wide",
-                "ClusterRole gone",
-                "Namespace shop",
-                "pods",
-                "ClusterRole view",
-                "ClusterRole operator",
-                "secrets"
-            ]
+            ["Cluster-wide", "ClusterRole gone", "Namespace shop", "pods", "view", "operator", "secrets"]
         );
         assert_eq!(access.lines[4].granted, "through RoleBinding shop/web-view");
         assert_eq!(access.selected_position(), Some(3));
@@ -967,7 +963,7 @@ mod tests {
         assert_eq!(access.counts(), (1, 2));
         // A line that was opened stays open under the filter.
         access.update(Event::Filter("view".into()), None);
-        assert_eq!(labels(&access), ["Namespace shop", "pods", "ClusterRole view", "ClusterRole operator"]);
+        assert_eq!(labels(&access), ["Namespace shop", "pods", "view", "operator"]);
         access.update(Event::Filter("nothing-like-it".into()), None);
         assert!(access.lines.is_empty());
         // A dangling binding is reached by its binding only.

@@ -107,6 +107,7 @@ fn the_view_is_in_the_access_control_group_and_lists_what_a_service_account_may_
     );
     send(&runtime, &mut app, id, Event::Refresh);
     shows(&app, &["Whose access?"]);
+    hides(&app, &["Open role", "Open binding"]);
 
     // A service account is picked by namespace, then by name.
     assert_eq!(access(&app, id).account_namespaces, ["other", "shop"]);
@@ -124,13 +125,14 @@ fn the_view_is_in_the_access_control_group_and_lists_what_a_service_account_may_
     assert_eq!(access(&app, id).lines[1].granted, "through ClusterRoleBinding ghost");
     let lines = &access(&app, id).lines;
     assert_eq!(lines[5].mark, Some((Status::Warning, "Risky: reads secrets".to_string())));
-    assert_eq!(lines[1].mark, Some((Status::Warning, "Role not found".to_string())));
+    // A binding without its role is not a risk: the unknown mark.
+    assert_eq!(lines[1].mark, Some((Status::Unknown, "Role not found".to_string())));
 
     // A resource two roles grant opens into them, by the chevron or by
     // a press anywhere on its line; another press closes it. A line
     // that groups others does nothing else.
     send(&runtime, &mut app, id, Event::Toggle(3));
-    assert_eq!(labels(&app, id)[3..6], ["  pods", "    ClusterRole view", "    Role shop/operator"]);
+    assert_eq!(labels(&app, id)[3..6], ["  pods", "    view", "    shop/operator"]);
     drive(&mut app, |ui| ui.click("pods").map(drop));
     assert_eq!(labels(&app, id).len(), 7);
     drive(&mut app, |ui| ui.click("Namespace shop").map(drop));
@@ -139,13 +141,18 @@ fn the_view_is_in_the_access_control_group_and_lists_what_a_service_account_may_
     assert!(app.tab(id).unwrap().browser.detail.is_none(), "no side panel for a line that groups");
     drive(&mut app, |ui| ui.click("Namespace shop").map(drop));
     drive(&mut app, |ui| ui.click("pods").map(drop));
-    assert_eq!(labels(&app, id)[3..6], ["  pods", "    ClusterRole view", "    Role shop/operator"]);
+    assert_eq!(labels(&app, id)[3..6], ["  pods", "    view", "    shop/operator"]);
+    // No button that cannot be pressed: a line with several roles has
+    // none to go to, one of its roles has.
+    hides(&app, &["Open role", "Open binding"]);
+    send(&runtime, &mut app, id, Event::Step(1));
+    shows(&app, &["Open role", "Open binding"]);
     assert_eq!(access(&app, id).lines[4].granted, "through RoleBinding shop/web-view");
 
     // The filter shows what matches under its scope.
     send(&runtime, &mut app, id, Event::Filter("exec".into()));
     assert_eq!(labels(&app, id), ["Namespace shop", "  pods/exec"]);
-    shows(&app, &["1 of 4"]);
+    shows(&app, &["1 of 4 rules"]);
     send(&runtime, &mut app, id, Event::Filter("no-such-thing".into()));
     shows(&app, &["No match", "Clear the filter"]);
     drive(&mut app, |ui| ui.click("Clear the filter").map(drop));
@@ -343,7 +350,8 @@ fn what_may_not_be_read_is_said_and_the_question_still_works() {
     assert!(access(&app, id).reported());
     run_task(&runtime, &mut app, task);
     assert_eq!(labels(&app, id), ["Namespace shop", "  pods"]);
-    shows(&app, &["rules in", "Reported by the API server"]);
+    shows(&app, &["rules in"]);
+    assert_eq!(access(&app, id).lines[1].granted, "Reported by the API server");
 }
 
 #[test]
@@ -416,12 +424,37 @@ fn the_access_view_renders_in_both_themes() {
         shows(&app, &["Dangerous: cluster-admin", "Risky: reads secrets", "Allowed"]);
         let marks: Vec<Status> =
             access(&app, id).lines.iter().filter_map(|line| line.mark.clone()).map(|m| m.0).collect();
-        assert!(marks.iter().all(|status| *status == Status::Warning), "{marks:?}");
+        assert!(marks.iter().all(|status| matches!(status, Status::Warning | Status::Unknown)), "{marks:?}");
+        shows(&app, &["6 rules"]);
+        assert_eq!(access(&app, id).lines[3].label, "* (non-resource paths)");
         picture(&app, &format!("access-{theme}-service-account"));
         send(&runtime, &mut app, id, Event::CheckNamespace("other".into()));
         send(&runtime, &mut app, id, Event::Verb("delete"));
         send(&runtime, &mut app, id, Event::Ask);
         send(&runtime, &mut app, id, Event::Filter("secret".into()));
         picture(&app, &format!("access-{theme}-denied"));
+        // Me, with what the cluster calls the kubeconfig.
+        send(&runtime, &mut app, id, Event::Filter(String::new()));
+        send(&runtime, &mut app, id, Event::Kind(Kind::Me));
+        send(&runtime, &mut app, id, Event::Verb("list"));
+        send(&runtime, &mut app, id, Event::CheckNamespace(String::new()));
+        send(&runtime, &mut app, id, Event::Ask);
+        picture(&app, &format!("access-{theme}-me"));
+    }
+    // A cluster that will not answer about someone else: Not answered.
+    let mut behaviour = guarded_shop();
+    behaviour.forbid_reviews = true;
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        let (mut app, id) = connected(&runtime, &server);
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        shown(&runtime, &mut app, id);
+        send(&runtime, &mut app, id, Event::Show(web()));
+        send(&runtime, &mut app, id, Event::Resource("pods".into()));
+        send(&runtime, &mut app, id, Event::Ask);
+        shows(&app, &["Not answered", "Whether Service account shop/web can get pods in shop is not known."]);
+        picture(&app, &format!("access-{theme}-not-answered"));
     }
 }
