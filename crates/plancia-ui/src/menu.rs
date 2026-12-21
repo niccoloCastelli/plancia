@@ -12,9 +12,16 @@
 //!   `Option<usize>`) and passes keys to [`handle_key`], which moves the
 //!   highlight, runs a row or asks to close.
 
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::{Clipboard, Shell, Widget, mouse, overlay};
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, mouse_area, opaque, pin, row, stack, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Shadow, Size, Vector};
+use iced::{
+    Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Shadow, Size, Vector,
+    touch,
+};
 
 use crate::font;
 use crate::icon::Icon;
@@ -396,8 +403,115 @@ fn catcher<'a, M: Clone + 'a>(on_dismiss: M) -> Element<'a, M> {
 /// The layer that shows `menu` with its top-left corner at `position` in
 /// the window; a press anywhere else sends `on_dismiss`. For a menu opened
 /// at the pointer, pass the result of [`place`].
+///
+/// The layer may cover a part of the window only (a list, say): a press
+/// in the rest of the window sends `on_dismiss` as well, and still does
+/// what it does there.
 pub fn at<'a, M: Clone + 'a>(position: Point, menu: impl Into<Element<'a, M>>, on_dismiss: M) -> Element<'a, M> {
-    stack![catcher(on_dismiss), pin(opaque(menu.into())).x(position.x).y(position.y)].into()
+    let layer = stack![catcher(on_dismiss.clone()), pin(opaque(menu.into())).x(position.x).y(position.y)];
+    Element::new(Outside { content: layer.into(), on_dismiss })
+}
+
+/// A layer that also hears the presses outside its own bounds, and sends
+/// `on_dismiss` for them without taking them from what is pressed.
+struct Outside<'a, M> {
+    content: Element<'a, M>,
+    on_dismiss: M,
+}
+
+impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Outside<'_, M> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(_)) | Event::Touch(touch::Event::FingerPressed { .. })
+        );
+        // A pointer under a layer above this one has no position here:
+        // that press is the upper layer's.
+        if pressed && cursor.position().is_some_and(|at| !layout.bounds().contains(at)) {
+            shell.publish(self.on_dismiss.clone());
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
 }
 
 /// The layer that shows `menu` under `anchor` (a menu title, a field),

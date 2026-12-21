@@ -1723,6 +1723,28 @@ fn rows_are_selected_with_the_pointer_and_the_keyboard() {
     assert_eq!(list(&app, id).len(), 8);
 }
 
+/// The menu of a row closes on a press anywhere else in the window, not
+/// only in the list: here in the left menu and in the title bar.
+#[test]
+fn the_context_menu_closes_on_a_press_outside_the_list() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Workloads));
+    pump_live(&runtime, &mut app, id);
+    for outside in ["Overview", "File"] {
+        let _ = app.update(Message::Browse(id, Action::Pointer(iced::Point::new(300.0, 90.0))));
+        let _ = app.update(Message::Browse(id, Action::Context(1)));
+        assert!(app.tab(id).unwrap().browser.context.is_some());
+        drive(&mut app, |ui| ui.click(outside).map(drop));
+        assert!(app.tab(id).unwrap().browser.context.is_none(), "a press on {outside} closes the menu");
+        // Back to the list for the next round.
+        let _ = app.update(Message::Menu(None));
+        let _ = app.update(Message::SelectSection(id, Section::Workloads));
+        pump_live(&runtime, &mut app, id);
+    }
+}
+
 #[test]
 fn the_context_menu_copies_names_and_kubectl_commands() {
     use iced::keyboard::key::Named;
@@ -4336,6 +4358,28 @@ fn measured_shop() -> Behaviour {
     shop.with_metrics("nodes", json!({"metadata": {"name": "node-00"}, "usage": {"cpu": "1200m", "memory": "3Gi"}}))
         .with_metrics("pods", usage("web-new-a", "300m", "512Mi"))
         .with_metrics("pods", usage("web-new-b", "700m", "1900Mi"))
+}
+
+/// A node's name that is longer than its column on the cluster page is cut
+/// with an ellipsis, so it stays off the gauges beside it.
+#[test]
+fn the_cluster_page_cuts_a_long_node_name_to_its_column() {
+    let long = "gke-production-europe-west1-default-pool-4f8a1c2e-x7kq";
+    let runtime = Runtime::new().unwrap();
+    let cluster = small_cluster().with_object(
+        "nodes",
+        json!({"metadata": {"name": long}, "status": {
+            "conditions": [{"type": "Ready", "status": "True"}], "nodeInfo": {"kubeletVersion": "v1.34.1"}}}),
+    );
+    let server = runtime.block_on(FakeApiServer::start(cluster));
+    let (mut app, id) = connected(&runtime, &server);
+    pump(&runtime, &mut app, id, "the nodes", |app| {
+        app.tabs[0].overview.as_ref().is_some_and(|overview| overview.is_live("Node") && overview.nodes.len() == 2)
+    });
+    let (shown, cut) = plancia_ui::measure::fit(long, plancia_ui::typography::UI, font::UI_MEDIUM, 180.0);
+    assert!(cut && shown.ends_with('\u{2026}'));
+    shows(&app, &["Nodes (2)", "node-00", &shown]);
+    assert!(simulator(&app).find(long).is_err(), "the whole name is in the tooltip only");
 }
 
 /// The M4 exit test without a cluster: the page says whether the cluster

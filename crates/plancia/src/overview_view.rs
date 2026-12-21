@@ -19,6 +19,8 @@ use crate::overview::Overview;
 
 /// The most problems of one kind listed; the rest are counted.
 const LISTED: usize = 8;
+/// The column of a node's name and state in the Nodes card.
+const NODE_NAME_WIDTH: f32 = 180.0;
 
 /// A share of a capacity; nothing of nothing is nothing.
 fn share(part: i64, whole: i64) -> f32 {
@@ -319,12 +321,15 @@ impl App {
                 (true, true) => (Status::Warning, "Cordoned"),
                 (false, _) => (Status::Error, "Not ready"),
             };
-            let name = column![
-                text(node.name.clone()).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).wrapping(Wrapping::None),
-                plancia_ui::status::status(t, state, word),
-            ]
-            .spacing(SPACE_1)
-            .width(180);
+            // A long name is cut to its column, whole in a tooltip.
+            let (shown, cut) = plancia_ui::measure::fit(&node.name, UI, font::UI_MEDIUM, NODE_NAME_WIDTH);
+            let label: Element<'a, Message> =
+                text(shown).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).wrapping(Wrapping::None).into();
+            let label = if cut { plancia_ui::tip::tip(t, label, node.name.clone()) } else { label };
+            let name = column![label, plancia_ui::status::status(t, state, word)]
+                .spacing(SPACE_1)
+                .width(NODE_NAME_WIDTH)
+                .clip(true);
             rows = rows.push(
                 row![
                     name,

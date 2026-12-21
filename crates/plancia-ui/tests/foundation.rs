@@ -322,3 +322,38 @@ fn a_form_keeps_its_distances() -> Result<(), Error> {
     assert_eq!(gap(bounds("Automations")?, bounds("Runs at a time")?), 8.0);
     Ok(())
 }
+
+/// A menu whose layer covers a part of the window (the menu of a list's
+/// row) closes on a press in the rest of the window, and that press still
+/// does what it does.
+#[test]
+fn a_menu_over_a_part_of_the_window_closes_on_a_press_outside_it() -> Result<(), Error> {
+    use iced::widget::{button, container, row, stack, text};
+    use plancia_ui::menu::{self, MenuItem};
+    let theme = Theme::dark();
+    let view = || -> Element<'_, &'static str> {
+        let items = vec![MenuItem::action("Delete", "delete")];
+        let list = container(stack![
+            container(button(text("A row")).on_press("row")).width(400).height(300),
+            menu::at(Point::new(20.0, 60.0), menu::menu(theme, items, None), "close"),
+        ])
+        .width(400)
+        .height(300);
+        row![button(text("Beside")).on_press("beside"), list].into()
+    };
+    let press = |target: &str| -> Result<Vec<&'static str>, Error> {
+        let mut ui = simulator(view());
+        ui.click(target)?;
+        Ok(ui.into_messages().collect())
+    };
+    // Outside the list: the menu closes and the button is pressed.
+    let mut outside = press("Beside")?;
+    outside.sort_unstable();
+    assert_eq!(outside, ["beside", "close"]);
+    // In the list, off the menu: it closes once, and the row under it is
+    // left alone.
+    assert_eq!(press("A row")?, ["close"]);
+    // A command of the menu runs, and nothing else.
+    assert_eq!(press("Delete")?, ["delete"]);
+    Ok(())
+}
