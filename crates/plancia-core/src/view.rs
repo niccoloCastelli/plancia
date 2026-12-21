@@ -122,7 +122,15 @@ pub enum Source {
     /// object: whoever holds its children fills the cell
     /// ([`crate::relation::Rollup`]).
     Rollup,
+    /// How many endpoints a Service has, and how many are ready. Like the
+    /// roll-up it is not read from the object: whoever holds the
+    /// EndpointSlices of the Service fills the cell
+    /// ([`crate::traffic::service_endpoints`]).
+    Endpoints,
 }
+
+/// The title of the column that says whether a Service has endpoints.
+pub const ENDPOINTS_TITLE: &str = "Endpoints";
 
 /// The title of the column that rolls up the pods under a row.
 pub const ROLLUP_TITLE: &str = "Pods";
@@ -298,6 +306,11 @@ impl ListView {
         self.columns.iter().position(|column| matches!(column.source, Source::Rollup))
     }
 
+    /// The index of the column that says whether a Service has endpoints.
+    pub fn endpoints_column(&self) -> Option<usize> {
+        self.columns.iter().position(|column| matches!(column.source, Source::Endpoints))
+    }
+
     /// The cells of `object`, an object of this view's kind, as a row
     /// under the columns of `parent`: each column of the parent shows the
     /// column of the same title here, and stays empty without one. This is
@@ -330,7 +343,7 @@ impl ListView {
                 }
                 Source::Field(path, format) => cell(path.get(&object.data), *format),
                 Source::Computed(f) => f(object),
-                Source::Rollup => CellValue::Empty,
+                Source::Rollup | Source::Endpoints => CellValue::Empty,
             })
             .collect()
     }
@@ -410,6 +423,10 @@ fn builtin(kind: &ResourceKind) -> Option<Vec<ColumnDef>> {
         ("", "Namespace") => vec![computed("Status", Medium, namespace_status)],
         ("", "Service") => vec![
             field("Type", Medium, &["spec", "type"]),
+            // A state, not a count: it is set like one. Early in the
+            // row, so that a Service without endpoints shows in a
+            // narrow window too.
+            ColumnDef { numeric: false, ..ColumnDef::new(ENDPOINTS_TITLE, Medium, Source::Endpoints) },
             field("Cluster IP", Medium, &["spec", "clusterIP"]),
             computed("Ports", Large, service_ports),
         ],
@@ -952,7 +969,8 @@ mod tests {
                      "ports": [{"port": 80, "protocol": "TCP", "nodePort": 30080}, {"port": 53, "protocol": "UDP"}]},
         }));
         let view = ListView::for_kind(&ResourceKind::new("", "v1", "Service", "services", true), &[]);
-        assert_eq!(view.cells(&service)[4], CellValue::Text("80:30080/TCP, 53/UDP".into()));
+        assert_eq!(view.cells(&service)[5], CellValue::Text("80:30080/TCP, 53/UDP".into()));
+        assert_eq!(view.endpoints_column(), Some(3));
     }
 
     #[test]

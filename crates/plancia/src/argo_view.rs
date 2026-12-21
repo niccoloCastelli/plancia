@@ -209,6 +209,7 @@ impl App {
             Table::new(t, columns, argo.len(), move |position| match argo.line(position) {
                 Some(Line::Group { name, count, open }) => vec![
                     Cell::Tree(TreeCell {
+                        flag: None,
                         toggle: Some(*open),
                         label: Cow::Owned(format!("{name} ({count})")),
                         ..TreeCell::default()
@@ -231,6 +232,7 @@ impl App {
                     let last = app.operation.as_ref().and_then(|operation| operation.finished.or(operation.started));
                     vec![
                         Cell::Tree(TreeCell {
+                            flag: None,
                             depth: u8::from(grouped),
                             icon: Icon::by_name("refresh-ccw-dot"),
                             kind: Cow::Borrowed("Application"),

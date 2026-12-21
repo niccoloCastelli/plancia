@@ -30,6 +30,7 @@ use crate::browser::{Action, Api, DetailState, DetailTab, Effect, List};
 use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
+mod access;
 mod columns;
 mod create;
 mod ecosystem;
@@ -40,6 +41,7 @@ mod logs;
 mod palette;
 mod protect;
 mod secret;
+mod traffic;
 mod tray;
 
 fn fixture(name: &str) -> PathBuf {
@@ -315,16 +317,19 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             "Access Control",
             "Custom Resources",
             "Automations",
-            "Port forwards"
+            "Port forwards",
+            "Access",
+            "Traffic paths"
         ]
     );
     // What a cluster may not have is not in its menu until it says it has
-    // it, and Port forwards is an entry of the Network group, which is closed.
+    // it, and Port forwards is an entry of the Network group, which is closed
+    // (as Access is of Access Control).
     let shown: Vec<&str> =
         Section::ALL.iter().filter(|s| !s.is_integration() && s.inside().is_none()).map(|s| s.label()).collect();
     assert_eq!(shown.len(), 14);
     shows(&app, &shown);
-    hides(&app, &["Flux", "cert-manager", "Gateway API", "Port forwards"]);
+    hides(&app, &["Flux", "cert-manager", "Gateway API", "Port forwards", "Traffic paths"]);
     for section in Section::ALL {
         let _ = app.update(Message::SelectSection(id, section));
         let mut ui = simulator(&app);
@@ -335,12 +340,19 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
                 assert!(!section.browses());
             }
             None if section == Section::Cluster => assert!(ui.find("Connection").is_ok()),
-            None if matches!(section, Section::Helm | Section::ArgoCd) => {
-                assert!(ui.find("Waiting for the connection...").is_ok())
+            None if matches!(section, Section::Helm | Section::ArgoCd | Section::TrafficPaths) => {
+                assert!(ui.find("Waiting for the connection...").is_ok());
+                assert!(!section.browses());
             }
             // Automations are files: they need no connection.
             None if section == Section::Automations => {
                 assert!(ui.find("Nowhere to keep automations").is_ok());
+                assert!(!section.browses());
+            }
+            // The Access view waits for the cluster like a list does.
+            None if section == Section::Access => {
+                assert!(ui.find("Waiting for the connection...").is_ok());
+                assert!(ui.find("Can it").is_ok());
                 assert!(!section.browses());
             }
             // So are the saved port-forwards.
@@ -355,7 +367,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 18, "every section is built");
+    assert_eq!(built.len(), 20, "every section is built");
 }
 
 #[test]
@@ -931,6 +943,7 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::Focus(_)
         | Effect::Editor(_)
         | Effect::Forward(..)
+        | Effect::CheckAccess(..)
         | Effect::OpenLogs(..)
         | Effect::OpenShell(..)
         | Effect::Pin(..)

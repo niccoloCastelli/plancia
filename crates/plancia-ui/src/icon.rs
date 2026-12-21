@@ -134,6 +134,7 @@ icons! {
     Trash2 => "lucide" / "trash-2",
     Unplug => "lucide" / "unplug",
     UserRoundCog => "lucide" / "user-round-cog",
+    UserRoundCheck => "lucide" / "user-round-check",
     Waypoints => "lucide" / "waypoints",
     Workflow => "lucide" / "workflow",
     LayoutGrid => "lucide" / "layout-grid",
@@ -184,6 +185,9 @@ icons! {
     // The routes of the Gateway API use `split`; the file named `route`
     // is the icon of Endpoints and EndpointSlices.
     Split => "lucide" / "split",
+    // One path from where traffic enters to where it lands: the Traffic
+    // paths view, and nothing else.
+    Spline => "lucide" / "spline",
     Ticket => "lucide" / "ticket",
     KeySquare => "lucide" / "key-square",
     CalendarSync => "lucide" / "calendar-sync",

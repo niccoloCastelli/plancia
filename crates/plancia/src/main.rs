@@ -3,6 +3,8 @@
 //! This is the only crate where the Kubernetes logic (`plancia-core`) and
 //! the widgets (`plancia-ui`) meet.
 
+mod access;
+mod access_view;
 mod app;
 mod argo;
 mod argo_view;
@@ -40,6 +42,8 @@ mod shell;
 mod sidebar;
 mod startup;
 mod trace;
+mod traffic;
+mod traffic_view;
 mod tray;
 mod view;
 mod views;

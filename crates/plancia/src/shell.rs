@@ -866,6 +866,14 @@ impl App {
                 if tab.section == Section::PortForwards && !tab.forwards.entries.is_empty() {
                     regions.push(TABLE);
                 }
+                // The list of the Access view, while it has lines.
+                if tab.section == Section::Access && !tab.access.lines.is_empty() {
+                    regions.push(TABLE);
+                }
+                // The tree of the traffic paths, while it has lines.
+                if tab.section == Section::TrafficPaths && tab.traffic.as_ref().is_some_and(|t| t.len() > 0) {
+                    regions.push(TABLE);
+                }
                 // The pod honeycomb, where one shows with pods in it.
                 if self.pod_comb_on_screen().is_some_and(|pods| !pods.is_empty()) {
                     regions.push(POD_COMB);
@@ -1609,6 +1617,12 @@ impl App {
         match region {
             _ if region == TABLE && self.active_tab().is_some_and(|tab| tab.section == Section::PortForwards) => {
                 self.key_in_forwards(key)
+            }
+            _ if region == TABLE && self.active_tab().is_some_and(|tab| tab.section == Section::Access) => {
+                self.key_in_access(key)
+            }
+            _ if region == TABLE && self.active_tab().is_some_and(|tab| tab.section == Section::TrafficPaths) => {
+                self.key_in_traffic(key)
             }
             _ if region == TABLE || region == SIDE_PANEL => self.key_in_browser_region(region, key, modifiers),
             _ if region == DOCK => self.key_in_dock(key),

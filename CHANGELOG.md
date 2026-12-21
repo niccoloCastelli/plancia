@@ -29,6 +29,32 @@
 - Both keep to protected and read-only clusters: Apply and Save ask for a
   protected cluster's name, and in a read-only cluster nothing is created
   or edited.
+- Access: a new view under Access Control shows what a service account,
+  a user, a group or you may do in the cluster, from its roles and
+  bindings: by scope and resource, with the verbs, the role and binding
+  that grant each, and marks on dangerous grants (cluster-admin,
+  wildcards, reading secrets, exec, escalate, bind, impersonate). "Can
+  it...?" asks the API server one question and shows Allowed or Denied
+  with the reason. Check access on a service account, or on a pod for
+  the account it runs as, opens the view on it. It only reads and asks,
+  so it works on a read-only cluster.
+- Traffic paths, a new view under Network: every Ingress and Gateway API
+  route of the chosen namespaces opens into the Services its rules send
+  to, with host, path and port, and each Service into the pods behind
+  it. A route says which Gateway and listener it is attached to, also
+  when it reaches them through a ListenerSet, and a host with TLS
+  declared reads `https://`.
+- The view flags what stops traffic, on the line and on the closed entry
+  point above it: a Service that does not exist, a port the Service does
+  not have, a Service with no endpoints or with none ready, a selector
+  that matches no pods, a backend in another namespace that no
+  ReferenceGrant allows. Only problems keeps the lines with something
+  wrong. The view only reads.
+- The list of Services has an Endpoints column that warns of a Service
+  without endpoints, or with none ready.
+- The side panel of a Service says which Ingresses and routes reach it,
+  with host and path (Reached by, in place of the Ingresses and routes
+  of its Related section); that of an Ingress or a route shows its path.
 
 ## 1.1.0
 
