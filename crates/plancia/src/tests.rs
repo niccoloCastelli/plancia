@@ -32,6 +32,7 @@ use crate::shell::star_id;
 
 mod columns;
 mod ecosystem;
+mod files;
 mod fleet;
 mod forwards;
 mod logs;
@@ -929,6 +930,9 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::Forward(..)
         | Effect::OpenLogs(..)
         | Effect::OpenShell(..)
+        | Effect::OpenFiles(..)
+        | Effect::NodeShell(_)
+        | Effect::Upload(..)
         | Effect::FocusFilter => {}
         Effect::Automate(name, targets) => {
             let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)));
@@ -3148,7 +3152,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     act_on(&runtime, &mut app, id, Action::Context(0));
     // Logs is offered once the pods under the row are known.
     pump(&runtime, &mut app, id, "the pods under the row", |app| menu_labels(app, id).contains(&"Logs".to_string()));
-    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Cordon", "Drain", "-", "Delete"]);
+    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Shell on node\u{2026}", "Cordon", "Drain", "-", "Delete"]);
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
     assert_eq!(server.object("nodes", None, "node-00").unwrap()["spec"]["unschedulable"], true);
     shows(&app, &["Cordoned node-00"]);

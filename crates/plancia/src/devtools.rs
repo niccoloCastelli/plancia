@@ -52,6 +52,14 @@
 //!   `PLANCIA_SELECT_ALL=1`, each with a run of its own), `PLANCIA_CONFIRM=1` answers its
 //!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
 //!   the picture, for the run to get somewhere.
+//! - `PLANCIA_DETAIL=files` opens the files of the pod `PLANCIA_SELECT`
+//!   selected in the dock, and
+//!   `PLANCIA_FILES=<path>[,view:<name>][,download:<name>=<local file>][,download:<name>/=<local folder>][,upload:<local path>[+<local path>]][,max]`
+//!   goes to that directory, then looks at a file, copies an entry to
+//!   this computer or copies local files into the directory (which the
+//!   gate and the questions still stand before), or maximises the dock.
+//!   `PLANCIA_DETAIL=node-shell` asks for a shell on the node selected;
+//!   `PLANCIA_TYPE_NAME` and `PLANCIA_CONFIRM=1` answer the question.
 //! - `PLANCIA_DO=delete|restart|cordon|drain` asks for that on the row
 //!   `PLANCIA_SELECT` selected, as its menu does; on a protected cluster
 //!   `PLANCIA_TYPE_NAME=<text>` types that into the question's name
@@ -509,6 +517,18 @@ mod enabled {
             // Logs and shells open in the dock.
             Some("logs") => steps.push(Message::Browse(tab, Action::OpenLogs)),
             Some("shell") => steps.push(Message::Browse(tab, Action::OpenShell)),
+            Some("files") => steps.push(Message::Browse(tab, Action::OpenFiles)),
+            // The question before a shell on a node; `PLANCIA_TYPE_NAME`
+            // and `PLANCIA_CONFIRM` answer it.
+            Some("node-shell") => {
+                steps.push(Message::Browse(tab, Action::OpenNodeShell));
+                if let Some(name) = env("PLANCIA_TYPE_NAME") {
+                    steps.push(Message::TypeName(tab, name));
+                }
+                if env("PLANCIA_CONFIRM").is_some() {
+                    steps.push(Message::Browse(tab, Action::Ask(crate::browser::AskEvent::Confirm)));
+                }
+            }
             Some("edit") => {
                 steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml));
                 steps.push(Message::Browse(tab, Action::Edit(crate::browser::EditEvent::Begin)));
@@ -643,6 +663,51 @@ mod enabled {
             }
             None => Task::none(),
         };
+        // `PLANCIA_FILES` walks the files tab `PLANCIA_DETAIL=files`
+        // opened, the first of the dock: a path to go to, then, once
+        // its listing has had time to arrive, what to do there.
+        let filing = match env("PLANCIA_FILES") {
+            Some(walk) => {
+                use crate::files::Event as File;
+                let files = |event| Message::Files(tab, 1, event);
+                let mut parts = walk.split(',');
+                let path = parts.next().unwrap_or("/").to_string();
+                let first = vec![files(File::Typed(path.clone())), files(File::Go)];
+                let then: Vec<Message> = parts
+                    .filter_map(|step| {
+                        let (what, value) = step.split_once(':').unwrap_or((step, ""));
+                        Some(files(match what {
+                            "view" => File::View(value.to_string()),
+                            "max" => {
+                                return Some(Message::Dock(
+                                    tab,
+                                    crate::dock::Event::Mode(plancia_ui::dock::Mode::Maximised),
+                                ));
+                            }
+                            // `download:<name>=<local file>`, or with a
+                            // slash after the name `<local folder>`.
+                            "download" => {
+                                let (name, to) = value.split_once('=')?;
+                                let directory = name.ends_with('/');
+                                let path = plancia_core::files::join(&path, name.trim_end_matches('/'));
+                                File::SavePicked { path, directory, size: None, to: Some(to.into()) }
+                            }
+                            "upload" => File::UploadPicked(value.split('+').map(std::path::PathBuf::from).collect()),
+                            _ => return None,
+                        }))
+                    })
+                    .collect();
+                first
+                    .into_iter()
+                    .map(Task::done)
+                    .fold(Task::none(), Task::chain)
+                    .chain(Task::perform(tokio::time::sleep(Duration::from_millis(2500)), move |()| {
+                        Message::Browse(tab, Action::Woke)
+                    }))
+                    .chain(then.into_iter().map(Task::done).fold(Task::none(), Task::chain))
+            }
+            None => Task::none(),
+        };
         // `PLANCIA_FIND` opens the find bar of the YAML being edited on
         // this search and goes to its second match.
         let finding = match env("PLANCIA_FIND") {
@@ -671,6 +736,7 @@ mod enabled {
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
             .chain(typing)
             .chain(finding)
+            .chain(filing)
             .chain(match export {
                 Some(path) => Task::perform(tokio::time::sleep(Duration::from_millis(3000)), move |()| {
                     Message::LogExportPicked(tab, 1, Some(path.clone()))

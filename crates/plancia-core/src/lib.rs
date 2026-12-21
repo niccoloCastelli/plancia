@@ -21,6 +21,8 @@
 //!   is what the side panel says about one object of such a kind.
 //! - [`exec`] runs a command in a container with a terminal attached.
 //! - [`forward`] carries a local port to a port of a pod.
+//! - [`files`] lists the files of a container and copies them out and in,
+//!   as `kubectl cp` does; [`node_shell`] is the pod of a shell on a node.
 //! - [`gate`] is what every change asks first: a cluster the user made
 //!   read-only refuses them all in one place.
 //! - [`logs`] reads container logs, line by line.
@@ -47,6 +49,7 @@ pub mod certs;
 pub mod discovery;
 pub mod exec;
 pub mod facts;
+pub mod files;
 pub mod flux;
 pub mod forward;
 pub mod gate;
@@ -54,6 +57,7 @@ pub mod gateway;
 pub mod kubeconfig;
 pub mod logs;
 pub mod metrics;
+pub mod node_shell;
 pub mod object;
 pub mod ops;
 pub mod path;

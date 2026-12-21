@@ -96,6 +96,39 @@ pub fn divider_v<'a, M: 'a>(theme: &'a Theme) -> Element<'a, M> {
     container(Space::new()).width(BORDER_WIDTH).height(Length::Fill).style(style::divider(theme)).into()
 }
 
+/// The height of a [`progress`] bar.
+pub const PROGRESS_HEIGHT: f32 = 4.0;
+
+/// How much of a [`progress`] bar is filled: the fraction kept between
+/// nothing and all, and a whole bar for what is not a number.
+pub fn progress_fill(fraction: f32) -> f32 {
+    if fraction.is_nan() { 1.0 } else { fraction.clamp(0.0, 1.0) }
+}
+
+/// A progress bar: a 4 px track with the part done in the accent
+/// colour. `fraction` goes from 0 to 1. For work whose whole is not
+/// known use the spinner instead.
+pub fn progress<'a, M: 'a>(theme: &'a Theme, fraction: f32) -> Element<'a, M> {
+    let done = (progress_fill(fraction) * 1000.0).round() as u16;
+    let part = |token: T, share: u16| {
+        container(Space::new()).width(Length::FillPortion(share)).height(PROGRESS_HEIGHT).style(move |_| {
+            container::Style {
+                background: Some(theme.color(token).into()),
+                border: iced::border::rounded(RADIUS_FULL),
+                ..Default::default()
+            }
+        })
+    };
+    let mut bar = row![].width(Length::Fill).height(PROGRESS_HEIGHT);
+    if done > 0 {
+        bar = bar.push(part(T::Accent, done));
+    }
+    if done < 1000 {
+        bar = bar.push(part(T::Border, 1000 - done));
+    }
+    bar.into()
+}
+
 /// A text button.
 pub fn text_button<'a, M: Clone + 'a>(
     theme: &'a Theme,

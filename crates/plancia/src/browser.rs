@@ -201,6 +201,11 @@ impl Detail {
         Some((title, self.key.clone(), container))
     }
 
+    /// Whether the object is a node: it has a shell of its own kind.
+    pub fn is_node(&self) -> bool {
+        self.kind.is("", "Node")
+    }
+
     /// Whether the object is a Secret: its values are not shown in passing.
     pub fn is_secret(&self) -> bool {
         self.kind.is("", "Secret")
@@ -1050,6 +1055,10 @@ pub enum Command {
     Logs,
     /// Open a shell in the selected pod or container in a tab of the dock.
     Shell,
+    /// Open the files of the selected pod or container in a tab of the dock.
+    Files,
+    /// Ask, then open a shell on the selected node in a tab of the dock.
+    NodeShell,
     /// Ask for a number of replicas, then scale.
     Scale,
     /// Run the automation at this position of the tab's automations on
@@ -1064,7 +1073,7 @@ impl Command {
     /// do whatever is typed or written in them. A read-only cluster has
     /// none of these.
     pub fn writes(self) -> bool {
-        matches!(self, Command::Shell | Command::Scale | Command::Automate(_) | Command::Do(_))
+        matches!(self, Command::Shell | Command::NodeShell | Command::Scale | Command::Automate(_) | Command::Do(_))
     }
 }
 
@@ -1085,6 +1094,18 @@ pub enum Ask {
     /// Send the edited YAML of the object in the side panel? Asked on a
     /// protected cluster only.
     Apply { ask: plancia_ui::confirm::Confirm },
+    /// Open a root shell on this node, through a privileged pod? Asked
+    /// on every cluster.
+    NodeShell { ask: plancia_ui::confirm::Confirm, node: String },
+    /// Copy these files of this computer into this directory of a
+    /// container, for the files tab of this number of the dock? Asked
+    /// where a name is already there, and on a protected cluster.
+    Upload {
+        ask: plancia_ui::confirm::Confirm,
+        dock: crate::dock::DockId,
+        dir: String,
+        sources: Vec<std::path::PathBuf>,
+    },
 }
 
 /// The widget id of the field of the scale dialog.
@@ -1150,6 +1171,14 @@ pub enum Effect {
     /// Open a tab of the dock with this name on a shell in this container
     /// of this pod.
     OpenShell(String, ObjKey, String),
+    /// Open a tab of the dock with this name on the files of this
+    /// container of this pod.
+    OpenFiles(String, ObjKey, String),
+    /// Open a tab of the dock on a shell on this node.
+    NodeShell(String),
+    /// Start the upload that was asked about, in the files tab of this
+    /// number: these files into this directory.
+    Upload(crate::dock::DockId, String, Vec<std::path::PathBuf>),
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
     /// Run the automation of this name on these objects.
@@ -1231,6 +1260,10 @@ pub enum Action {
     OpenLogs,
     /// Open a shell in the pod of the side panel in the dock.
     OpenShell,
+    /// Open the files of the pod of the side panel in the dock.
+    OpenFiles,
+    /// Ask, then open a shell on the node of the side panel in the dock.
+    OpenNodeShell,
     /// Forward a local port to this port of the pod or Service in the
     /// side panel.
     Forward(u16),
@@ -1506,6 +1539,8 @@ impl Browser {
                 | Action::YamlScrolled(_)
                 | Action::OpenLogs
                 | Action::OpenShell
+                | Action::OpenFiles
+                | Action::OpenNodeShell
                 | Action::Woke
                 | Action::Refresh
                 | Action::DismissToast(_)
@@ -1697,6 +1732,18 @@ impl Browser {
             Action::OpenShell if self.protect.read_only => self.refuse("No shell was opened", now),
             Action::OpenShell => match self.detail.as_ref().and_then(Detail::shell_tab) {
                 Some((title, pod, container)) => Effect::OpenShell(title, pod, container),
+                None => Effect::None,
+            },
+            Action::OpenFiles => match self.detail.as_ref().and_then(Detail::shell_tab) {
+                Some((title, pod, container)) => Effect::OpenFiles(title, pod, container),
+                None => Effect::None,
+            },
+            Action::OpenNodeShell if self.protect.read_only => self.refuse("No shell was opened", now),
+            Action::OpenNodeShell => match self.detail.as_ref().filter(|detail| detail.is_node()) {
+                Some(detail) => {
+                    let node = detail.key.name.clone();
+                    self.ask_node_shell(node)
+                }
                 None => Effect::None,
             },
             Action::Reveal(revealed) => {
@@ -2111,6 +2158,14 @@ impl Browser {
         let is_pod = self.list.as_ref().is_some_and(|list| list.only_selected().is_some_and(|l| l.kind.is("", "Pod")));
         if is_pod && has_logs {
             items.push(MenuItem::action("Shell", Command::Shell).with_icon(Icon::by_name("terminal")));
+            items.push(MenuItem::action("Files", Command::Files).with_icon(Some(crate::files_view::tab_icon())));
+        }
+        let is_node =
+            self.list.as_ref().is_some_and(|list| list.only_selected().is_some_and(|l| l.kind.is("", "Node")));
+        if is_node {
+            items.push(
+                MenuItem::action("Shell on node\u{2026}", Command::NodeShell).with_icon(Icon::by_name("terminal")),
+            );
         }
         if let [only] = targets.as_slice()
             && Operation::Scale(0).applies_to(&only.kind)
@@ -2184,9 +2239,72 @@ impl Browser {
         self.protect.is_protected()
             && match &self.ask {
                 Some(Ask::Confirm { operation, .. }) => matches!(operation, Operation::Delete | Operation::Drain),
-                Some(Ask::Apply { .. }) => true,
-                Some(Ask::Scale { .. }) | None => false,
+                // A root shell on a node can change anything on it.
+                Some(Ask::Apply { .. } | Ask::NodeShell { .. }) => true,
+                Some(Ask::Scale { .. } | Ask::Upload { .. }) | None => false,
             }
+    }
+
+    /// Ask before a shell is opened on `node`: it is root there, and it
+    /// starts a privileged pod.
+    fn ask_node_shell(&mut self, node: String) -> Effect {
+        let ask = plancia_ui::confirm::Confirm {
+            title: format!("Open a shell on node {node}?"),
+            namespace: None,
+            cluster: self.context_name.clone(),
+            sentence: "The shell is root on the node and can change anything on it. It runs through a privileged \
+                       pod that Plancia starts on the node and deletes when the shell ends."
+                .to_string(),
+            objects: vec![node.clone()],
+            action: "Open the shell".to_string(),
+            destructive: false,
+        };
+        self.ask = Some(Ask::NodeShell { ask, node });
+        Effect::None
+    }
+
+    /// Files of this computer were chosen to be copied into `dir` of a
+    /// container, for the files tab `dock`. Where names are already
+    /// there (`replaced`), and on a protected cluster, a question is put
+    /// first; else the upload starts at once.
+    pub fn ask_upload(
+        &mut self,
+        dock: crate::dock::DockId,
+        place: &plancia_core::files::Place,
+        dir: String,
+        sources: Vec<std::path::PathBuf>,
+        replaced: &[String],
+        now: i64,
+    ) -> Effect {
+        if self.protect.read_only {
+            return self.refuse("Nothing was uploaded", now);
+        }
+        if replaced.is_empty() && !self.protect.is_protected() {
+            return Effect::Upload(dock, dir, sources);
+        }
+        let names: Vec<String> =
+            sources.iter().filter_map(|source| plancia_core::files::tar::carried_name(source)).collect();
+        let what = match names.as_slice() {
+            [only] => only.clone(),
+            several => format!("{} items", several.len()),
+        };
+        let sentence = match replaced {
+            [] => format!("They are copied into container {} of pod {}.", place.container, place.pod.name),
+            [only] => format!("{only} is already there and is replaced."),
+            several => format!("{} of them are already there and are replaced: {}.", several.len(), several.join(", ")),
+        };
+        let ask = plancia_ui::confirm::Confirm {
+            title: format!("Upload {what} to {dir}?"),
+            namespace: place.pod.namespace.clone(),
+            cluster: self.context_name.clone(),
+            sentence,
+            objects: names,
+            action: if replaced.is_empty() { "Upload".to_string() } else { "Upload and replace".to_string() },
+            // Not the bin of a delete: the button says what it does.
+            destructive: false,
+        };
+        self.ask = Some(Ask::Upload { ask, dock, dir, sources });
+        Effect::None
     }
 
     /// Say that the cluster is read-only and that `what` was not done.
@@ -2241,6 +2359,8 @@ impl Browser {
             }
             (AskEvent::Confirm, Some(Ask::Confirm { operation, targets, .. })) => Effect::Operate(targets, operation),
             (AskEvent::Confirm, Some(Ask::Apply { .. })) => self.send_yaml(false),
+            (AskEvent::Confirm, Some(Ask::NodeShell { node, .. })) => Effect::NodeShell(node),
+            (AskEvent::Confirm, Some(Ask::Upload { dock, dir, sources, .. })) => Effect::Upload(dock, dir, sources),
             (AskEvent::Confirm, Some(Ask::Scale { target, current, text })) => match text.parse::<i32>() {
                 // On a protected cluster stopping every pod is asked
                 // about once more.
@@ -2485,7 +2605,7 @@ impl Browser {
         // A key or the command palette may ask for what the menu disables.
         if self.protect.read_only && command.writes() {
             let what = match command {
-                Command::Shell => "No shell was opened".to_string(),
+                Command::Shell | Command::NodeShell => "No shell was opened".to_string(),
                 Command::Automate(_) => "The automation was not run".to_string(),
                 Command::Scale => "Not scaled".to_string(),
                 Command::Do(operation) => format!("{} was not done", operation.verb()),
@@ -2518,6 +2638,26 @@ impl Browser {
                 };
                 let title = crate::dock::title(&line.key.name, Some(&container), containers.len());
                 Effect::OpenShell(title, line.key.clone(), container)
+            }
+            Command::Files => {
+                let Some(line) = list.only_selected().filter(|line| line.kind.is("", "Pod")) else {
+                    return Effect::None;
+                };
+                let containers = plancia_core::relation::containers(line.object);
+                let first = containers.iter().find(|container| !container.init).or(containers.first());
+                let Some(container) = line.container.map(str::to_string).or(first.map(|c| c.name.clone())) else {
+                    return Effect::None;
+                };
+                let title = crate::dock::title(&line.key.name, Some(&container), containers.len());
+                Effect::OpenFiles(title, line.key.clone(), container)
+            }
+            Command::NodeShell => {
+                let Some(node) =
+                    list.only_selected().filter(|line| line.kind.is("", "Node")).map(|line| line.key.name.clone())
+                else {
+                    return Effect::None;
+                };
+                self.ask_node_shell(node)
             }
             Command::Automate(at) => match (self.recipes.get(at as usize), self.automation_targets()) {
                 (Some(recipe), targets) if recipe.applies_to_all(&targets) => {

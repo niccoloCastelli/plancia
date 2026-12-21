@@ -28,6 +28,11 @@ Usage:
   plancia --attach POD --container NAME --context NAME [--namespace NS]
                                      No window: a shell in that container, in this
                                      terminal. The app runs this for its Shell tab
+  plancia --node-shell NODE --context NAME
+                                     No window: a root shell on that node, in this
+                                     terminal, through a privileged pod that is deleted
+                                     when the shell ends. The app runs this for a
+                                     node's Shell tab
   plancia --run-plan FILE            No window: run the automation planned in FILE in
                                      this terminal and record the run. The app runs
                                      this for the terminal of an automation
@@ -56,6 +61,11 @@ pub enum Command {
         pod: String,
         container: String,
     },
+    /// A shell on a node, bridged to the terminal this runs in.
+    NodeShell {
+        context: String,
+        node: String,
+    },
     /// An automation, planned by the app and written to a file, run in
     /// the terminal this runs in.
     RunPlan {
@@ -79,6 +89,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let (mut kinds, mut get, mut namespace, mut watch) = (false, None, None, None);
     let (mut attach, mut container) = (None, None);
     let mut plan = None;
+    let mut node = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -87,7 +98,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check" => check = true,
             "--list" => list_only = true,
             "--kinds" => kinds = true,
-            "--get" | "--namespace" | "-n" | "--watch" | "--attach" | "--container" | "--run-plan" => {
+            "--get" | "--namespace" | "-n" | "--watch" | "--attach" | "--container" | "--run-plan" | "--node-shell" => {
                 let Some(value) = args.next().filter(|v| !v.is_empty()) else {
                     return Err(format!("{arg} needs a value"));
                 };
@@ -95,6 +106,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "--get" => get = Some(value),
                     "--attach" => attach = Some(value),
                     "--run-plan" => plan = Some(value),
+                    "--node-shell" => node = Some(value),
                     "--container" => container = Some(value),
                     "--watch" => {
                         watch = Some(value.parse::<u64>().map_err(|_| "--watch needs a number of seconds".to_string())?)
@@ -115,9 +127,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     if let Some(file) = plan {
         let alone = !check && !list_only && !kinds && context.is_none();
         let alone = alone && get.is_none() && namespace.is_none() && watch.is_none() && attach.is_none();
-        return match alone && container.is_none() {
+        return match alone && container.is_none() && node.is_none() {
             true => Ok(Command::RunPlan { file: file.into() }),
             false => Err("--run-plan takes a file and nothing else".to_string()),
+        };
+    }
+    if let Some(node) = node {
+        let alone = !check && !list_only && !kinds && get.is_none() && namespace.is_none() && watch.is_none();
+        return match (alone && attach.is_none() && container.is_none(), context) {
+            (true, Some(context)) => Ok(Command::NodeShell { context, node }),
+            _ => Err("--node-shell needs a node and --context, and nothing else".to_string()),
         };
     }
     match (attach, container, &context) {
@@ -448,6 +467,12 @@ mod tests {
                 container: "main".into()
             })
         );
+        assert_eq!(
+            parse(&["--node-shell", "worker-1", "--context", "lab"]),
+            Ok(Command::NodeShell { context: "lab".into(), node: "worker-1".into() })
+        );
+        assert!(parse(&["--node-shell", "worker-1"]).is_err(), "the cluster is not guessed");
+        assert!(parse(&["--node-shell", "worker-1", "--context", "lab", "-n", "shop"]).is_err());
         assert!(parse(&["--attach", "web-1", "--context", "lab"]).is_err(), "the container is not guessed");
         assert!(parse(&["--attach", "web-1", "--container", "main"]).is_err(), "nor the cluster");
     }

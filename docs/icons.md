@@ -300,6 +300,15 @@ Asked of the design system, not drawn here: `bookmark` for saved searches
 and `highlighter` for highlights, should the controls of a log become
 icons. Until then both are the words Searches and Highlights.
 
+Asked of the design system for the files of a container, each with a
+stand-in until it is bundled (the code asks for the icon by name, so it
+shows without another change): `folder` for a directory (now `archive`),
+`file` for a file (now `scroll-text`), `folder-open` for the Files tab of
+the dock and the Files commands (now `hard-drive`), `corner-left-up` for
+Up one directory (now `arrow-up`), `folder-up` for Upload folder (now
+`upload`). A link uses `link`, a device or socket `cog`, and a shell on a
+node `terminal` in menus and `server` on its tab, all bundled.
+
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and
 `maximize-2` (Expand panel).

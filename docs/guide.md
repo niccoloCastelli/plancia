@@ -215,7 +215,14 @@ cluster has Prometheus.
   Follow, search, the previous run of a container, one container or all.
   Text can be selected and copied. More under [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
-- Both open as tabs of the dock under the page and stay open while you
+- **Files** opens the files of a container of a pod: one directory at a
+  time, with Up, a path you can type, and Read again. A press on a
+  directory goes into it; a press on a small text file shows it. More
+  under [Files of a container](#files-of-a-container).
+- **Shell on node** (the menu of a node's row, and its side panel) opens
+  a root shell on the node. More under
+  [A shell on a node](#a-shell-on-a-node).
+- All of these open as tabs of the dock under the page and stay open while you
   look at something else. Ctrl+W closes the tab on screen (Ctrl+Shift+W
   while typing in a shell), Ctrl+PageUp and Ctrl+PageDown move between tabs.
 - **Forward** in the side panel of a pod or of a Service forwards one of
@@ -240,6 +247,45 @@ cluster has Prometheus.
   then twice as long each time, 30 seconds at most) and looks for a pod
   again; meanwhile it shows Retrying. Forwards stop when the cluster is
   disconnected or its tab is closed.
+
+### Files of a container
+
+Plancia lists and copies files the way `kubectl cp` does: by running `ls`
+and `tar` in the container. Nothing is installed there. An image without
+`ls` is listed by its shell alone (names only); an image with neither, as
+distroless images are, cannot be browsed, and the tab says so.
+
+- **Download** at the end of a row copies a file or a whole directory to
+  this computer: you choose the file to save to, or the folder a
+  directory goes into. The arrow beside the path downloads the directory
+  on screen.
+- **Upload files** and **Upload folder** copy from this computer into the
+  directory on screen. A name that is already there is replaced, and
+  Plancia asks first, naming it.
+- A copy shows how far it is and can be cancelled; what had arrived by
+  then stays. Closing the tab stops its copies.
+- What comes out of a container is unpacked with care: nothing is written
+  outside the folder you chose. Links that point outside it (the
+  certificates under `/etc/ssl/certs` usually do) are left out, and the
+  line of the copy says how many.
+- Uploading changes the container: it is off on a read-only cluster, and
+  a protected cluster asks before each upload. Browsing and downloading
+  work on both.
+
+### A shell on a node
+
+**Shell on node** starts a small privileged pod on the node and enters
+the node through it, so the shell is root on the node itself. Plancia
+asks before it does; on a protected cluster it asks for the cluster's
+name. The pod is deleted when the shell ends, when its tab is closed and
+when Plancia quits. Should Plancia be killed, the pod stops by itself
+after twelve hours and is removed the next time a node shell is opened.
+
+The pod's image (`docker.io/library/alpine:3` unless you name another)
+and namespace (`kube-system`) are in the Settings, under Shell on a node.
+Name an image from your own registry where the nodes cannot pull from
+Docker Hub; it needs `nsenter` and `sleep`. A read-only cluster has no
+node shell.
 
 ### The log viewer
 
@@ -366,6 +412,7 @@ change applies at once.
 | Theme | Follow the system, light, or dark |
 | Kubeconfig files | Files read besides `KUBECONFIG` or `~/.kube/config` |
 | Automations, runs at a time | How many runs go at once when an automation is started on several resources |
+| Shell on a node | The image and the namespace of the pod a node shell runs through |
 | Window | Whether closing the window keeps Plancia running in the system tray (Linux) |
 | Hidden clusters | Clusters you removed from view, to show again |
 

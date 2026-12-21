@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Files of a container: Files, in the menu and the side panel of a pod,
+  opens a tab of the dock that lists a directory of the container, with
+  sizes, permissions and dates. Directories and whole files are copied to
+  this computer, files and folders of this computer are copied into the
+  container, and a small text file can be looked at in place. Copies show
+  their progress and can be cancelled. It works the way `kubectl cp`
+  does, with the `ls` and `tar` of the image.
+- Shell on node, in the menu and the side panel of a node: a root shell
+  on the node in the dock, through a privileged pod that is deleted when
+  the shell ends. Its image and namespace are in the Settings.
+- Uploads and node shells are off on a read-only cluster; on a protected
+  one an upload asks first and a node shell asks for the cluster's name.
+
 ## 1.1.0
 
 - Protected clusters: a cluster can be marked as protected (production)

@@ -610,6 +610,7 @@ impl App {
             form::section(t, "Theme", [form::Field::bare(row![theme]).view(t)]),
             form::section(t, "Kubeconfig files", [widget::muted(t, explain), files.into(), add.into()]),
             form::section(t, "Automations", [runs.view(t)]),
+            form::section(t, "Shell on a node", self.node_shell_settings()),
         ];
         if crate::tray::SUPPORTED {
             sections.push(form::section(t, "Window", [self.tray_setting()]));
@@ -629,6 +630,38 @@ impl App {
         )]));
         let body = form::body(sections);
         chrome::modal(t, chrome::dialog(t, "Settings", 620.0, body, close.clone()), close)
+    }
+
+    /// Settings, Shell on a node: the image and the namespace of the pod
+    /// the shell runs through. An empty field is the default, which
+    /// shows as its placeholder.
+    fn node_shell_settings(&self) -> [Element<'_, Message>; 2] {
+        use plancia_core::node_shell::{DEFAULT_IMAGE, DEFAULT_NAMESPACE};
+        let t = self.theme();
+        let image =
+            input::text_field(t, DEFAULT_IMAGE, &self.settings.node_shell_image, Message::SetNodeShellImage, None);
+        let namespace = input::text_field(
+            t,
+            DEFAULT_NAMESPACE,
+            &self.settings.node_shell_namespace,
+            Message::SetNodeShellNamespace,
+            None,
+        );
+        [
+            form::Field::new("Image", image)
+                .help(
+                    t,
+                    "The shell runs through a privileged pod of this image, which needs nsenter and sleep. Name a \
+                     copy in your own registry where the nodes cannot pull from Docker Hub.",
+                )
+                .view(t),
+            form::Field::new("Namespace", namespace)
+                .help(
+                    t,
+                    "Where the pod is made. It must admit privileged pods; the pod is deleted when the shell ends.",
+                )
+                .view(t),
+        ]
     }
 
     /// Settings, Window: whether closing the window leaves Plancia in
