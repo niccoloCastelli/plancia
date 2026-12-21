@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The menu of a list's row (right click) closes on a press anywhere in
+  the window, not only in the list, and that press still does what it
+  does there. The same holds for the Views, columns and More actions
+  menus of a list.
+- A node's name that is longer than its column on the cluster page is
+  cut with an ellipsis, with the whole name in a tooltip, instead of
+  running over the gauges beside it.
+
 ## 1.2.1
 
 - The header of a list never squeezes its icon buttons: on a narrow page
