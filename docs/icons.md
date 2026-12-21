@@ -315,8 +315,8 @@ Network group, the command palette and its empty states. It stays apart
 from `split`, the fork of a route, from `route`, which is Endpoints, and
 from `waypoints`, a Service. The lines of the tree keep the icons of
 their kinds: `door-open` an Ingress, `split` a route, `waypoints` a
-Service, `pod` a pod. A flag on a line (a broken backend, the roll-up on
-a closed entry point) uses `circle-alert`, the icon of an error message.
+Service, `pod` a pod. The badge of a closed entry point with something
+wrong behind it uses `circle-alert`, the icon of an error message.
 
 ### Port forwards
 

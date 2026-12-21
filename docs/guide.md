@@ -472,7 +472,8 @@ behind it and whether each is ready. A route also says which Gateway and
 listener it is attached to, also when it reaches them through a
 ListenerSet, and a host with TLS declared reads `https://`.
 
-What is broken is said on its line and on the closed line above it: a
+What is broken is said in the Status of its line, and in a badge on the
+closed line above it: a
 Service that does not exist, a port the Service does not have, a Service
 with no endpoints or with none ready, a selector that matches no pods, a
 route to a Service of another namespace that no ReferenceGrant allows.

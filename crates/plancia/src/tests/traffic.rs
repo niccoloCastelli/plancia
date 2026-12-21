@@ -120,14 +120,17 @@ fn every_entry_point_opens_into_its_services_and_their_pods() {
     assert_eq!(app.tab(id).unwrap().section, Section::TrafficPaths);
     // Closed, each entry point says what is wrong behind it.
     assert_eq!((model(&app, id).total, model(&app, id).problems), (2, 2));
-    shows(&app, &["Traffic paths", "Only problems", "checkout", "site"]);
+    shows(&app, &["Traffic paths", "2 paths", "Only problems", "checkout", "site"]);
     // What is wrong is a badge after the name, where the other trees
     // have their OOM count; the status beside it says how many are fine.
-    shows(&app, &["1 of 2 \u{b7} Selector matches no pods", "1 of 2 \u{b7} Service not found", "1/2 backends"]);
+    // (In a window this narrow the badge is cut and whole in its tooltip.)
+    let flags: Vec<Option<&str>> = model(&app, id).lines().iter().map(|line| line.flag.as_deref()).collect();
+    assert_eq!(flags, [Some("1 of 2 \u{b7} Selector matches no pods"), Some("1 of 2 \u{b7} Service not found")]);
+    shows(&app, &["1/2 backends"]);
     assert_eq!(model(&app, id).line(1).unwrap().detail, "Class nginx \u{b7} TLS");
     let route = model(&app, id).line(0).unwrap();
     assert_eq!(route.detail, "Gateway infra/edge \u{b7} https \u{b7} HTTPS 443 \u{b7} TLS");
-    assert_eq!((route.host.as_str(), route.namespace.as_str()), ("checkout.example.com", "shop"));
+    assert_eq!((route.host.as_str(), route.namespace.as_str()), ("https://checkout.example.com", "shop"));
     assert_eq!(route.status.as_ref().unwrap().0, plancia_core::Level::Error);
     // Everywhere: one watch per kind, and none of a kind the cluster lacks.
     assert_eq!(
@@ -144,16 +147,30 @@ fn every_entry_point_opens_into_its_services_and_their_pods() {
 
     // The route opens into the Services it divides between.
     send(&mut app, id, Event::Toggle(0));
-    assert_eq!(said(&app, id)[1..3], ["  web [1/2 ready]", "  idle [Selector matches no pods]"]);
+    // Open, the entry point drops its badge: the broken backend is on
+    // screen and says it itself, with the reason, as its status.
+    assert_eq!(
+        said(&app, id)[..3],
+        ["checkout [1/2 backends]", "  web [1/2 ready]", "  idle [0 endpoints, selector matches no pods]"]
+    );
+    assert_eq!(model(&app, id).line(0).unwrap().flag, None);
+    // The entry points are of several kinds: each says its own after
+    // its name (in a window this narrow, once its badge is gone).
+    shows(&app, &["HTTPRoute"]);
+    // Some endpoints ready is degraded, not on its way.
+    assert_eq!(model(&app, id).line(1).unwrap().status.as_ref().unwrap().0, plancia_core::Level::Warning);
     let web = model(&app, id).line(1).unwrap().clone();
     assert_eq!(
         (web.host.as_str(), web.path.as_str(), web.port.as_str(), web.detail.as_str()),
-        ("https://checkout.example.com", "/pay", "80", "ClusterIP \u{b7} weight 80")
+        ("", "/pay", "80", "ClusterIP \u{b7} weight 80")
     );
     let idle = model(&app, id).line(2).unwrap();
     assert_eq!(idle.toggle, None, "nothing is behind it");
-    assert_eq!(idle.flag.as_deref(), Some("Selector matches no pods"));
-    assert_eq!(idle.status, Some((plancia_core::Level::Error, "0 endpoints".to_string())));
+    assert_eq!(idle.flag, None);
+    let wrong = "0 endpoints, selector matches no pods".to_string();
+    assert_eq!(idle.status, Some((plancia_core::Level::Error, wrong)));
+    // The host is said once, on the entry point.
+    assert_eq!(idle.host, "");
     assert!(idle.explanation.contains("no pod has those labels"));
     // And a Service into the pods behind it, each as the list of pods
     // words it.
@@ -161,20 +178,20 @@ fn every_entry_point_opens_into_its_services_and_their_pods() {
     assert_eq!(
         said(&app, id),
         [
-            "checkout [1 of 2 \u{b7} Selector matches no pods]",
+            "checkout [1/2 backends]",
             "  web [1/2 ready]",
             "    web-new-a [Running]",
             "    web-new-b [CrashLoopBackOff]",
-            "  idle [Selector matches no pods]",
+            "  idle [0 endpoints, selector matches no pods]",
             "site [1 of 2 \u{b7} Service not found]",
         ]
     );
-    shows(&app, &["web-new-b", "CrashLoopBackOff", "Selector matches no pods", "1/2 ready"]);
+    shows(&app, &["web-new-b", "CrashLoopBackOff", "0 endpoints, selector matches no pods", "1/2 ready"]);
     // The Ingress: a Service that is fine and one that is not there.
     let site = at(&app, id, "site");
     send(&mut app, id, Event::Toggle(site));
     assert_eq!(said(&app, id)[6..], ["  web [1/2 ready]", "  api [Service not found]"]);
-    assert_eq!(model(&app, id).line(6).unwrap().host, "https://shop.example.com");
+    assert_eq!(model(&app, id).line(5).unwrap().host, "https://shop.example.com");
 
     // A change in the cluster shows without asking: the Service appears.
     server.apply(
@@ -182,14 +199,20 @@ fn every_entry_point_opens_into_its_services_and_their_pods() {
         json!({"metadata": {"name": "api", "namespace": "shop"},
             "spec": {"selector": {"app": "web"}, "ports": [{"port": 80}]}}),
     );
-    pump(&runtime, &mut app, id, "the Service", |app| said(app, id)[7] == "  api [No endpoints]");
-    assert_eq!(said(&app, id)[5], "site [1 of 2 \u{b7} No endpoints]");
+    pump(&runtime, &mut app, id, "the Service", |app| said(app, id)[7] == "  api [0 endpoints]");
+    assert_eq!(said(&app, id)[5], "site [1/2 backends]");
     // For looking at, in both themes.
     for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
         while app.appearance != appearance {
             let _ = app.update(Message::CycleAppearance);
         }
         picture(&app, &format!("shell-{theme}-traffic-paths"));
+        // And with only what has a problem, one entry point closed.
+        send(&mut app, id, Event::Toggle(0));
+        send(&mut app, id, Event::OnlyProblems(true));
+        picture(&app, &format!("shell-{theme}-traffic-problems"));
+        send(&mut app, id, Event::OnlyProblems(false));
+        send(&mut app, id, Event::Toggle(0));
     }
 }
 
@@ -219,7 +242,7 @@ fn the_view_filters_and_follows_the_namespaces_chosen() {
     assert_eq!((model(&app, id).shown(), model(&app, id).total), (2, 3));
     // The header says how many paths the choice hides.
     assert_eq!(model(&app, id).hidden(), 1);
-    shows(&app, &["2 of 3 \u{b7} 1 hidden", "checkout", "site"]);
+    shows(&app, &["2 of 3 paths \u{b7} 1 hidden", "checkout", "site"]);
     hides(&app, &["docs"]);
     // The filter looks at names, hosts, paths and Services.
     send(&mut app, id, Event::Filter("IDLE".to_string()));

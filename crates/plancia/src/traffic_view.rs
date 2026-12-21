@@ -26,10 +26,14 @@ static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
 
 fn columns() -> Vec<Column> {
     vec![
-        // Room for the name and the badge of what is wrong after it.
-        Column::new("Name", ColumnWidth::Fill(7)).at_least(440.0),
-        Column::new("Status", ColumnWidth::Fixed(150.0)),
-        Column::new("Host", ColumnWidth::Fill(4)).at_least(120.0),
+        // The name, its kind after it and, on a closed entry point,
+        // the badge of what is wrong behind it.
+        Column::new("Name", ColumnWidth::Fill(4)).at_least(280.0),
+        // Room for a problem with its reason; what is cut is whole in
+        // the cell's tooltip.
+        Column::new("Status", ColumnWidth::Fixed(272.0)),
+        // The host takes what is free.
+        Column::new("Host", ColumnWidth::Fill(6)).at_least(140.0),
         Column::new("Path", ColumnWidth::Fill(2)).at_least(70.0),
         Column::new("Port", ColumnWidth::Fixed(96.0)),
         Column::new("Namespace", ColumnWidth::Fill(2)).at_least(80.0),
@@ -66,13 +70,18 @@ fn cells(line: &Line) -> Vec<Cell<'_>> {
         kind,
         label: Cow::Borrowed(line.name.as_str()),
         badge: None,
-        // In the place of the OOM count of the other trees: a broken
-        // backend's problem, the roll-up on an entry point.
+        // In the place of the OOM count of the other trees: the roll-up
+        // on a closed entry point.
         flag: line.flag.as_deref().map(Cow::Borrowed),
         status: None,
         // A rule that sends nowhere says so in muted words.
         note: line.what == What::Plain && line.target.is_none() && line.depth == 1,
-        aside: None,
+        // Entry points are of several kinds: each says its own after its
+        // name, as a line of another tree says its namespace.
+        aside: match (&line.what, line.depth) {
+            (What::Kind(kind), 0) => Some((Cow::Borrowed(kind.as_str()), Cow::Owned(format!("Kind: {kind}")))),
+            _ => None,
+        },
     });
     let plain = |value: &'_ str| -> Cell<'_> {
         if value.is_empty() { Cell::Empty } else { Cell::Text(Cow::Owned(value.to_string())) }
@@ -109,12 +118,14 @@ impl App {
             return container(self.page_header(tab, title).push(said)).padding(SPACE_5).into();
         };
         let send = move |event| Message::Traffic(id, event);
+        // What the figure counts is said: paths.
         let count = match (model.shown(), model.total, model.hidden()) {
             (_, 0, _) => String::new(),
-            (shown, total, 0) if shown == total => total.to_string(),
-            (shown, total, 0) => format!("{shown} of {total}"),
+            (_, 1, 0) => "1 path".to_string(),
+            (shown, total, 0) if shown == total => format!("{total} paths"),
+            (shown, total, 0) => format!("{shown} of {total} paths"),
             // Only problems is on: how many paths it hides.
-            (shown, total, hidden) => format!("{shown} of {total} \u{b7} {hidden} hidden"),
+            (shown, total, hidden) => format!("{shown} of {total} paths \u{b7} {hidden} hidden"),
         };
         // A neutral control: the checkbox with its words.
         let toggle = widget::checkbox(
