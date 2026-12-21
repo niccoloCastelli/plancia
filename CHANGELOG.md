@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
 - The header of a list never squeezes its icon buttons: on a narrow page
   (the side panel open) Create resource, Choose columns and Refresh move
@@ -18,6 +18,21 @@
   every key is right and something has changed.
 - The result of Validate is green only when everything would be created;
   when objects that exist would be updated it says so in the info look.
+- Saved views: Refresh has one name wherever it shows, the kind of a
+  view that shares its name is never cut, and the row that shows the
+  rest of the pins has a chevron.
+- Traffic paths: a broken backend says what is wrong once, in its
+  Status, and the badge stays on a closed entry point; a Service with
+  only some endpoints ready is a warning. An entry point says its kind
+  after its name and its host once, and the header counts paths.
+- Access: the names a grant is limited to follow the resource, Granted
+  by takes the free width, a binding whose role is missing has the mark
+  of something unknown, and Open role and Open binding show only while
+  the line has one. Check access is an icon in a pod's side panel.
+- Files of a container: a copy is one compact line, and one that failed
+  or left something out keeps its sentence in a tooltip; a link that
+  leads nowhere offers neither view nor download. The question before a
+  shell on a node names the cluster.
 
 ## 1.2.0
 

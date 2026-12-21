@@ -11,8 +11,9 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 ## Status
 
-Version **1.0**. Every milestone of the [specification](docs/spec.md) is
-done, from M0, Foundation, to M9, the release. How to use Plancia is in
+Version **1.2.1**. Every milestone of the [specification](docs/spec.md)
+is done, from M0, Foundation, to M9, the 1.0 release, and the versions
+since have added to it. How to use Plancia is in
 the [user guide](docs/guide.md); what each version brought is in the
 [changelog](CHANGELOG.md).
 
@@ -55,6 +56,14 @@ it: see [Build and run](#build-and-run).
   double click, and shown or hidden; this is remembered per kind. While the
   pointer is on a table its rows do not move: new rows wait behind an
   "N new" line and deleted ones stay dimmed until the pointer leaves.
+- A list as you arranged it (the namespaces chosen, the filter, and the
+  columns with their order, widths and sort) can be kept under a name as
+  a saved view, from the Views button in its header, and applied in one
+  step from there, from the Views group of the left menu or from the
+  command palette. A view belongs to its cluster or, with In every
+  cluster, to all of them. Pin keeps one object at hand in the Pinned
+  group of the left menu, with its namespace and how it stands; one that
+  was deleted stays, marked missing.
 - Any row expands in place into its related resources, and those expand
   again: a Deployment into its ReplicaSet, its pods and their containers; a
   CronJob into its Jobs and their pods; a Service or a Node into its pods; a
@@ -66,8 +75,8 @@ it: see [Build and run](#build-and-run).
 - Enter, or a press on a row, opens a read-only side panel that can be
   dragged wider: properties, labels, annotations, conditions and the YAML,
   which scrolls sideways and folds by block (Ctrl+Shift+[ and ] at the
-  caret). Values and YAML can be selected and copied. Secret values are not
-  shown.
+  caret). Values and YAML can be selected and copied. A Secret's values are
+  hidden until asked for.
 - Tab and F6 move the keyboard between the cluster bar, the left menu, the
   table and the side panel; Escape closes the panel, then clears the
   selection.
@@ -93,9 +102,28 @@ it: see [Build and run](#build-and-run).
 - ConfigMaps and Secrets list their data; a Secret's values show only when
   asked. Events has its own section, and the side panel lists the events
   about its object.
+- Create resource (Cluster menu, the + of a list's header, the command
+  palette, Ctrl+N) opens as a tab of the dock under the page, so the
+  cluster stays in reach while you write: an editor on a starter
+  template for each common kind, on a template of your own, or on a
+  `.yaml`, `.yml` or `.json` file dropped on the window. Validate asks
+  the server to check every document and stores nothing; Apply creates
+  each object, or changes an existing one to what the text says, custom
+  kinds too, and says how each document went.
+- A Secret's values in the side panel are hidden until asked for, copied
+  decoded and edited as text; keys can be added, renamed and removed.
+  Only what changed is sent, and a Secret that changed in the cluster
+  meanwhile is not overwritten.
 - Whatever has containers has a Logs tab (follow, search, previous run,
   one container or every pod of a workload); a pod has a Shell tab with a
   terminal in a container, and its ports can be forwarded to this machine.
+- Files, in the menu and the side panel of a pod, lists a directory of a
+  container in a tab of the dock and copies files and whole directories
+  to this computer and back, the way `kubectl cp` does: by running `ls`
+  and `tar` in the container, with nothing installed there. Shell on
+  node starts a small privileged pod on the node and enters the node
+  through it; Plancia asks before it does, and deletes the pod when the
+  shell ends.
 
 - The Overview of a cluster says whether it is healthy, how full it is and
   what is wrong: the API server's readiness checks, nodes, pods and
@@ -117,6 +145,22 @@ it: see [Build and run](#build-and-run).
   and destination, its resources, its last operation and its history, and
   can be synced (all or some resources, pruning, dry run), refreshed,
   stopped and rolled back.
+
+- Traffic paths, under Network, shows how traffic reaches your pods:
+  every Ingress and every Gateway API route of the namespaces you chose
+  opens into the Services it sends to, with host, path and port, and
+  each Service into the pods behind it. What is broken is said on its
+  line: a Service that does not exist, a port the Service does not have,
+  a Service with no endpoints or with none ready, a selector that
+  matches no pods, a route to another namespace that no ReferenceGrant
+  allows. The view only reads.
+
+- Access, under Access Control, shows what a service account, a user, a
+  group or you may do in the cluster, worked out from its roles and
+  bindings: by scope and resource, with the verbs, the role and binding
+  that grant each, and marks on dangerous grants. "Can it...?" asks the
+  API server one question and shows Allowed or Denied with the reason.
+  It only reads and asks, so it works on a read-only cluster too.
 
 - Automations are saved commands that run on a resource, or on the
   cluster: on this computer with the cluster and namespace set, in a
