@@ -26,6 +26,7 @@ use crate::section::Section;
 
 pub mod logs;
 mod related;
+pub mod secret;
 mod tree;
 
 pub use related::Related;
@@ -119,6 +120,8 @@ pub enum EditEvent {
 pub struct DataEntry {
     pub key: String,
     pub value: text_editor::Content,
+    /// A value of a Secret that is not text, in words: "Binary, 2 bytes".
+    pub binary: Option<String>,
 }
 
 /// The selected object, as the detail panel shows it.
@@ -176,6 +179,10 @@ pub struct Detail {
     /// show: they are hidden until asked for.
     pub data: Vec<DataEntry>,
     pub revealed: bool,
+    /// The keys of a Secret whose values show one by one.
+    pub shown: BTreeSet<String>,
+    /// The values of a Secret while they are edited.
+    pub secret: Option<secret::SecretEdit>,
     /// The pods of a node, as a honeycomb: for a row of the list of nodes.
     pub pods: Option<crate::pods::PodComb>,
     /// What the object owns, names and is used by.
@@ -206,6 +213,17 @@ impl Detail {
         self.kind.is("", "Secret")
     }
 
+    /// Whether the YAML of the object or the values of a Secret are being
+    /// edited: the panel then stays on its object.
+    pub fn is_editing(&self) -> bool {
+        self.edit.is_some() || self.secret.is_some()
+    }
+
+    /// Whether the value of the entry at this position of the data shows.
+    pub fn shows(&self, at: usize) -> bool {
+        !self.is_secret() || self.revealed || self.data.get(at).is_some_and(|entry| self.shown.contains(&entry.key))
+    }
+
     fn new(kind: ResourceKind, key: ObjKey, tab: DetailTab) -> Self {
         Self {
             kind,
@@ -233,6 +251,8 @@ impl Detail {
             events_version: None,
             data: Vec::new(),
             revealed: false,
+            shown: BTreeSet::new(),
+            secret: None,
             pods: None,
             related: Related::default(),
             facts: Vec::new(),
@@ -260,10 +280,25 @@ impl Detail {
         if kind.is("", "Service") {
             self.ports = plancia_core::forward::service_ports(object);
         }
-        if kind.is("", "Secret") || kind.is("", "ConfigMap") {
-            self.data = yaml::data_entries(object, kind.is("", "Secret"))
+        if kind.is("", "Secret") {
+            // Decoded; what is not text is said by its size.
+            self.data = plancia_core::secret::entries(object)
                 .into_iter()
-                .map(|(key, value)| DataEntry { key, value: text_editor::Content::with_text(&value) })
+                .map(|(key, value)| {
+                    let binary = value.is_binary().then(|| value.size_words());
+                    let text = match &value {
+                        plancia_core::secret::Value::Text(text) => text.as_str(),
+                        plancia_core::secret::Value::Binary(_) => "",
+                    };
+                    DataEntry { key, value: text_editor::Content::with_text(text), binary }
+                })
+                .collect();
+            self.shown.retain(|key| self.data.iter().any(|entry| &entry.key == key));
+        }
+        if kind.is("", "ConfigMap") {
+            self.data = yaml::data_entries(object, false)
+                .into_iter()
+                .map(|(key, value)| DataEntry { key, value: text_editor::Content::with_text(&value), binary: None })
                 .collect();
         }
     }
@@ -1085,6 +1120,9 @@ pub enum Ask {
     /// Send the edited YAML of the object in the side panel? Asked on a
     /// protected cluster only.
     Apply { ask: plancia_ui::confirm::Confirm },
+    /// Save the edited values of the Secret in the side panel? Asked on
+    /// a protected cluster only.
+    SaveSecret { ask: plancia_ui::confirm::Confirm },
 }
 
 /// The widget id of the field of the scale dialog.
@@ -1138,6 +1176,12 @@ pub enum Effect {
     FetchForEdit(ResourceKind, ObjKey),
     /// Send this YAML for the object: as a dry run, or to apply it.
     ApplyYaml(ResourceKind, ObjKey, String, bool),
+    /// Read this Secret whole, to edit its values.
+    FetchSecret(ResourceKind, ObjKey),
+    /// Send this change of the values of a Secret.
+    SaveSecret(ResourceKind, ObjKey, plancia_core::secret::Sealed),
+    /// Give the keyboard to the widget of this id.
+    Focus(String),
     /// Give the keyboard to the YAML editor.
     FocusEditor,
     /// Scroll the YAML editor: to its caret, or by the wheel.
@@ -1236,6 +1280,8 @@ pub enum Action {
     Forward(u16),
     /// Show or hide the values of the Secret in the side panel.
     Reveal(bool),
+    /// One value of the Secret in the side panel, or the edit of them.
+    Secret(secret::Event),
     /// A cursor or selection action in a value of the data section.
     Data(usize, text_editor::Action),
     /// Copy a value of the data section.
@@ -1702,9 +1748,11 @@ impl Browser {
             Action::Reveal(revealed) => {
                 if let Some(detail) = &mut self.detail {
                     detail.revealed = revealed;
+                    detail.shown.clear();
                 }
                 Effect::None
             }
+            Action::Secret(event) => self.secret(event, now),
             Action::Data(index, action) => {
                 if let Some(entry) = self.detail.as_mut().and_then(|d| d.data.get_mut(index)) {
                     plancia_ui::detail::apply_read_only(&mut entry.value, action);
@@ -1712,6 +1760,12 @@ impl Browser {
                 Effect::None
             }
             Action::CopyData(index) => match self.detail.as_ref().and_then(|d| d.data.get(index)) {
+                // Bytes that are not text have nothing to put on a clipboard.
+                Some(entry) if entry.binary.is_some() => Effect::None,
+                // A Secret's value is copied as it is, to the last newline.
+                Some(entry) if self.detail.as_ref().is_some_and(Detail::is_secret) => {
+                    self.copy(&entry.key.clone(), entry.value.text(), now)
+                }
                 Some(entry) => {
                     let value = entry.value.text().trim_end_matches('\n').to_string();
                     self.copy(&entry.key.clone(), value, now)
@@ -1929,8 +1983,9 @@ impl Browser {
             self.detail = None;
             return Effect::None;
         };
-        // While its YAML is being edited the panel stays on its object.
-        if self.detail.as_ref().is_some_and(|detail| detail.edit.is_some()) {
+        // While its YAML or its values are being edited the panel stays
+        // on its object.
+        if self.detail.as_ref().is_some_and(Detail::is_editing) {
             return Effect::None;
         }
         let Some(line) = list.only_selected().filter(|_| self.panel_open) else {
@@ -2184,7 +2239,7 @@ impl Browser {
         self.protect.is_protected()
             && match &self.ask {
                 Some(Ask::Confirm { operation, .. }) => matches!(operation, Operation::Delete | Operation::Drain),
-                Some(Ask::Apply { .. }) => true,
+                Some(Ask::Apply { .. } | Ask::SaveSecret { .. }) => true,
                 Some(Ask::Scale { .. }) | None => false,
             }
     }
@@ -2241,6 +2296,7 @@ impl Browser {
             }
             (AskEvent::Confirm, Some(Ask::Confirm { operation, targets, .. })) => Effect::Operate(targets, operation),
             (AskEvent::Confirm, Some(Ask::Apply { .. })) => self.send_yaml(false),
+            (AskEvent::Confirm, Some(Ask::SaveSecret { .. })) => self.send_secret(),
             (AskEvent::Confirm, Some(Ask::Scale { target, current, text })) => match text.parse::<i32>() {
                 // On a protected cluster stopping every pod is asked
                 // about once more.
@@ -2277,7 +2333,7 @@ impl Browser {
             return Effect::None;
         }
         match (event, &mut detail.edit) {
-            (EditEvent::Begin, None) if !detail.deleted => {
+            (EditEvent::Begin, None) if !detail.deleted && detail.secret.is_none() => {
                 // The latest version is read whole: what the list holds may
                 // be a part, and a Secret's values are hidden in the view.
                 detail.edit = Some(Edit { editor: Editor::default(), state: EditState::Loading, schema: None });
@@ -2424,6 +2480,163 @@ impl Browser {
             }
         }
         Effect::None
+    }
+
+    /// The values of the Secret in the side panel: showing one, and the
+    /// edit of them all.
+    fn secret(&mut self, event: secret::Event, now: i64) -> Effect {
+        use secret::{Event, Outcome, SecretEdit, State};
+        let Some(detail) = self.detail.as_mut().filter(|detail| detail.is_secret()) else { return Effect::None };
+        let target = (detail.kind.clone(), detail.key.clone());
+        // Nothing of a read-only cluster is edited or sent. An edit that
+        // was open when it became read-only can still be left.
+        if self.protect.read_only && matches!(event, Event::Begin | Event::Save | Event::Reload) {
+            let what = if matches!(event, Event::Save) { "Not saved" } else { "Not edited" };
+            self.toasts.push(toast::Kind::Failure, crate::protect::refusal(what), now);
+            return Effect::None;
+        }
+        match (event, &mut detail.secret) {
+            (Event::Show(at, shown), _) => {
+                if let Some(entry) = detail.data.get(at) {
+                    let key = entry.key.clone();
+                    if shown {
+                        detail.shown.insert(key);
+                    } else if detail.revealed {
+                        // Hiding one of all: the others stay.
+                        detail.revealed = false;
+                        detail.shown = detail.data.iter().map(|entry| entry.key.clone()).collect();
+                        detail.shown.remove(&key);
+                    } else {
+                        detail.shown.remove(&key);
+                    }
+                }
+                Effect::None
+            }
+            (Event::Begin, None) if !detail.deleted && detail.edit.is_none() => {
+                // The latest version is read whole: the edit is worked
+                // out against it and saved against its version.
+                detail.secret = Some(SecretEdit::loading());
+                detail.tab = DetailTab::Summary;
+                Effect::FetchSecret(target.0, target.1)
+            }
+            (Event::Reload, Some(edit)) if edit.state == State::Conflict => {
+                *edit = SecretEdit::loading();
+                Effect::FetchSecret(target.0, target.1)
+            }
+            (Event::Cancel, Some(edit)) if edit.state != State::Saving => {
+                detail.secret = None;
+                Effect::None
+            }
+            (Event::Add, Some(edit)) => match edit.add() {
+                Some(row) => Effect::Focus(secret::key_id(row)),
+                None => Effect::None,
+            },
+            (Event::Remove(row), Some(edit)) => {
+                edit.remove(row);
+                Effect::None
+            }
+            (Event::Key(row, key), Some(edit)) => {
+                edit.rename(row, key);
+                Effect::None
+            }
+            (Event::Value(row, action), Some(edit)) => {
+                edit.type_in(row, action);
+                Effect::None
+            }
+            (Event::Reveal(row, shown), Some(edit)) => {
+                edit.reveal(row, shown);
+                Effect::None
+            }
+            (Event::Save, Some(edit)) if edit.is_open() => match edit.seal() {
+                Outcome::Invalid => {
+                    edit.state = State::Editing;
+                    Effect::None
+                }
+                Outcome::Unchanged => {
+                    detail.secret = None;
+                    self.toasts.push(toast::Kind::Success, format!("Nothing changed in {}", target.1.name), now);
+                    Effect::None
+                }
+                Outcome::Change(sealed) => {
+                    edit.hold(sealed.clone());
+                    // On a protected cluster the values are sent only
+                    // after a question with the cluster's name.
+                    if self.protect.is_protected() {
+                        let (set, removed) = sealed.counts();
+                        let plural = |count: usize, one: &str, many: &str| match count {
+                            1 => format!("1 {one}"),
+                            count => format!("{count} {many}"),
+                        };
+                        let sentence = match (set, removed) {
+                            (set, 0) => format!("{} set.", plural(set, "value is", "values are")),
+                            (0, removed) => format!("{} removed.", plural(removed, "key is", "keys are")),
+                            (set, removed) => format!(
+                                "{} set and {} removed.",
+                                plural(set, "value is", "values are"),
+                                plural(removed, "key is", "keys are")
+                            ),
+                        };
+                        let what = format!("Secret {}", target.1.name);
+                        self.ask = Some(Ask::SaveSecret {
+                            ask: plancia_ui::confirm::Confirm {
+                                title: format!("Save the values of {what}?"),
+                                namespace: target.1.namespace.clone(),
+                                cluster: self.context_name.clone(),
+                                sentence,
+                                objects: vec![target.1.name.clone()],
+                                action: format!("Save {what}"),
+                                destructive: false,
+                            },
+                        });
+                        return Effect::None;
+                    }
+                    self.send_secret()
+                }
+            },
+            _ => Effect::None,
+        }
+    }
+
+    /// Send the change of the Secret's values that was worked out.
+    fn send_secret(&mut self) -> Effect {
+        let Some(detail) = &mut self.detail else { return Effect::None };
+        let Some(edit) = detail.secret.as_mut().filter(|edit| edit.is_open()) else { return Effect::None };
+        let Some(sealed) = edit.take_held() else { return Effect::None };
+        edit.state = secret::State::Saving;
+        Effect::SaveSecret(detail.kind.clone(), detail.key.clone(), sealed)
+    }
+
+    /// The whole Secret arrived for editing.
+    pub fn secret_loaded(&mut self, kind: &ResourceKind, key: &ObjKey, result: Result<Arc<DynamicObject>, String>) {
+        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else { return };
+        let (revealed, shown) = (detail.revealed, detail.shown.clone());
+        let Some(edit) = detail.secret.as_mut().filter(|edit| edit.state == secret::State::Loading) else { return };
+        let loaded = result.and_then(|object| edit.load(object, |key| revealed || shown.contains(key)));
+        if let Err(error) = loaded {
+            edit.state = secret::State::Failed(plancia_ui::widget::sentence(error));
+        }
+    }
+
+    /// The server answered the change of a Secret's values.
+    pub fn secret_saved(
+        &mut self,
+        kind: &ResourceKind,
+        key: &ObjKey,
+        result: Result<Arc<DynamicObject>, plancia_core::SessionError>,
+        now: i64,
+    ) {
+        let Some(detail) = self.detail.as_mut().filter(|d| &d.kind == kind && &d.key == key) else { return };
+        let Some(edit) = detail.secret.as_mut().filter(|edit| edit.state == secret::State::Saving) else { return };
+        match result {
+            Ok(object) => {
+                detail.secret = None;
+                detail.show(&object, now);
+                self.toasts.push(toast::Kind::Success, format!("Saved the values of {}", key.name), now);
+            }
+            // The Secret is not the one the edit started from.
+            Err(plancia_core::SessionError::Api { code: 409, .. }) => edit.state = secret::State::Conflict,
+            Err(error) => edit.state = secret::State::Failed(plancia_ui::widget::sentence(error.to_string())),
+        }
     }
 
     /// The editor of the YAML being edited, to change it.
@@ -2665,9 +2878,7 @@ impl Browser {
             }
         }
         // Escape does not throw an edit away: Cancel does.
-        if matches!(key.as_ref(), Key::Named(Named::Escape))
-            && self.detail.as_ref().is_some_and(|detail| detail.edit.is_some())
-        {
+        if matches!(key.as_ref(), Key::Named(Named::Escape)) && self.detail.as_ref().is_some_and(Detail::is_editing) {
             return Effect::None;
         }
         if matches!(key.as_ref(), Key::Named(Named::Escape)) {
@@ -2815,7 +3026,7 @@ impl Browser {
     /// Close the side panel. The selection stays, and the table has the
     /// keyboard again.
     pub fn close_detail(&mut self) {
-        if self.detail.as_ref().is_some_and(|detail| detail.edit.is_some()) {
+        if self.detail.as_ref().is_some_and(Detail::is_editing) {
             return;
         }
         if let Some(detail) = self.detail.take() {

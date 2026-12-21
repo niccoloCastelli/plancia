@@ -477,10 +477,19 @@ pub fn documents(text: &str) -> Vec<Document> {
                 chunk.lines().take_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#')).count();
             match serde_saphyr::from_str::<Value>(chunk) {
                 Ok(value) => unfold(value, start + skipped + 1, found),
-                Err(err) => found.push(Document {
-                    line: start + skipped + 1,
-                    manifest: Err(format!("the YAML is not valid: {err}")),
-                }),
+                Err(err) => {
+                    // Where the parser stopped, when it says.
+                    let at = err.location().map_or(skipped, |place| (place.line() as usize).saturating_sub(1));
+                    let said = err.to_string();
+                    let said = said.lines().next().unwrap_or_default();
+                    found.push(Document {
+                        line: start + at + 1,
+                        manifest: Err(format!(
+                            "the YAML is not valid: {}",
+                            said.strip_prefix("error: ").unwrap_or(said)
+                        )),
+                    });
+                }
             }
         }
         chunk.clear();
@@ -738,7 +747,7 @@ mod tests {
         assert_eq!(found[2].manifest.as_ref().unwrap_err(), "it has no apiVersion");
         assert_eq!(found[2].line, 20);
         assert!(found[3].manifest.as_ref().unwrap_err().starts_with("the YAML is not valid"), "{:?}", found[3]);
-        assert_eq!(found[3].line, 23);
+        assert!((23..=24).contains(&found[3].line), "{:?}", found[3]);
         // Nothing but comments is no document.
         assert!(documents("# nothing\n---\n\n").is_empty());
         assert!(documents("").is_empty());

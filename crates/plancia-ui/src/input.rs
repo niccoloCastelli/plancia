@@ -2,7 +2,8 @@
 
 use std::borrow::Borrow;
 
-use iced::widget::{container, pick_list, stack, text_input};
+use iced::widget::text::Wrapping;
+use iced::widget::{container, pick_list, stack, text_editor, text_input};
 use iced::{Element, Length, Padding};
 
 use crate::icon::Icon;
@@ -77,6 +78,29 @@ pub fn text_field<'a, M: Clone + 'a>(
         .style(style::text_field(theme))
         .on_input(on_input)
         .on_submit_maybe(on_submit)
+        .into()
+}
+
+/// A field for text of several lines, in the code font: as tall as its
+/// text, from `min_lines` up. The application keeps the `content` and
+/// performs every action on it.
+pub fn text_area<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    content: &'a text_editor::Content,
+    placeholder: &'a str,
+    min_lines: usize,
+    on_action: impl Fn(text_editor::Action) -> M + 'a,
+) -> Element<'a, M> {
+    text_editor(content)
+        .placeholder(placeholder)
+        .font(crate::font::MONO)
+        .size(MONO)
+        .padding(Padding::from([5.0, SPACE_2]))
+        .height(Length::Shrink)
+        .min_height(min_lines as f32 * MONO * 1.3 + 10.0)
+        .wrapping(Wrapping::WordOrGlyph)
+        .on_action(on_action)
+        .style(style::text_area(theme))
         .into()
 }
 
