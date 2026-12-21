@@ -24,12 +24,14 @@ static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
 
 fn columns() -> Vec<Column> {
     vec![
-        Column::new("Resource", ColumnWidth::Fill(4)).at_least(180.0),
-        Column::new("Verbs", ColumnWidth::Fill(5)).at_least(120.0),
-        Column::new("Names", ColumnWidth::Fill(1)).at_least(56.0),
+        // Verbs and risk keep what they need; the resource and, above
+        // all, what grants it share the rest of the width. The names a
+        // grant is held to follow the resource, in its own cell.
+        Column::new("Resource", ColumnWidth::Fill(1)).at_least(200.0),
+        Column::new("Verbs", ColumnWidth::Fixed(204.0)),
         // What does not fit is whole in the cell's tooltip.
-        Column::new("Granted by", ColumnWidth::Fill(6)).at_least(160.0),
-        Column::new("Risk", ColumnWidth::Fixed(196.0)),
+        Column::new("Granted by", ColumnWidth::Fill(3)).at_least(220.0),
+        Column::new("Risk", ColumnWidth::Fixed(190.0)),
     ]
 }
 
@@ -43,6 +45,10 @@ pub const RESOURCE_ID: &str = "access-resource";
 
 /// The width of the words that open the question, "Can it" or "Can I".
 const QUESTION_LABEL: f32 = 44.0;
+/// The widths of the two pickers of a service account, the same before
+/// the first choice and after it.
+const ACCOUNT_NAMESPACE: f32 = 200.0;
+const ACCOUNT_NAME: f32 = 260.0;
 /// The width of the resource field of the question.
 const QUESTION_RESOURCE: f32 = 240.0;
 
@@ -50,7 +56,7 @@ fn cells(line: &Line) -> Vec<Cell<'_>> {
     let (icon, kind) = match &line.kind {
         LineKind::Scope(Scope::Cluster) => (named("boxes"), "Cluster"),
         LineKind::Scope(Scope::Namespace(_)) => (kind_icon("Namespace"), "Namespace"),
-        LineKind::Source => (kind_icon("Role"), "Role"),
+        LineKind::Source => (kind_icon("Role"), line.role.as_ref().map_or("Role", |role| role.kind)),
         LineKind::Missing => (kind_icon("RoleBinding"), "Binding without its role"),
         LineKind::Entry => (None, ""),
     };
@@ -64,10 +70,14 @@ fn cells(line: &Line) -> Vec<Cell<'_>> {
             icon,
             kind: Cow::Borrowed(kind),
             label: Cow::Borrowed(&line.label),
+            // A grant that holds for a few named objects says which.
+            aside: (!line.names.is_empty()).then(|| {
+                let said = format!("Only the objects of these names: {}", line.names);
+                (Cow::Owned(format!("only {}", line.names)), Cow::Owned(said))
+            }),
             ..TreeCell::default()
         }),
         if line.verbs.is_empty() { Cell::Empty } else { Cell::Mono(Cow::Borrowed(&line.verbs)) },
-        secondary(&line.names),
         secondary(&line.granted),
         match &line.mark {
             Some((status, word)) => Cell::Status(*status, Cow::Borrowed(word)),
@@ -112,14 +122,25 @@ impl App {
         let (shown, total) = model.counts();
         let count = match (total, shown == total) {
             (0, _) => String::new(),
-            (total, true) => total.to_string(),
-            (total, false) => format!("{shown} of {total}"),
+            (1, true) => "1 rule".to_string(),
+            (total, true) => format!("{total} rules"),
+            (total, false) => format!("{shown} of {total} rules"),
         };
         let filter = input::filter(t, "Filter by resource, verb or role", &model.filter, Some(FILTER_ID), Some("/"), {
             move |value| send(Event::Filter(value))
         });
-        let role = line.filter(|line| line.role.is_some()).map(|_| send(Event::OpenRole));
-        let binding = line.filter(|line| line.binding.is_some()).map(|_| send(Event::OpenBinding));
+        // Open role and Open binding show only while the current line
+        // has one to go to: no button that can never be pressed.
+        let mut opens = row![].spacing(SPACE_2).align_y(Alignment::Center);
+        if line.is_some_and(|line| line.role.is_some()) {
+            let open = Some(send(Event::OpenRole));
+            opens = opens.push(widget::labelled_button(t, kind_icon("Role"), "Open role", Btn::Secondary, open));
+        }
+        if line.is_some_and(|line| line.binding.is_some()) {
+            let open = Some(send(Event::OpenBinding));
+            let glyph = kind_icon("RoleBinding");
+            opens = opens.push(widget::labelled_button(t, glyph, "Open binding", Btn::Secondary, open));
+        }
         let connected = tab.session.is_some();
         let header = column![
             row![
@@ -127,10 +148,7 @@ impl App {
                 text(count).size(MONO).font(font::MONO).color(t.color(T::TextMuted)),
                 Space::new().width(Length::Fill),
                 container(filter).width(240),
-                // Without a selection they show disabled, so the header
-                // does not jump when a line is pressed.
-                widget::labelled_button(t, kind_icon("Role"), "Open role", Btn::Secondary, role),
-                widget::labelled_button(t, kind_icon("RoleBinding"), "Open binding", Btn::Secondary, binding),
+                opens,
                 widget::icon_button(
                     t,
                     Icon::Refresh,
@@ -204,17 +222,24 @@ impl App {
         let mut line = row![detail::segmented(t, kinds)].spacing(SPACE_2).align_y(Alignment::Center);
         let namespace_select = |model: &'a Access| {
             let chosen = Some(model.namespace.clone()).filter(|namespace| !namespace.is_empty());
-            input::select(t, model.account_namespaces.as_slice(), chosen, move |name| send(Event::Namespace(name)))
+            let options = model.account_namespaces.as_slice();
+            input::select_sized(t, options, chosen, "namespace", ACCOUNT_NAMESPACE, move |name| {
+                send(Event::Namespace(name))
+            })
         };
         match model.kind() {
             Kind::ServiceAccount if !model.account_namespaces.is_empty() => {
                 let name = Some(model.name.clone()).filter(|name| !name.is_empty());
-                line = line.push(words(t, "in", T::TextSecondary)).push(namespace_select(model)).push(input::select(
-                    t,
-                    model.account_names.as_slice(),
-                    name,
-                    move |name| send(Event::Name(name)),
-                ));
+                line = line.push(words(t, "in", T::TextSecondary)).push(namespace_select(model)).push(
+                    input::select_sized(
+                        t,
+                        model.account_names.as_slice(),
+                        name,
+                        "service account",
+                        ACCOUNT_NAME,
+                        move |name| send(Event::Name(name)),
+                    ),
+                );
             }
             // The accounts are not known (yet, or they may not be
             // listed): namespace and name are typed.
@@ -430,7 +455,8 @@ fn access_answer<'a>(t: &'a plancia_ui::Theme, answer: &'a Answer) -> Element<'a
         Ok(_) => (Status::Error, "Denied", format!("{} cannot {asked}.", answer.subject)),
         Err(_) => (Status::Unknown, "Not answered", format!("Whether {} can {asked} is not known.", answer.subject)),
     };
-    let mut notes: Vec<String> = Vec::new();
+    // Each line under the answer, and whether it is one to stop at.
+    let mut notes: Vec<(bool, String)> = Vec::new();
     // A few roles by name; the list below has them all.
     let granted = match answer.granted.as_slice() {
         [first, second, third, rest @ ..] if !rest.is_empty() => {
@@ -441,31 +467,38 @@ fn access_answer<'a>(t: &'a plancia_ui::Theme, answer: &'a Answer) -> Element<'a
     match &answer.verdict {
         Ok(verdict) => {
             if !verdict.reason.is_empty() {
-                notes.push(format!("The API server says: {}", verdict.reason));
+                notes.push((false, format!("The API server says: {}", verdict.reason)));
             } else if !verdict.allowed {
-                notes.push(
+                notes.push((
+                    false,
                     match verdict.denied {
                         true => "An authorizer of the cluster denies it; the API server gives no reason.",
                         false => "No authorizer of the cluster allows it; the API server gives no reason.",
                     }
                     .to_string(),
-                );
+                ));
             }
             if !verdict.error.is_empty() {
-                notes.push(format!("The authorizers reported a problem, so this may be wrong: {}", verdict.error));
+                let said = format!("The authorizers reported a problem, so this may be wrong: {}", verdict.error);
+                notes.push((true, said));
             }
             if !answer.granted.is_empty() && verdict.allowed {
-                notes.push(format!("RBAC grants it by {granted}."));
+                notes.push((false, format!("RBAC grants it by {granted}.")));
             } else if !answer.granted.is_empty() {
                 // The server's word counts; what was read here disagrees.
-                notes.push(format!(
-                    "The roles read here would grant it by {granted}: the API server's answer is the one that counts."
+                // The roles and the server disagree: that is worth a mark.
+                notes.push((
+                    true,
+                    format!(
+                        "The roles read here would grant it by {granted}: the API server's answer is the one that \
+                         counts."
+                    ),
                 ));
             } else if verdict.allowed && answer.rbac_complete {
-                notes.push("No role of the cluster grants it: another authorizer allows it.".to_string());
+                notes.push((false, "No role of the cluster grants it: another authorizer allows it.".to_string()));
             }
         }
-        Err(reason) => notes.push(widget::sentence(reason.clone())),
+        Err(reason) => notes.push((false, widget::sentence(reason.clone()))),
     }
     // Allowed and Denied are both plain answers: the mark carries the
     // colour, the word is in the colour of text.
@@ -481,8 +514,14 @@ fn access_answer<'a>(t: &'a plancia_ui::Theme, answer: &'a Answer) -> Element<'a
     .spacing(SPACE_3)
     .align_y(Alignment::Center);
     let mut lines = column![head].spacing(SPACE_1);
-    for note in notes {
-        lines = lines.push(text(note).size(UI).color(t.color(T::TextSecondary)));
+    for (warns, note) in notes {
+        let said = text(note).size(UI).color(t.color(T::TextSecondary));
+        lines = lines.push(match warns {
+            true => Element::from(
+                row![plancia_ui::status::mark(t, Status::Warning), said].spacing(6).align_y(Alignment::Center),
+            ),
+            false => said.into(),
+        });
     }
     lines.into()
 }

@@ -546,8 +546,9 @@ cluster, so it works on a read-only cluster too.
   `system:authenticated`). It is grouped by where a grant holds,
   **Cluster-wide** first, then each namespace, and under that by resource,
   written as kubectl writes it (`pods`, `pods/exec`, `deployments.apps`,
-  `*.*` for everything). Each line has the verbs, the names it is limited
-  to if any, and the role and binding that grant it. A resource that
+  `*.*` for everything). Each line has the verbs, after the resource the names it
+  is limited to if any ("only app-config"), and the role and binding that
+  grant it. A resource that
   several roles grant opens into them, each with the verbs it gives. The
   filter narrows the list by resource, verb, role or binding.
 - **Marks.** The Risk column marks what should not go unnoticed, with a
@@ -556,9 +557,9 @@ cluster, so it works on a read-only cluster too.
   more (`escalate`, `bind`) and to act as someone else (`impersonate`);
   **Risky** for reading every secret, exec into pods and a wildcard on a
   whole API group. A binding whose role does not exist is listed too, as
-  "Role not found": it grants nothing.
-- **Open role, Open binding** go to the role or the binding of the
-  selected line, in its list with the side panel open.
+  "Role not found" with the mark of something unknown: it grants nothing.
+- **Open role, Open binding** show in the header while the selected line
+  has one, and go to it in its list with the side panel open.
 - **Can it...?** Choose a verb, type a resource (`pods`, `pods/exec`,
   `deployments.apps`, or a path such as `/healthz`), optionally a
   namespace and a name, and press Check, or Enter in any of its fields;
