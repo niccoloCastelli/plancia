@@ -196,7 +196,14 @@ impl App {
                 key = key.on_input(move |value| send(Event::Key(row_id, value)));
             }
             let mut head = row![key].spacing(SPACE_1).align_y(Alignment::Center);
-            if matches!(entry.value, Draft::Text { .. }) {
+            // A row that was added has no eye until there is something
+            // in its value to hide.
+            let hides = match &entry.value {
+                Draft::Text { original: None, content, .. } => !content.text().is_empty(),
+                Draft::Text { .. } => true,
+                Draft::Binary(_) => false,
+            };
+            if hides {
                 let (glyph, tip) =
                     if entry.shown { (Icon::EyeOff, "Hide the value") } else { (Icon::Eye, "Show the value") };
                 head = head.push(widget::icon_button(t, glyph, tip, Some(send(Event::Reveal(row_id, !entry.shown)))));
@@ -218,12 +225,14 @@ impl App {
                 }
                 Draft::Text { .. } => text(DOTS).size(UI).color(t.color(T::TextMuted)).into(),
             };
-            let mut block = column![head, value].spacing(SPACE_1);
-            if entry.ends_with_break() {
-                block = block.push(text(ENDS_WITH_BREAK).size(UI_SMALL).color(t.color(T::TextSecondary)));
-            }
+            // What is wrong with the key is said right under it.
+            let mut block = column![head].spacing(SPACE_1);
             if let Some(problem) = &entry.problem {
                 block = block.push(text(problem.as_str()).size(UI_SMALL).color(t.color(T::DangerText)));
+            }
+            block = block.push(value);
+            if entry.ends_with_break() {
+                block = block.push(text(ENDS_WITH_BREAK).size(UI_SMALL).color(t.color(T::TextSecondary)));
             }
             body = body.push(block);
         }
@@ -241,7 +250,15 @@ impl App {
         bar = bar
             .push(Space::new().width(Length::Fill))
             .push(widget::text_button(t, "Cancel", Btn::Ghost, (!saving).then(|| send(Event::Cancel))))
-            .push(widget::labelled_button(t, Some(Icon::Save), "Save", Btn::Primary, open.then(|| send(Event::Save))));
+            .push(widget::labelled_button(
+                t,
+                Some(Icon::Save),
+                "Save",
+                Btn::Primary,
+                // Off, with the look of a disabled button, while a key is
+                // wrong or nothing differs from the Secret.
+                edit.can_save().then(|| send(Event::Save)),
+            ));
         body.push(bar).into()
     }
 }

@@ -133,7 +133,7 @@ Every name in the mapping below is bundled.
 | Connect | plug-zap |
 | Disconnect | unplug |
 | Refresh | refresh-cw |
-| Add, create resource, add a key | plus |
+| Add, create resource (the header button, the menu row, its tab of the dock), add a key | plus |
 | Open a file from this computer (Create resource) | folder-open |
 | Remove a key, delete a template | trash-2 |
 | Template: the saved and starter templates of Create resource, Save as template | layout-template |

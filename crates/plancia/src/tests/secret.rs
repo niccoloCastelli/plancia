@@ -171,12 +171,18 @@ fn values_are_edited_as_text_and_saved_in_base64() {
     secret(&runtime, &mut app, id, Event::Add);
     let added = edit(&app, id).rows.last().unwrap().id;
     assert!(has(&app, key_id(added)), "the new key has a field");
-    // A key that cannot be saved says so on its row, and nothing is sent.
-    secret(&runtime, &mut app, id, Event::Save);
+    // A row that was just added says nothing yet. With a value and no
+    // key it says so as it is typed, Save is off, and nothing is sent.
+    hides(&app, &["A key needs a name."]);
+    type_text(&runtime, &mut app, id, added, "admin");
     shows(&app, &["A key needs a name."]);
+    assert!(!edit(&app, id).can_save());
+    drive(&mut app, |ui| ui.click("Save").map(drop));
+    secret(&runtime, &mut app, id, Event::Save);
     assert!(writes(&server).is_empty());
     secret(&runtime, &mut app, id, Event::Key(added, "user".into()));
-    type_text(&runtime, &mut app, id, added, "admin");
+    hides(&app, &["A key needs a name."]);
+    assert!(edit(&app, id).can_save());
     secret(&runtime, &mut app, id, Event::Save);
     assert_eq!(held(&server), json!({"token": "Zmlyc3QKc2Vjb25k", "ca.crt": "/+8=", "user": "YWRtaW4="}));
     assert_eq!(writes(&server).len(), 1, "one patch: {:?}", writes(&server));
@@ -279,8 +285,13 @@ fn the_values_of_a_secret_render_in_both_themes() {
         secret(&runtime, &mut app, id, Event::Begin);
         let note = row(&app, id, "note");
         secret(&runtime, &mut app, id, Event::Remove(note));
+        // A new key that is the name of another: said under its field,
+        // and Save is off. Then a row that was just added, still blank.
         secret(&runtime, &mut app, id, Event::Add);
-        secret(&runtime, &mut app, id, Event::Save);
+        let twin = edit(&app, id).rows.last().unwrap().id;
+        secret(&runtime, &mut app, id, Event::Key(twin, "token".into()));
+        type_text(&runtime, &mut app, id, twin, "made-up");
+        secret(&runtime, &mut app, id, Event::Add);
         picture(&app, &format!("secret-{theme}-edit"));
         send(&runtime, &mut app, Message::CloseDetail(id));
         picture(&app, &format!("secret-{theme}-discard-question"));

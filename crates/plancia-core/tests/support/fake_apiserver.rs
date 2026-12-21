@@ -118,6 +118,9 @@ pub struct Behaviour {
     /// Who the credentials are, for the reviews about oneself: a user
     /// name and groups. `None` is a cluster that has no SelfSubjectReview.
     pub identity: Option<(String, Vec<String>)>,
+    /// Answer a review about someone else with 403: the credentials may
+    /// not ask on another's behalf.
+    pub forbid_reviews: bool,
 }
 
 impl Behaviour {
@@ -491,6 +494,11 @@ fn review(behaviour: &Behaviour, path: &str, body: &[u8]) -> Option<(u16, String
         "/apis/authentication.k8s.io/v1/selfsubjectreviews" => "SelfSubjectReview",
         _ => return None,
     };
+    if behaviour.forbid_reviews && kind == "SubjectAccessReview" {
+        let message = "subjectaccessreviews.authorization.k8s.io is forbidden: User \\\"tester\\\" cannot create \
+                       resource \\\"subjectaccessreviews\\\" in API group \\\"authorization.k8s.io\\\" at the cluster scope";
+        return Some((403, failure(403, "Forbidden", message)));
+    }
     let mut sent: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let spec = sent["spec"].clone();
     let words = |value: &Value| -> Vec<String> {

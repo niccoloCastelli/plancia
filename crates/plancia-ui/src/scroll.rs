@@ -122,6 +122,21 @@ pub fn style(theme: &Theme) -> impl Fn(&iced::Theme, scrollable::Status) -> scro
     }
 }
 
+/// [`style`] for a short list whose scrolling would otherwise go
+/// unnoticed: the thumb also shows while the pointer is elsewhere,
+/// whenever there is more than fits.
+pub fn style_shown(theme: &Theme) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style + '_ {
+    let usual = style(theme);
+    move |base, status| {
+        let mut style = usual(base, status);
+        if let scrollable::Status::Active { is_vertical_scrollbar_disabled: false, .. } = status {
+            style.vertical_rail.scroller.background =
+                thumb_color(theme, Show::Resting).unwrap_or(Color::TRANSPARENT).into();
+        }
+        style
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

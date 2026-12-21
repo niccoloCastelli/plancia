@@ -253,7 +253,9 @@ cluster has Prometheus.
   "Ends with a line break" under it.
 - **Edit values** on a Secret edits them decoded. Each key has a field for
   its name and one for its value, which can have several lines and is
-  hidden until its eye is pressed. **Add key** adds one. The bin marks
+  hidden until its eye is pressed. **Add key** adds one; a key that is not valid, or is there twice, says so
+  under its field, and **Save** stays off until every key is right and
+  something has changed. The bin marks
   a key as removed: it stays in its place, struck out, with **Undo**, and
   goes when you save. A value that is not text (a keystore, a binary key) says its size
   and is kept exactly as it is, also under a new key name. **Save** sends
@@ -268,7 +270,10 @@ cluster has Prometheus.
 ### Creating resources
 
 **Create resource** is in the Cluster menu, behind the + of a list's
-header, in the command palette, and on Ctrl+N. It opens an editor on a
+header, in the command palette, and on Ctrl+N. It opens as a tab of the
+dock under the page, beside the logs and shells, so the cluster stays in
+reach while you write: you can select rows, read the side panel and even
+edit another object's YAML at the same time. The tab has an editor on a
 starter template; the list beside it has one for each common kind
 (Deployment, StatefulSet, DaemonSet, Job, CronJob, Service, Ingress,
 ConfigMap, Secret, PersistentVolumeClaim, Namespace, ServiceAccount,
@@ -296,13 +301,15 @@ limited to, or `default` when that is not exactly one.
   in `~/.config/plancia/templates/`; it then shows under My templates,
   where the bin deletes it after asking. Write `{{namespace}}` where the
   namespace of the view should go.
-- Close and Escape close the dialog at once while its text is as the
-  template or the file left it. Once you have typed in it they ask first
-  ("Discard the text?"). Ctrl+S in the editor is Apply.
+- The tab closes as any tab of the dock (its x, Ctrl+W). While its text is
+  as the template or the file left it, it closes at once; once you have
+  typed in it, it asks first ("Discard the text?"). Escape never closes
+  it. Ctrl+S in the editor is Apply.
 - Your own templates are listed above the starters, each with the icon of
   the kind of its first object.
-- The dialog is never larger than the window: in a small window it takes
-  what there is and the editor gives way.
+- The dock's edge, its collapse and its maximise button give the editor
+  more or less room; **Open** on a line of results shows the object in the
+  page above and leaves the tab where it is.
 - On a protected cluster Apply asks for the cluster's name. On a read-only
   one nothing is created: the +, the menu row and the command are off and
   say why.
@@ -539,8 +546,9 @@ cluster, so it works on a read-only cluster too.
   `system:authenticated`). It is grouped by where a grant holds,
   **Cluster-wide** first, then each namespace, and under that by resource,
   written as kubectl writes it (`pods`, `pods/exec`, `deployments.apps`,
-  `*.*` for everything). Each line has the verbs, the names it is limited
-  to if any, and the role and binding that grant it. A resource that
+  `*.*` for everything). Each line has the verbs, after the resource the names it
+  is limited to if any ("only app-config"), and the role and binding that
+  grant it. A resource that
   several roles grant opens into them, each with the verbs it gives. The
   filter narrows the list by resource, verb, role or binding.
 - **Marks.** The Risk column marks what should not go unnoticed, with a
@@ -549,9 +557,9 @@ cluster, so it works on a read-only cluster too.
   more (`escalate`, `bind`) and to act as someone else (`impersonate`);
   **Risky** for reading every secret, exec into pods and a wildcard on a
   whole API group. A binding whose role does not exist is listed too, as
-  "Role not found": it grants nothing.
-- **Open role, Open binding** go to the role or the binding of the
-  selected line, in its list with the side panel open.
+  "Role not found" with the mark of something unknown: it grants nothing.
+- **Open role, Open binding** show in the header while the selected line
+  has one, and go to it in its list with the side panel open.
 - **Can it...?** Choose a verb, type a resource (`pods`, `pods/exec`,
   `deployments.apps`, or a path such as `/healthz`), optionally a
   namespace and a name, and press Check, or Enter in any of its fields;

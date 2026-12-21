@@ -71,6 +71,22 @@ const MARK_WIDTH: f32 = 14.0;
 /// The widget id of the scrolling body, for scroll operations.
 pub const SCROLL_ID: &str = "code-editor-scroll";
 
+/// The widget ids of one editor: its text, its scrolling body and the
+/// fields of its find bar. Two editors that can be on screen together
+/// need ids of their own, or the keyboard and the scrolling meant for
+/// one go to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ids {
+    pub text: &'static str,
+    pub scroll: &'static str,
+    pub find: &'static str,
+    pub replace: &'static str,
+}
+
+/// The ids of an editor that is alone on screen with its kind: the side
+/// panel's, an automation's, the values of a Helm upgrade.
+pub const IDS: Ids = Ids { text: EDITOR_ID, scroll: SCROLL_ID, find: FIND_ID, replace: REPLACE_ID };
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     /// The text cannot be read.
@@ -312,6 +328,8 @@ struct Popup {
 /// The text being edited and everything around it.
 #[derive(Debug)]
 pub struct Editor {
+    /// The widget ids it is drawn with.
+    ids: Ids,
     content: Content,
     /// The text of `content`, kept so that it is made once per change.
     text: String,
@@ -421,6 +439,7 @@ fn selection(cursor: Cursor) -> Option<(Position, Position)> {
 impl Editor {
     pub fn new(text: &str) -> Self {
         let mut editor = Self {
+            ids: IDS,
             content: Content::with_text(text),
             text: String::new(),
             assist: None,
@@ -447,6 +466,18 @@ impl Editor {
         };
         editor.refresh();
         editor
+    }
+
+    /// The same editor under widget ids of its own, for one that can be
+    /// on screen beside another.
+    pub fn with_ids(mut self, ids: Ids) -> Self {
+        self.ids = ids;
+        self
+    }
+
+    /// The widget ids it is drawn with: `ids().text` takes the keyboard.
+    pub fn ids(&self) -> Ids {
+        self.ids
     }
 
     /// An editor that knows the language of its text.
@@ -513,7 +544,7 @@ impl Editor {
             return Effect::None;
         }
         self.find = None;
-        Effect::Focus(EDITOR_ID)
+        Effect::Focus(self.ids.text)
     }
 
     /// Whether the text scrolls by itself: a selection is being dragged
@@ -1069,11 +1100,11 @@ impl Editor {
                 find.said = None;
                 self.popup = None;
                 self.search();
-                Outcome { effect: Effect::Focus(FIND_ID), ..quiet }
+                Outcome { effect: Effect::Focus(self.ids.find), ..quiet }
             }
             FindEvent::Close => {
                 self.find = None;
-                Outcome { effect: Effect::Focus(EDITOR_ID), ..quiet }
+                Outcome { effect: Effect::Focus(self.ids.text), ..quiet }
             }
             FindEvent::Query(query) => {
                 if let Some(find) = &mut self.find {
@@ -1348,11 +1379,13 @@ impl Editor {
         match effect {
             Effect::None => Task::none(),
             Effect::Scroll(y) => {
-                iced::widget::operation::scroll_by(SCROLL_ID, scrollable::AbsoluteOffset { x: 0.0, y })
+                iced::widget::operation::scroll_by(self.ids.scroll, scrollable::AbsoluteOffset { x: 0.0, y })
             }
-            Effect::Reveal => operate(Reveal { target: Id::new(SCROLL_ID), caret: self.caret() }),
+            Effect::Reveal => operate(Reveal { target: Id::new(self.ids.scroll), caret: self.caret() }),
             Effect::Focus(id) => iced::widget::operation::focus(id),
-            Effect::Pan(x, y) => iced::widget::operation::scroll_by(SCROLL_ID, scrollable::AbsoluteOffset { x, y }),
+            Effect::Pan(x, y) => {
+                iced::widget::operation::scroll_by(self.ids.scroll, scrollable::AbsoluteOffset { x, y })
+            }
         }
     }
 }
@@ -1552,7 +1585,7 @@ pub fn view<'a, M: Clone + 'a>(
         let on_action = send.clone();
         let on_key = send.clone();
         let field = text_editor(&editor.content)
-            .id(EDITOR_ID)
+            .id(editor.ids.text)
             .font(font::MONO)
             .size(MONO)
             .line_height(LineHeight::Absolute(Pixels(CODE_LINE_HEIGHT)))
@@ -1632,7 +1665,7 @@ pub fn view<'a, M: Clone + 'a>(
         }
         let on_scroll = send.clone();
         let code = scrollable(layers)
-            .id(SCROLL_ID)
+            .id(editor.ids.scroll)
             .direction(crate::scroll::both())
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1735,7 +1768,7 @@ fn find_bar<'a, M: Clone + 'a>(
         text_input(placeholder, value).id(id).size(UI).width(Length::Fill).style(style::text_field(theme))
     };
     let on_query = send.clone();
-    let search = field("Find", &find.query, FIND_ID)
+    let search = field("Find", &find.query, editor.ids.find)
         .padding(Padding { top: 5.0, bottom: 5.0, left: SPACE_2 + ICON_SM + SPACE_2, right: SPACE_2 })
         .on_input(move |query| on_query(FindEvent::Query(query)))
         .on_submit(send(FindEvent::Next));
@@ -1782,7 +1815,7 @@ fn find_bar<'a, M: Clone + 'a>(
         bar = bar.push(
             row![
                 Space::new().width(ICON_BUTTON),
-                field("Replace with", &find.replacement, REPLACE_ID)
+                field("Replace with", &find.replacement, editor.ids.replace)
                     .padding(Padding::from([5.0, SPACE_2]))
                     .on_input(move |text| on_replacement(FindEvent::Replacement(text)))
                     .on_submit(send(FindEvent::Replace)),

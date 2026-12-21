@@ -337,7 +337,7 @@ impl App {
                     || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
                     || tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())
                     || tab.automations.ask.is_some()
-                    || tab.create.is_some()
+                    || tab.create.as_ref().is_some_and(|create| create.ask.is_some() || create.discarding)
             })
     }
 
@@ -1008,14 +1008,10 @@ impl App {
             Some("argo-ask")
         } else if self.active_tab().is_some_and(|tab| tab.automations.ask.is_some()) {
             Some("automations-ask")
-        } else if let Some(create) = self.active_tab().and_then(|tab| tab.create.as_ref()) {
-            Some(if create.ask.is_some() {
-                "create-ask"
-            } else if create.discarding {
-                "create-discard"
-            } else {
-                "create"
-            })
+        } else if self.active_tab().and_then(|tab| tab.create.as_ref()).is_some_and(|create| create.ask.is_some()) {
+            Some("create-ask")
+        } else if self.active_tab().and_then(|tab| tab.create.as_ref()).is_some_and(|create| create.discarding) {
+            Some("create-discard")
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
@@ -1380,6 +1376,12 @@ impl App {
             Command::CloseDockTab | Command::NextDockTab | Command::PreviousDockTab => {
                 let Active::Cluster(id) = self.active else { return Task::none() };
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Task::none() };
+                // Create resource asks before a typed text goes.
+                if command == Command::CloseDockTab
+                    && tab.dock.active.is_some_and(|open| tab.dock.create_tab() == Some(open))
+                {
+                    return self.update_create(id, crate::create::Event::Close);
+                }
                 let effect = match command {
                     Command::CloseDockTab => tab.dock.close_active(),
                     other => tab.dock.step(other == Command::NextDockTab),
@@ -1479,19 +1481,14 @@ impl App {
             let answer = |event| Message::Argo(tab.id, event);
             return Some((vec![answer(crate::argo::Event::Cancel), answer(crate::argo::Event::Confirm)], 0));
         }
-        // Create resource: its question, or Close, Validate and Apply.
-        // Focus starts on Validate, which changes nothing: Enter outside
-        // the editor never closes a text or applies it unasked.
+        // A question of Create resource: Cancel, then the action.
         if let Some(tab) = self.active_tab()
-            && let Some(create) = &tab.create
+            && let Some(create) = tab.create.as_ref().filter(|create| create.ask.is_some() || create.discarding)
         {
             use crate::create::Event;
             let answer = |event| Message::Create(tab.id, event);
-            return Some(match create.ask {
-                Some(_) => (vec![answer(Event::Cancel), answer(Event::Confirm)], 0),
-                None if create.discarding => (vec![answer(Event::Cancel), answer(Event::Discard)], 0),
-                None => (vec![answer(Event::Close), answer(Event::Validate), answer(Event::Apply)], 1),
-            });
+            let action = if create.ask.is_some() { Event::Confirm } else { Event::Discard };
+            return Some((vec![answer(Event::Cancel), answer(action)], 0));
         }
         // A question of the Automations section: Cancel, then the action
         // where there is one.
@@ -1558,9 +1555,11 @@ impl App {
             }
             chrome::DialogOutcome::Activate(position) => self.run_from_keyboard(buttons[position].clone()),
             chrome::DialogOutcome::Cancel => {
-                // Create resource leaves its question, then its find
-                // bar, and keeps a text that was typed in.
-                if let Some(id) = self.active_tab().filter(|tab| tab.create.is_some()).map(|tab| tab.id) {
+                // A question of Create resource is left by its Cancel.
+                let asking = |tab: &&crate::app::ClusterTab| {
+                    tab.create.as_ref().is_some_and(|create| create.ask.is_some() || create.discarding)
+                };
+                if let Some(id) = self.active_tab().filter(asking).map(|tab| tab.id) {
                     return Some(self.update_create(id, crate::create::Event::Cancel));
                 }
                 // Escape already closes the Settings and About dialogs.
@@ -1741,6 +1740,10 @@ impl App {
             Key::Named(Named::ArrowDown) => Event::Edge(plancia_ui::dock::Event::Step(-DOCK_KEY_STEP)),
             Key::Named(Named::Enter) => {
                 let task = match tab.dock.active_tab().filter(|_| tab.dock.shows_content()) {
+                    Some(open) if open.is_create() => match &tab.create {
+                        Some(create) => iced::widget::operation::focus(create.editor.ids().text),
+                        None => Task::none(),
+                    },
                     Some(open) if open.is_shell() => match open.terminal() {
                         Some(terminal) => iced_term::TerminalView::focus(terminal.term.widget_id().clone()),
                         None => Task::none(),

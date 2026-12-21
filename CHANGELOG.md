@@ -9,6 +9,15 @@
   the Views menu, the Views group of the left menu shows a view's kind in
   words only where two views share a name, and the dialogs of views and
   pins look like the app's other questions.
+- Create resource is a tab of the dock under the page, beside the logs
+  and shells, instead of a dialog over the window: the cluster stays in
+  reach while you write, and another object's YAML can be edited at the
+  same time. The tab closes as any tab of the dock and asks before it
+  drops a text that was typed in.
+- A Secret's keys are checked as they are typed, and Save stays off until
+  every key is right and something has changed.
+- The result of Validate is green only when everything would be created;
+  when objects that exist would be updated it says so in the info look.
 
 ## 1.2.0
 

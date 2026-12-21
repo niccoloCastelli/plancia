@@ -83,7 +83,14 @@ pub enum Content {
     NodeShell { node: String, terminal: Option<Box<Terminal>> },
     /// The files of a container of a pod.
     Files(Box<Files>),
+    /// Create resource: the editor, its templates and what the server
+    /// said. The tab is only the place: what it holds is the cluster
+    /// tab's `create`, there for as long as this tab is.
+    Create,
 }
+
+/// The name on the tab of Create resource.
+pub const CREATE_TITLE: &str = "Create resource";
 
 #[derive(Debug)]
 pub struct Tab {
@@ -116,8 +123,12 @@ impl Tab {
     pub fn terminal(&self) -> Option<&Terminal> {
         match &self.content {
             Content::Shell { terminal, .. } | Content::NodeShell { terminal, .. } => terminal.as_deref(),
-            Content::Logs(_) | Content::Files(_) => None,
+            Content::Logs(_) | Content::Files(_) | Content::Create => None,
         }
+    }
+
+    pub fn is_create(&self) -> bool {
+        matches!(self.content, Content::Create)
     }
 }
 
@@ -146,6 +157,8 @@ pub enum Effect {
     FollowLog,
     /// Give the keyboard to this terminal.
     FocusShell(iced::widget::Id),
+    /// Give the keyboard to the editor of Create resource.
+    FocusCreate,
     /// Put this text on the clipboard.
     Copy(String),
     /// Scroll the log on screen by this much, sideways and down.
@@ -210,7 +223,7 @@ impl Dock {
             Content::Shell { terminal, .. } | Content::NodeShell { terminal, .. } => {
                 terminal.as_ref().is_none_or(|terminal| !terminal.ended)
             }
-            Content::Logs(_) | Content::Files(_) => false,
+            Content::Logs(_) | Content::Files(_) | Content::Create => false,
         })
     }
 
@@ -242,7 +255,25 @@ impl Dock {
                 Content::Shell { terminal: Some(terminal), .. } | Content::NodeShell { terminal: Some(terminal), .. },
             ) => Effect::FocusShell(terminal.term.widget_id().clone()),
             Some(Content::Logs(logs)) if logs.follow => Effect::FollowLog,
+            Some(Content::Create) => Effect::FocusCreate,
             _ => Effect::None,
+        }
+    }
+
+    /// The tab of Create resource, if it is open: there is one at most.
+    pub fn create_tab(&self) -> Option<DockId> {
+        self.tabs.iter().find(|tab| tab.is_create()).map(|tab| tab.id)
+    }
+
+    /// Open the tab of Create resource and show it, or show the one
+    /// that is open.
+    pub fn open_create(&mut self) -> Effect {
+        match self.create_tab() {
+            Some(id) => self.show(id),
+            None => {
+                self.push(CREATE_TITLE.to_string(), Content::Create);
+                self.arrive()
+            }
         }
     }
 

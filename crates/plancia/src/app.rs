@@ -713,6 +713,9 @@ impl App {
                     every().map(|(id, _)| Message::Automations(id, crate::automations::Event::Edit(Typed::Tick))),
                 );
             }
+            if tab.create.as_ref().is_some_and(|create| create.editor.is_scrolling()) {
+                subs.push(every().map(|(id, _)| Message::Create(id, crate::create::Event::Editor(Typed::Tick))));
+            }
             let upgrade = tab.helm.as_ref().and_then(|helm| helm.ask.as_ref());
             if matches!(upgrade, Some(crate::helm::Ask::Upgrade { values, .. }) if values.is_scrolling()) {
                 subs.push(every().map(|(id, _)| Message::Helm(id, crate::helm::Event::UpgradeValues(Typed::Tick))));
@@ -801,6 +804,8 @@ impl App {
                 tab.argo = None;
             }
         }
+        // The tab of Create resource and what it holds go together.
+        self.sync_create();
         // The resource view may have asked for the keyboard to move.
         self.settle_focus();
         // The fleet page holds what it shows of every connected cluster.
@@ -1663,6 +1668,14 @@ impl App {
                     if effect != plancia_ui::editor::Effect::None {
                         return editor.task(effect);
                     }
+                }
+                // In the tab of Create resource: the name being typed,
+                // the question about a template, the find bar.
+                let on_screen =
+                    tab.dock.shows_content() && tab.dock.active.is_some_and(|open| tab.dock.create_tab() == Some(open));
+                let asking = tab.create.as_ref().is_some_and(|create| create.ask.is_some() || create.discarding);
+                if on_screen && !asking {
+                    return self.update_create(id, crate::create::Event::Cancel);
                 }
                 Task::none()
             }
@@ -2544,6 +2557,10 @@ impl App {
             _ => self.focus_dock(),
         }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        // The tab of Create resource asks before a typed text goes.
+        if matches!(&event, Event::Close(open) if tab.dock.create_tab() == Some(*open)) {
+            return self.update_create(id, crate::create::Event::Close);
+        }
         let effect = tab.dock.update(event, &tab.context);
         self.run_dock(id, effect)
     }
@@ -2570,9 +2587,13 @@ impl App {
             // would show the ends of the lines instead of their starts.
             Effect::FollowLog if shown => operation::scroll_to(log_id(), AbsoluteOffset { x: None, y: Some(f32::MAX) }),
             Effect::FocusShell(terminal) if shown => iced_term::TerminalView::focus(terminal),
+            Effect::FocusCreate if shown => {
+                let create = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.create.as_ref());
+                create.map_or_else(Task::none, |create| operation::focus(create.editor.ids().text))
+            }
             // A drag held at an edge of the log scrolls it under the pointer.
             Effect::ScrollLog(x, y) if shown => operation::scroll_by(log_id(), AbsoluteOffset { x, y }),
-            Effect::FollowLog | Effect::FocusShell(_) | Effect::ScrollLog(..) => Task::none(),
+            Effect::FollowLog | Effect::FocusShell(_) | Effect::FocusCreate | Effect::ScrollLog(..) => Task::none(),
             // The saved searches and the highlights are in the settings,
             // the same for every log of every cluster.
             Effect::SaveSearch(search) => {

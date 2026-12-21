@@ -70,6 +70,15 @@ impl Row {
         }
     }
 
+    /// A row that was added and holds nothing yet: no key, no value. It
+    /// is not part of what is saved and has nothing wrong with it.
+    pub fn is_blank(&self) -> bool {
+        match &self.value {
+            Draft::Text { content, original: None, .. } => self.key.is_empty() && content.text().is_empty(),
+            _ => false,
+        }
+    }
+
     /// Whether the value is text whose last character is a line break:
     /// easy to miss in a field, and often not meant.
     pub fn ends_with_break(&self) -> bool {
@@ -239,16 +248,12 @@ impl SecretEdit {
         if !self.is_open() {
             return;
         }
-        let empty = |row: &Row| match &row.value {
-            Draft::Text { content, original: None, .. } => row.key.is_empty() && content.text().is_empty(),
-            _ => false,
-        };
-        if removed && self.rows.iter().any(|row| row.id == id && empty(row)) {
+        if removed && self.rows.iter().any(|row| row.id == id && row.is_blank()) {
             self.rows.retain(|row| row.id != id);
         } else if let Some(row) = self.row(id) {
             row.removed = removed;
-            row.problem = None;
         }
+        self.check();
     }
 
     pub fn rename(&mut self, id: u64, key: String) {
@@ -257,8 +262,8 @@ impl SecretEdit {
         }
         if let Some(row) = self.row(id).filter(|row| !row.removed) {
             row.key = key.chars().filter(|c| !c.is_control()).collect();
-            row.problem = None;
         }
+        self.check();
     }
 
     pub fn reveal(&mut self, id: u64, shown: bool) {
@@ -278,7 +283,11 @@ impl SecretEdit {
             }
             *edited = true;
         }
+        let edit = action.is_edit();
         content.perform(action);
+        if edit {
+            self.check();
+        }
     }
 
     /// Whether leaving now would lose something: the rows differ from
@@ -288,9 +297,25 @@ impl SecretEdit {
         if matches!(self.state, State::Loading | State::Saving) {
             return false;
         }
-        let wanted: Vec<(String, Vec<u8>)> =
-            self.rows.iter().filter(|row| !row.removed).map(|row| (row.key.clone(), row.bytes())).collect();
+        let wanted: Vec<(String, Vec<u8>)> = self
+            .rows
+            .iter()
+            .filter(|row| !row.removed && !row.is_blank())
+            .map(|row| (row.key.clone(), row.bytes()))
+            .collect();
         !matches!(secret::patch(object, &wanted), Ok(None))
+    }
+
+    /// Whether Save has something to send that the server can take: the
+    /// rows differ from the Secret and no key is wrong.
+    pub fn can_save(&self) -> bool {
+        self.is_open() && self.rows.iter().all(|row| row.problem.is_none()) && self.is_changed()
+    }
+
+    /// Say on each row what is wrong with its key, as it is typed. A row
+    /// that was added and holds nothing yet is left alone.
+    pub fn check(&mut self) {
+        let _ = self.seal();
     }
 
     /// Hide every value again.
@@ -303,8 +328,10 @@ impl SecretEdit {
     /// Work out the change that makes the Secret what the rows say.
     pub fn seal(&mut self) -> Outcome {
         let Some(object) = self.object.clone() else { return Outcome::Invalid };
-        // The keys marked as removed are not among what is wanted.
-        let kept: Vec<usize> = (0..self.rows.len()).filter(|at| !self.rows[*at].removed).collect();
+        // The keys marked as removed are not among what is wanted, nor
+        // is a row that was added and left empty.
+        let kept: Vec<usize> =
+            (0..self.rows.len()).filter(|at| !self.rows[*at].removed && !self.rows[*at].is_blank()).collect();
         let wanted: Vec<(String, Vec<u8>)> =
             kept.iter().map(|at| (self.rows[*at].key.clone(), self.rows[*at].bytes())).collect();
         for row in &mut self.rows {
@@ -456,16 +483,26 @@ mod tests {
     #[test]
     fn wrong_keys_say_so_on_their_rows_and_nothing_is_sent() {
         let mut edit = editing(json!({"user": "YWRtaW4="}));
+        assert!(!edit.can_save(), "nothing changed");
+        // A row that was just added has nothing wrong with it, and is
+        // not part of what would be saved.
         let empty = edit.add().unwrap();
+        assert_eq!(edit.rows[1].problem, None);
+        assert!(!edit.can_save() && !edit.is_changed());
+        // Once it has a value and no key, it says so, as it is typed.
+        type_text(&mut edit, empty, "secret");
         let twin = edit.add().unwrap();
         edit.rename(twin, "user".into());
-        assert_eq!(edit.seal(), Outcome::Invalid);
         let problems: Vec<Option<&str>> = edit.rows.iter().map(|row| row.problem.as_deref()).collect();
         assert_eq!(problems, [None, Some("A key needs a name."), Some("There are two keys named user.")]);
-        // Naming the key takes its remark away.
+        assert!(!edit.can_save() && edit.is_changed());
+        assert_eq!(edit.seal(), Outcome::Invalid);
+        // Naming the keys takes the remarks away, and Save can go.
         edit.rename(empty, "pass\tword".into());
         assert_eq!(edit.rows[1].key, "password");
         assert_eq!(edit.rows[1].problem, None);
+        edit.rename(twin, "user2".into());
+        assert!(edit.rows.iter().all(|row| row.problem.is_none()) && edit.can_save());
     }
 
     #[test]

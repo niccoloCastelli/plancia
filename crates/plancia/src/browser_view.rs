@@ -893,18 +893,22 @@ impl App {
                 // A service account, or a pod that runs as one: what it
                 // may do is one press away, in the Access view.
                 if let Some((_, account)) = &panel.account {
-                    let check = widget::labelled_button(
-                        t,
-                        crate::icons::named(crate::icons::action::CHECK_ACCESS),
-                        "Check access",
-                        Btn::Ghost,
-                        Some(Message::Browse(id, Action::CheckAccess)),
-                    );
-                    let said = match panel.kind.is("", "Pod") {
-                        true => format!("What the pod's service account, {account}, may do"),
-                        false => "What this service account may do".to_string(),
-                    };
-                    bar = bar.push(plancia_ui::tip::tip(t, check, said));
+                    let glyph = crate::icons::named(crate::icons::action::CHECK_ACCESS);
+                    let check = Some(Message::Browse(id, Action::CheckAccess));
+                    bar = bar.push(match (panel.kind.is("", "Pod"), glyph) {
+                        // A pod's row also has Logs and Shell, which do
+                        // not fit beside a third label at the panel's
+                        // usual width: here it is the icon, with the
+                        // words in its tooltip.
+                        (true, Some(glyph)) => {
+                            let said = format!("Check access: what the pod's service account, {account}, may do");
+                            widget::icon_button(t, glyph, said, check)
+                        }
+                        _ => {
+                            let button = widget::labelled_button(t, glyph, "Check access", Btn::Ghost, check);
+                            plancia_ui::tip::tip(t, button, "What this service account may do")
+                        }
+                    });
                 }
                 if !panel.log_sources.is_empty() {
                     bar = bar.push(widget::labelled_button(
