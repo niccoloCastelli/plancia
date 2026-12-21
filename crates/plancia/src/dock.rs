@@ -70,6 +70,60 @@ impl Terminal {
     }
 }
 
+/// A row of the context menu of a shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellCommand {
+    /// Put the selected text on the clipboard.
+    Copy,
+    /// Write what the clipboard holds to the shell.
+    Paste,
+    /// Select everything the terminal holds, what scrolled away too.
+    SelectAll,
+    /// Empty the screen and what scrolled away; the line of the prompt
+    /// stays, as the first line.
+    Clear,
+}
+
+/// The context menu of a shell while it is open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellMenu {
+    /// The tab of the shell.
+    pub tab: DockId,
+    /// Where it opened, counted from the corner of the terminal.
+    pub at: iced::Point,
+    /// The row the keyboard is on in the menu.
+    pub highlighted: Option<usize>,
+}
+
+/// The keys that copy and paste in a shell, as its menu shows them.
+pub fn copy_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+Shift+C" }
+}
+
+pub fn paste_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+Shift+V" }
+}
+
+/// The rows of the context menu of a shell, in their fixed order. Copy
+/// needs a selection; a shell that ended takes no paste.
+pub fn shell_menu_items(selected: bool, running: bool) -> Vec<plancia_ui::menu::MenuItem<ShellCommand>> {
+    use plancia_ui::Icon;
+    use plancia_ui::menu::MenuItem;
+    let row = |label: &str, command: ShellCommand, enabled: bool| match enabled {
+        true => MenuItem::action(label, command),
+        false => MenuItem::disabled(label),
+    };
+    vec![
+        row("Copy", ShellCommand::Copy, selected).with_icon(Some(Icon::Copy)).with_shortcut(Some(copy_keys())),
+        row("Paste", ShellCommand::Paste, running)
+            .with_icon(Icon::by_name("clipboard-paste"))
+            .with_shortcut(Some(paste_keys())),
+        MenuItem::action("Select all", ShellCommand::SelectAll).with_icon(Icon::by_name("text-select")),
+        MenuItem::Separator,
+        MenuItem::action("Clear", ShellCommand::Clear).with_icon(Icon::by_name("eraser")),
+    ]
+}
+
 /// What a tab holds.
 #[derive(Debug)]
 pub enum Content {
@@ -147,6 +201,18 @@ pub enum Event {
     Reopen(DockId),
     /// The left button was pressed somewhere in the dock.
     Pressed,
+    /// Open the context menu of the shell of a tab at this point, counted
+    /// from the corner of its terminal; `true` when a key asked for it,
+    /// which puts the keyboard on the first row.
+    ShellMenu(DockId, iced::Point, bool),
+    /// Close the context menu of a shell.
+    CloseShellMenu,
+    /// A key while the context menu of a shell is open.
+    ShellMenuKey(plancia_ui::menu::MenuKey),
+    /// A row of the context menu of a shell was chosen.
+    Shell(DockId, ShellCommand),
+    /// The clipboard was read for a paste into the shell of a tab.
+    Pasted(DockId, Option<String>),
 }
 
 /// What the app has to do after a change to the dock.
@@ -171,6 +237,8 @@ pub enum Effect {
     Highlight(logs::HighlightEdit),
     /// Ask where to write the log of this tab, then write it.
     ExportLog(DockId),
+    /// Read the clipboard, to paste it into the shell of this tab.
+    ReadClipboard(DockId),
 }
 
 /// The tabs of one cluster. Its height is the app's, shared by every
@@ -181,6 +249,8 @@ pub struct Dock {
     /// The tab on screen; one is, whenever there are tabs.
     pub active: Option<DockId>,
     pub mode: Mode,
+    /// The context menu of a shell, while it is open.
+    pub menu: Option<ShellMenu>,
     next: DockId,
 }
 
@@ -240,6 +310,7 @@ impl Dock {
         if self.tab(id).is_none() {
             return Effect::None;
         }
+        self.menu = None;
         self.active = Some(id);
         if self.mode == Mode::Collapsed {
             self.mode = Mode::Open;
@@ -340,6 +411,7 @@ impl Dock {
     /// the last tab the dock goes.
     pub fn close(&mut self, id: DockId) -> Effect {
         let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else { return Effect::None };
+        self.menu = None;
         self.tabs.remove(at);
         if self.tabs.is_empty() {
             self.active = None;
@@ -373,7 +445,50 @@ impl Dock {
     /// Apply what the user did, except to the top edge, which is the
     /// app's. `context` is the cluster's, for a shell that is opened again.
     pub fn update(&mut self, event: Event, context: &str) -> Effect {
+        // The menu of a shell closes on anything else that is done in
+        // the dock. (The edge also reports the pointer passing over it,
+        // and a press is heard before the row of the menu it is on runs;
+        // the layer of the menu closes it on a press anywhere else.)
+        if !matches!(event, Event::ShellMenu(..) | Event::ShellMenuKey(_) | Event::Edge(_) | Event::Pressed) {
+            self.menu = None;
+        }
         match event {
+            Event::ShellMenu(id, at, by_key) => {
+                if self.active == Some(id) && self.shows_content() && self.tab(id).is_some_and(Tab::is_shell) {
+                    self.menu = Some(ShellMenu { tab: id, at, highlighted: by_key.then_some(0) });
+                }
+                Effect::None
+            }
+            Event::CloseShellMenu => Effect::None,
+            Event::ShellMenuKey(key) => {
+                use plancia_ui::menu::{MenuOutcome, handle_key};
+                let Some((id, mut highlighted)) = self.menu.as_ref().map(|menu| (menu.tab, menu.highlighted)) else {
+                    return Effect::None;
+                };
+                let outcome = handle_key(&mut highlighted, &self.shell_menu_items(), key);
+                if let Some(menu) = &mut self.menu {
+                    menu.highlighted = highlighted;
+                }
+                match outcome {
+                    MenuOutcome::Moved => Effect::None,
+                    MenuOutcome::Close => {
+                        self.menu = None;
+                        Effect::None
+                    }
+                    MenuOutcome::Run(command) => {
+                        self.menu = None;
+                        self.shell_command(id, command)
+                    }
+                }
+            }
+            Event::Shell(id, command) => self.shell_command(id, command),
+            Event::Pasted(id, text) => {
+                // Nothing on the clipboard, or no text: nothing is typed.
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    self.tell_shell(id, iced_term::BackendCommand::Paste(text));
+                }
+                Effect::None
+            }
             Event::Select(id) => self.show(id),
             Event::Close(id) => self.close(id),
             Event::Mode(mode) => {
@@ -453,6 +568,53 @@ impl Dock {
         }
     }
 
+    /// The rows of the context menu of the shell it is open on.
+    pub fn shell_menu_items(&self) -> Vec<plancia_ui::menu::MenuItem<ShellCommand>> {
+        let terminal = self.menu.as_ref().and_then(|menu| self.tab(menu.tab)).and_then(Tab::terminal);
+        let selected = terminal.is_some_and(|terminal| terminal.term.has_selection());
+        let running = terminal.is_some_and(|terminal| !terminal.ended);
+        shell_menu_items(selected, running)
+    }
+
+    /// Do what a row of the context menu of a shell says.
+    fn shell_command(&mut self, id: DockId, command: ShellCommand) -> Effect {
+        match command {
+            ShellCommand::Copy => {
+                let text = self.tab(id).and_then(Tab::terminal).and_then(|terminal| terminal.term.selection_text());
+                text.map_or(Effect::None, Effect::Copy)
+            }
+            // The clipboard is the app's to read: the text comes back
+            // as `Event::Pasted`.
+            ShellCommand::Paste => match self.tab(id).and_then(Tab::terminal) {
+                Some(terminal) if !terminal.ended => Effect::ReadClipboard(id),
+                _ => Effect::None,
+            },
+            ShellCommand::SelectAll => {
+                self.tell_shell(id, iced_term::BackendCommand::SelectAll);
+                Effect::None
+            }
+            ShellCommand::Clear => {
+                self.tell_shell(id, iced_term::BackendCommand::Clear);
+                Effect::None
+            }
+        }
+    }
+
+    /// Tell the terminal of the shell of a tab to do something.
+    fn tell_shell(&mut self, id: DockId, command: iced_term::BackendCommand) {
+        if let Some(
+            Content::Shell { terminal: Some(terminal), .. } | Content::NodeShell { terminal: Some(terminal), .. },
+        ) = self.tab_mut(id).map(|tab| &mut tab.content)
+        {
+            terminal.term.handle(iced_term::Command::ProxyToBackend(command));
+        }
+    }
+
+    /// The tab of the shell that runs in the terminal of this id.
+    pub fn shell_of(&self, terminal: u64) -> Option<DockId> {
+        self.tabs.iter().find(|tab| tab.terminal().is_some_and(|open| open.term.id == terminal)).map(|tab| tab.id)
+    }
+
     /// The terminals of the shells, which must be listened to while they run.
     pub fn terminals(&self) -> impl Iterator<Item = &Terminal> {
         self.tabs.iter().filter_map(Tab::terminal)
@@ -461,7 +623,11 @@ impl Dock {
     /// Something happened in the terminal of a shell: a key, output, a
     /// resize, the end of the shell.
     pub fn terminal_event(&mut self, event: iced_term::Event) {
-        let iced_term::Event::BackendCall(id, command) = event;
+        let (id, command) = match event {
+            iced_term::Event::BackendCall(id, command) => (id, command),
+            // The right button: the app opens the menu (`shell_of`).
+            iced_term::Event::ContextMenu(..) => return,
+        };
         let terminal = self.tabs.iter_mut().find_map(|tab| match &mut tab.content {
             Content::Shell { terminal: Some(terminal), .. } | Content::NodeShell { terminal: Some(terminal), .. }
                 if terminal.term.id == id =>

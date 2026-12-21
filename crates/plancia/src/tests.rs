@@ -42,6 +42,7 @@ mod logs;
 mod palette;
 mod protect;
 mod secret;
+mod shell_menu;
 mod traffic;
 mod tray;
 

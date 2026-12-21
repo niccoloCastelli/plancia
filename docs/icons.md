@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (136): the icons of the design system's set, all from the
+Lucide (139): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -119,6 +119,9 @@ Every name in the mapping below is bundled.
 | Scale | chevrons-up-down |
 | Port forward | cable |
 | Copy | copy |
+| Paste | clipboard-paste |
+| Select all | text-select |
+| Clear (the screen of a shell) | eraser |
 | Save (a port-forward, a search, a view) | save |
 | YAML | braces |
 | Roll back | undo-2 |
@@ -327,6 +330,14 @@ The Port forwards entry of the Network group and its empty state use
 and `square` beside the local address, `rotate-cw` to try a failed forward
 again. Save, in the header and in the side panel, uses `save`, added to
 the set for it.
+
+### Shell context menu
+
+A right-click in a shell (in a container or on a node) opens Copy, Paste,
+Select all and Clear. `copy` is Copy; `clipboard-paste`, `text-select` and
+`eraser` were added to the set for the other three. `eraser` and not
+`trash-2`: Clear empties what the terminal shows and remembers and deletes
+nothing in the cluster.
 
 ### Access (1.2.0)
 

@@ -46,7 +46,9 @@ iced_test = "0.14"
 # The terminal of the shell tab: a widget around alacritty's terminal. It
 # runs a local program in a pseudo-terminal; for a shell in a container
 # that program is Plancia itself, attached to the pod (`--attach`).
-iced_term = "0.8"
+# The crate is kept in the workspace (iced_term 0.8.0, MIT) with Plancia's
+# changes to what is copied and pasted and its context menu commands.
+iced_term = { path = "crates/iced_term" }
 # Raw mode and the size of the terminal, for `--attach`.
 libc = "0.2"
 

@@ -1,0 +1,23 @@
+# The terminal widget of the shell tabs. This is iced_term 0.8.0 by Ilya
+# Shvyryalkin (https://github.com/Harzu/iced_term, MIT, see LICENSE), kept
+# in the workspace because Plancia changes it: what is copied keeps its
+# lines, tabs and spacing, what is pasted goes in as a bracketed paste
+# when the program asks for one, and the terminal can be told to copy,
+# paste, select everything and clear from outside (the context menu).
+[package]
+name = "iced_term"
+version = "0.8.0"
+edition = "2021"
+license = "MIT"
+authors = ["Ilya Shvyryalkin <ilyashvy@gmail.com>", "Niccolo"]
+description = "Terminal emulator widget for iced on alacritty's terminal, with Plancia's changes."
+publish = false
+
+[dependencies]
+alacritty_terminal = "0.25.1"
+iced = { workspace = true }
+iced_core = "0.14.0"
+iced_graphics = { version = "0.14.0", default-features = false }
+anyhow = "1"
+open = "5.3.3"
+tokio = { workspace = true }

@@ -1281,6 +1281,24 @@ impl App {
                 }
             };
         }
+        // The menu of a shell takes the keys the same way; the terminal
+        // under it takes none while it is open.
+        if let Some(id) = self.active_tab().filter(|tab| tab.dock.menu.is_some()).map(|tab| tab.id) {
+            let menu_key = match key.as_ref() {
+                Key::Named(Named::ArrowUp) => MenuKey::Up,
+                Key::Named(Named::ArrowDown) => MenuKey::Down,
+                Key::Named(Named::Home) => MenuKey::Home,
+                Key::Named(Named::End) => MenuKey::End,
+                Key::Named(Named::Enter) => MenuKey::Enter,
+                Key::Named(Named::Escape) => MenuKey::Escape,
+                Key::Character(c) if !modifiers.command() && !modifiers.alt() => match c.chars().next() {
+                    Some(c) => MenuKey::Char(c),
+                    None => return Task::none(),
+                },
+                _ => return Task::none(),
+            };
+            return self.run_from_keyboard(Message::Dock(id, crate::dock::Event::ShellMenuKey(menu_key)));
+        }
         // 2. A dialog keeps the keys to itself.
         if let Some(task) = self.key_in_dialog(&key, captured) {
             return task;
@@ -1733,6 +1751,11 @@ impl App {
         let Some(tab) = self.active_tab() else { return Task::none() };
         let (id, active) = (tab.id, tab.dock.active);
         let event = match key.as_ref() {
+            // The menu key opens the menu of the shell on screen, at its corner.
+            Key::Named(Named::ContextMenu) => match active.filter(|_| tab.dock.shell_on_screen()) {
+                Some(open) => Event::ShellMenu(open, iced::Point::new(SPACE_4, SPACE_4), true),
+                None => return Task::none(),
+            },
             Key::Named(Named::ArrowRight) => return self.run_command(Command::NextDockTab),
             Key::Named(Named::ArrowLeft) => return self.run_command(Command::PreviousDockTab),
             Key::Named(Named::Delete) => return self.run_command(Command::CloseDockTab),

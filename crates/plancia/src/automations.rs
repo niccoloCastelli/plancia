@@ -775,7 +775,8 @@ impl Automations {
     /// Something happened in the terminal of a run: a key, output, a
     /// resize, the end of the run.
     pub fn terminal_event(&mut self, event: iced_term::Event, now: i64) {
-        let iced_term::Event::BackendCall(id, command) = event;
+        // The terminal of a run has no context menu.
+        let iced_term::Event::BackendCall(id, command) = event else { return };
         let Some(run) = self.runs.iter_mut().find(|run| run.terminal.as_ref().is_some_and(|t| t.term.id == id)) else {
             return;
         };

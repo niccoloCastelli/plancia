@@ -1459,8 +1459,18 @@ impl App {
                 Task::batch([shown, self.run(id, effect)])
             }
             Message::Term(id, event) => {
+                // The right button in a shell of the dock opens its menu
+                // at the pointer; the press gave the shell the keyboard.
+                if let iced_term::Event::ContextMenu(terminal, at) = &event {
+                    let shell = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.dock.shell_of(*terminal));
+                    return match shell {
+                        Some(dock) => self.update_dock(id, crate::dock::Event::ShellMenu(dock, *at, false)),
+                        None => Task::none(),
+                    };
+                }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    let iced_term::Event::BackendCall(terminal, _) = &event;
+                    let (iced_term::Event::BackendCall(terminal, _) | iced_term::Event::ContextMenu(terminal, _)) =
+                        &event;
                     if tab.automations.owns_terminal(*terminal) {
                         tab.automations.terminal_event(event, self.now);
                     } else {
@@ -2587,6 +2597,11 @@ impl App {
             // would show the ends of the lines instead of their starts.
             Effect::FollowLog if shown => operation::scroll_to(log_id(), AbsoluteOffset { x: None, y: Some(f32::MAX) }),
             Effect::FocusShell(terminal) if shown => iced_term::TerminalView::focus(terminal),
+            // The text comes back to the dock, which writes it to the
+            // shell as a paste.
+            Effect::ReadClipboard(dock) => {
+                iced::clipboard::read().map(move |text| Message::Dock(id, crate::dock::Event::Pasted(dock, text)))
+            }
             Effect::FocusCreate if shown => {
                 let create = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.create.as_ref());
                 create.map_or_else(Task::none, |create| operation::focus(create.editor.ids().text))

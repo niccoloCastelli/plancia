@@ -4,9 +4,10 @@
 //! them.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, responsive, row, scrollable, text, text_input};
+use iced::widget::{Space, button, column, container, responsive, row, scrollable, stack, text, text_input};
 use iced::{Alignment, Border, Element, Length, Padding};
 use plancia_ui::dock::Mode;
+use plancia_ui::menu::{self, MenuItem};
 use plancia_ui::space::*;
 use plancia_ui::style::{Banner, Btn};
 use plancia_ui::typography::*;
@@ -161,9 +162,34 @@ impl App {
                 Some(Message::Dock(id, Event::Reopen(dock))),
             ));
         }
+        // While its menu is open the terminal takes no keys: the arrows
+        // and Enter are the menu's.
+        let menu = self.tabs.iter().find(|tab| tab.id == id).and_then(|tab| {
+            let menu = tab.dock.menu.as_ref().filter(|menu| menu.tab == dock)?;
+            Some((menu.at, menu.highlighted, tab.dock.shell_menu_items()))
+        });
         let body: Element<'a, Message> = match terminal {
-            Some(terminal) => iced_term::TerminalView::show(&terminal.term).map(move |event| Message::Term(id, event)),
+            Some(terminal) => iced_term::TerminalView::show_with(&terminal.term, menu.is_some())
+                .map(move |event| Message::Term(id, event)),
             None => widget::muted(t, "The terminal could not be started."),
+        };
+        // The menu opens where the pointer was, kept inside the terminal.
+        let body: Element<'a, Message> = match menu {
+            Some((at, highlighted, items)) => {
+                let items: Vec<MenuItem<Message>> = items
+                    .into_iter()
+                    .map(|item| item.with_message(|command| Message::Dock(id, Event::Shell(dock, command))))
+                    .collect();
+                let close = Message::Dock(id, Event::CloseShellMenu);
+                let layer = responsive(move |area| {
+                    let size = iced::Size::new(MENU_WIDTH, menu::height(&items));
+                    let place = menu::place(at, size, area);
+                    menu::at(place, menu::menu(t, items.clone(), highlighted), close.clone())
+                });
+                // The layer has the whole room of the terminal, whatever is in it.
+                stack![container(body).width(Length::Fill).height(Length::Fill), layer].into()
+            }
+            None => body,
         };
         column![head, container(body).height(Length::Fill).width(Length::Fill)]
             .spacing(SPACE_2)

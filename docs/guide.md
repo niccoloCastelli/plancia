@@ -320,6 +320,11 @@ limited to, or `default` when that is not exactly one.
   Follow, search, the previous run of a container, one container or all.
   Text can be selected and copied. More under [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
+  Select text with the pointer (a double click takes a word, a triple
+  click a line) and copy it with Ctrl+Shift+C; Ctrl+Shift+V pastes. A
+  right click opens a menu with Copy, Paste, Select all and Clear. Copied
+  text keeps its lines, tabs and spacing; Clear empties the screen and
+  what scrolled away and keeps the prompt.
 - **Files** opens the files of a container of a pod: one directory at a
   time, with Up, a path you can type, and Refresh. A press on a
   directory goes into it; a press on a small text file shows it. More

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- A shell (in a container or on a node) has a menu on the right button:
+  Copy, Paste, Select all and Clear. The menu key opens it too, and its
+  rows can be walked with the arrows.
+- Text copied from a shell keeps its shape: every line on a line of its
+  own, a line the terminal wrapped as one line, tabs as tabs, and without
+  the blanks a program pads its rows with. Before, the selection came out
+  as one run of characters with no line breaks.
+- Text pasted into a shell arrives as it was copied: as a bracketed paste
+  where the program asks for one, so several lines are not run one by one
+  and tabs do not complete names; elsewhere each line ends as the Enter
+  key ends it. Before, line ends were sent as line feeds.
+- Ctrl+Shift+C with nothing selected leaves the clipboard as it is.
+
 ## 1.2.2
 
 - The menu of a list's row (right click) closes on a press anywhere in
