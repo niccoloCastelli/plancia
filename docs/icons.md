@@ -296,6 +296,14 @@ No use in the app is without an icon in the set: the stand-ins the
 integrations started with, and the earlier ones (`minimize-2`, the
 hand-drawn `clusters` and outline star), are gone.
 
+In the design system and not bundled yet: `bookmark` (saved views: the
+Views group of the left menu and the views control of the view header) and
+`pin-off` (Unpin, in the row menu and the side panels). The code looks
+both up by name (`icons::views`, `icons::unpin`) and shows `eye` and `pin`
+until the two files are in `assets/icons/lucide` with their `Icon`
+variants; nothing else changes then. `pin` is Pin and the Pinned group;
+`save` is Save changes in the views menu, `plus` Save as new view.
+
 Asked of the design system, not drawn here: `bookmark` for saved searches
 and `highlighter` for highlights, should the controls of a log become
 icons. Until then both are the words Searches and Highlights.
