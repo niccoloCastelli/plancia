@@ -18,6 +18,14 @@
 //!   `filter:<field>=<value>`, `highlight:<pattern>` (a new rule; the
 //!   settings folder should be a scratch one) and `export:<file>` (three
 //!   seconds later, so `PLANCIA_WAIT` should be longer).
+//! - `PLANCIA_PIN=1` pins the row `PLANCIA_SELECT` selected.
+//!   `PLANCIA_VIEW=<step,step>` does these to the saved views, in order:
+//!   `menu` (the menu of the view header), `ask` (the Save view dialog),
+//!   `name:<text>`, `save:<name>` (the list as it is, under that name),
+//!   `global`, `rename`, `delete` (on the applied view), and
+//!   `apply:<kind>/<name>` or `apply-global:<kind>/<name>` (the kind as
+//!   kubectl names it, e.g. `pods`). The settings folder should be a
+//!   scratch one.
 //! - `PLANCIA_NAMESPACES=<a,b>` chooses those namespaces before the list
 //!   opens; `PLANCIA_PICKER=open|<search text>` leaves the namespace
 //!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
@@ -52,6 +60,14 @@
 //!   `PLANCIA_SELECT_ALL=1`, each with a run of its own), `PLANCIA_CONFIRM=1` answers its
 //!   question, and `PLANCIA_WAIT=<milliseconds>` waits that long before
 //!   the picture, for the run to get somewhere.
+//! - `PLANCIA_DETAIL=files` opens the files of the pod `PLANCIA_SELECT`
+//!   selected in the dock, and
+//!   `PLANCIA_FILES=<path>[,view:<name>][,download:<name>=<local file>][,download:<name>/=<local folder>][,upload:<local path>[+<local path>]][,max]`
+//!   goes to that directory, then looks at a file, copies an entry to
+//!   this computer or copies local files into the directory (which the
+//!   gate and the questions still stand before), or maximises the dock.
+//!   `PLANCIA_DETAIL=node-shell` asks for a shell on the node selected;
+//!   `PLANCIA_TYPE_NAME` and `PLANCIA_CONFIRM=1` answer the question.
 //! - `PLANCIA_CREATE=open|template:<position>|file:<path>[,validate]`
 //!   opens the Create resource dialog, on that template or with that
 //!   file as if it had been dropped on the window; `validate` asks the
@@ -527,11 +543,56 @@ mod enabled {
             // Logs and shells open in the dock.
             Some("logs") => steps.push(Message::Browse(tab, Action::OpenLogs)),
             Some("shell") => steps.push(Message::Browse(tab, Action::OpenShell)),
+            Some("files") => steps.push(Message::Browse(tab, Action::OpenFiles)),
+            // The question before a shell on a node; `PLANCIA_TYPE_NAME`
+            // and `PLANCIA_CONFIRM` answer it.
+            Some("node-shell") => {
+                steps.push(Message::Browse(tab, Action::OpenNodeShell));
+                if let Some(name) = env("PLANCIA_TYPE_NAME") {
+                    steps.push(Message::TypeName(tab, name));
+                }
+                if env("PLANCIA_CONFIRM").is_some() {
+                    steps.push(Message::Browse(tab, Action::Ask(crate::browser::AskEvent::Confirm)));
+                }
+            }
             Some("edit") => {
                 steps.push(Message::ShowDetailTab(tab, DetailTab::Yaml));
                 steps.push(Message::Browse(tab, Action::Edit(crate::browser::EditEvent::Begin)));
             }
             _ => {}
+        }
+        // `PLANCIA_PIN=1` pins the row `PLANCIA_SELECT` selected, as its
+        // menu does. `PLANCIA_VIEW=<step,step>` does these to the saved
+        // views, in order.
+        if env("PLANCIA_PIN").is_some() {
+            steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Pin(true))));
+        }
+        for step in env("PLANCIA_VIEW").iter().flat_map(|steps| steps.split(',')) {
+            use crate::browser::{ViewChoice, ViewRef};
+            use crate::views::Event as View;
+            let (what, value) = step.split_once(':').unwrap_or((step, ""));
+            let view = |event| Message::Views(tab, event);
+            match what {
+                "menu" => steps.push(view(View::Menu(true))),
+                "ask" => steps.push(view(View::Choose(ViewChoice::SaveAs))),
+                "name" => steps.push(view(View::Name(value.to_string()))),
+                "save" => {
+                    steps.push(view(View::Choose(ViewChoice::SaveAs)));
+                    steps.push(view(View::Name(value.to_string())));
+                    steps.push(view(View::Confirm));
+                }
+                "global" => steps.push(view(View::Choose(ViewChoice::Global(true)))),
+                "rename" => steps.push(view(View::Choose(ViewChoice::Rename))),
+                "delete" => steps.push(view(View::Choose(ViewChoice::Delete))),
+                // `apply:<kind>/<name>`, the kind as kubectl names it.
+                "apply" | "apply-global" => {
+                    let (kind, name) = value.split_once('/').unwrap_or(("", value));
+                    let global = what == "apply-global";
+                    let of = ViewRef { global, kind: kind.to_string(), name: name.to_string() };
+                    steps.push(view(View::Apply(of)));
+                }
+                _ => {}
+            }
         }
         // The log is the first tab of the dock, which was empty. It is
         // written to a file once its lines have had time to arrive.
@@ -685,6 +746,51 @@ mod enabled {
             }
             None => Task::none(),
         };
+        // `PLANCIA_FILES` walks the files tab `PLANCIA_DETAIL=files`
+        // opened, the first of the dock: a path to go to, then, once
+        // its listing has had time to arrive, what to do there.
+        let filing = match env("PLANCIA_FILES") {
+            Some(walk) => {
+                use crate::files::Event as File;
+                let files = |event| Message::Files(tab, 1, event);
+                let mut parts = walk.split(',');
+                let path = parts.next().unwrap_or("/").to_string();
+                let first = vec![files(File::Typed(path.clone())), files(File::Go)];
+                let then: Vec<Message> = parts
+                    .filter_map(|step| {
+                        let (what, value) = step.split_once(':').unwrap_or((step, ""));
+                        Some(files(match what {
+                            "view" => File::View(value.to_string()),
+                            "max" => {
+                                return Some(Message::Dock(
+                                    tab,
+                                    crate::dock::Event::Mode(plancia_ui::dock::Mode::Maximised),
+                                ));
+                            }
+                            // `download:<name>=<local file>`, or with a
+                            // slash after the name `<local folder>`.
+                            "download" => {
+                                let (name, to) = value.split_once('=')?;
+                                let directory = name.ends_with('/');
+                                let path = plancia_core::files::join(&path, name.trim_end_matches('/'));
+                                File::SavePicked { path, directory, size: None, to: Some(to.into()) }
+                            }
+                            "upload" => File::UploadPicked(value.split('+').map(std::path::PathBuf::from).collect()),
+                            _ => return None,
+                        }))
+                    })
+                    .collect();
+                first
+                    .into_iter()
+                    .map(Task::done)
+                    .fold(Task::none(), Task::chain)
+                    .chain(Task::perform(tokio::time::sleep(Duration::from_millis(2500)), move |()| {
+                        Message::Browse(tab, Action::Woke)
+                    }))
+                    .chain(then.into_iter().map(Task::done).fold(Task::none(), Task::chain))
+            }
+            None => Task::none(),
+        };
         // `PLANCIA_FIND` opens the find bar of the YAML being edited on
         // this search and goes to its second match.
         let finding = match env("PLANCIA_FIND") {
@@ -713,6 +819,7 @@ mod enabled {
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
             .chain(typing)
             .chain(finding)
+            .chain(filing)
             .chain(match env("PLANCIA_CREATE").filter(|create| create.split(',').any(|step| step == "validate")) {
                 Some(_) => Task::perform(tokio::time::sleep(Duration::from_millis(2000)), move |()| {
                     Message::Create(tab, crate::create::Event::Validate)

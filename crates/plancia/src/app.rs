@@ -8,7 +8,8 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use iced::futures::{Stream, StreamExt};
+use iced::futures::channel::mpsc;
+use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::task::Handle;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{Id, operation};
@@ -147,6 +148,12 @@ pub struct ClusterTab {
     /// The port-forwards of the cluster, saved and running, for as long
     /// as the tab is open. They stop when it is disconnected or closed.
     pub forwards: crate::forwards::Forwards,
+    /// The objects pinned in the cluster and how each stands, for as
+    /// long as the tab is open.
+    pub pins: crate::pins::Pins,
+    /// The dialog of a saved view that is open: its name, or whether to
+    /// delete it.
+    pub view_ask: Option<crate::views::Ask>,
     /// The Access view: who is asked about and what was read for it, for
     /// as long as the tab is open and connected.
     pub access: crate::access::Access,
@@ -272,6 +279,9 @@ pub enum Message {
     LogItems(TabId, u64, crate::dock::DockId, u64, Vec<crate::browser::logs::Item>),
     /// The dock of a cluster: its tabs, its edge, the logs in it.
     Dock(TabId, crate::dock::Event),
+    /// The files of a container in a tab of the dock: what the user did
+    /// there, and what the cluster and the file dialogs answered.
+    Files(TabId, crate::dock::DockId, crate::files::Event),
     /// The file dialog for the log of a tab of the dock closed, with the
     /// file to write or nothing.
     LogExportPicked(TabId, crate::dock::DockId, Option<PathBuf>),
@@ -319,6 +329,11 @@ pub enum Message {
     /// Something the user did with a port-forward, or one that started,
     /// could not, or changed.
     Forwards(TabId, crate::forwards::Event),
+    /// The saved views of a cluster: the menu of the view header, the
+    /// dialogs, and applying one.
+    Views(TabId, crate::views::Event),
+    /// The pinned objects of a cluster.
+    Pins(TabId, crate::pins::Event),
     /// Something the user did in the Access view, or what the cluster
     /// answered to it.
     Access(TabId, crate::access::Event),
@@ -335,6 +350,10 @@ pub enum Message {
     /// How many runs go at the same time when an automation is started
     /// on several resources.
     SetAutomationRuns(u16),
+    /// The image and the namespace of the pod a shell on a node runs
+    /// through, as typed in the settings; empty is the default.
+    SetNodeShellImage(String),
+    SetNodeShellNamespace(String),
     SystemDark(bool),
     /// Open the title-bar menu at this index, or close the open one.
     Menu(Option<usize>),
@@ -958,6 +977,16 @@ impl App {
             | Message::Operated(..)
             | Message::LogItems(..)
             | Message::LogExported(..)
+            | Message::Files(
+                ..,
+                crate::files::Event::Listed(..)
+                | crate::files::Event::Read(..)
+                | crate::files::Event::Total(..)
+                | crate::files::Event::Progress(..)
+                | crate::files::Event::Finished(..)
+                | crate::files::Event::Scrolled(..)
+                | crate::files::Event::PreviewScrolled(_),
+            )
             | Message::Automations(..)
             | Message::PrometheusFound(..)
             | Message::UsageLoaded(..)
@@ -1073,6 +1102,10 @@ impl App {
                 trace::mark("API discovered");
                 let effect = match result {
                     Ok(catalog) => {
+                        // The pinned objects are followed from now on.
+                        if let Some(store) = &tab.browser.store {
+                            tab.pins.connected(store, &catalog);
+                        }
                         tab.browser.api = Api::Loaded(catalog);
                         tab.browser.enter(tab.section)
                     }
@@ -1147,6 +1180,7 @@ impl App {
                 if let Some(helm) = &mut tab.helm {
                     helm.apply(&updates, &tab.browser.namespaces);
                 }
+                tab.pins.apply(&updates);
                 if let Some(argo) = &mut tab.argo {
                     argo.apply(&updates, self.now);
                 }
@@ -1237,6 +1271,7 @@ impl App {
                 self.run_dock(id, effect)
             }
             Message::Dock(id, event) => self.update_dock(id, event),
+            Message::Files(id, dock, event) => self.update_files(id, dock, event),
             Message::LogExportPicked(_, _, None) => Task::none(),
             Message::LogExportPicked(id, dock, Some(path)) => self.export_log(id, dock, path),
             // Said over whatever page shows: the dock may have the whole
@@ -1435,6 +1470,8 @@ impl App {
                 Task::none()
             }
             Message::Forwards(id, event) => self.update_forwards(id, event),
+            Message::Views(id, event) => self.update_views(id, event),
+            Message::Pins(id, event) => self.update_pins(id, event),
             Message::Access(id, event) => self.update_access(id, event),
             Message::Traffic(id, event) => {
                 let Some(traffic) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.traffic.as_mut()) else {
@@ -1579,6 +1616,19 @@ impl App {
                 for tab in &mut self.tabs {
                     tab.automations.set_limit(usize::from(runs), now);
                 }
+                self.save_settings()
+            }
+            Message::SetNodeShellImage(image) => {
+                self.settings.node_shell_image = image.trim().to_string();
+                self.save_settings()
+            }
+            Message::SetNodeShellNamespace(namespace) => {
+                // What a namespace's name may hold, as it is typed.
+                self.settings.node_shell_namespace = namespace
+                    .chars()
+                    .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+                    .take(63)
+                    .collect();
                 self.save_settings()
             }
             Message::Menu(open) => {
@@ -1816,6 +1866,9 @@ impl App {
             browser.namespaces = self.settings.namespaces_of(&entry.source, &context).iter().cloned().collect();
             forwards = crate::forwards::Forwards::open(self.settings.forwards_of(&entry.source, &context));
         }
+        browser.views = self.kept_views(&context);
+        browser.pins = self.kept_pins(&context);
+        let pins = crate::pins::Pins::open(&browser.pins);
         browser.layouts = self
             .settings
             .columns
@@ -1841,6 +1894,8 @@ impl App {
             automations,
             dock: crate::dock::Dock::default(),
             forwards,
+            pins,
+            view_ask: None,
             access: crate::access::Access::default(),
             traffic: None,
             prometheus: Prometheus::Unknown,
@@ -1861,7 +1916,7 @@ impl App {
 
     /// Write the namespace choice and the column layouts of a tab to the
     /// settings file, if the tab changed them.
-    fn keep_view(&mut self, id: TabId) -> Task<Message> {
+    pub(crate) fn keep_view(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         if !std::mem::take(&mut tab.browser.unsaved) {
             return Task::none();
@@ -1878,7 +1933,7 @@ impl App {
     }
 
     /// Make sure the sidebar group of `section` is open, if it is a group.
-    fn open_group(&mut self, section: Section) -> Task<Message> {
+    pub(crate) fn open_group(&mut self, section: Section) -> Task<Message> {
         if section.is_group() && self.settings.set_sidebar_open(section.key(), true) {
             self.save_settings()
         } else {
@@ -1907,7 +1962,7 @@ impl App {
     }
 
     /// Write the settings file on a blocking thread.
-    fn save_settings(&mut self) -> Task<Message> {
+    pub(crate) fn save_settings(&mut self) -> Task<Message> {
         self.settings.theme = self.appearance;
         let Some(path) = self.settings_path.clone() else { return Task::none() };
         let settings = self.settings.clone();
@@ -1995,6 +2050,7 @@ impl App {
         tab.discovery = None;
         tab.browser.disconnect();
         tab.forwards.disconnected();
+        tab.pins.disconnected();
         tab.access.disconnected();
         tab.dock.reconnect();
         tab.overview = None;
@@ -2074,7 +2130,7 @@ impl App {
         }
     }
 
-    fn sync_overview(&mut self, id: TabId) -> Task<Message> {
+    pub(crate) fn sync_overview(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         // The Helm section watches Helm's Secrets while it shows.
         match (tab.section, &tab.browser.store, &tab.browser.api) {
@@ -2318,7 +2374,7 @@ impl App {
     /// Start what a change to a tab's browser asks for, and read the
     /// events of the object in its side panel when they are due, and its
     /// history when the cluster has a Prometheus.
-    fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
+    pub(crate) fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         let now = self.now;
         let range = self.usage_range;
         let login = match self.tabs.iter().find(|t| t.id == id) {
@@ -2614,6 +2670,187 @@ impl App {
         )
     }
 
+    /// Something happened in the files tab `dock` of a cluster: apply
+    /// it and start what it asks for.
+    pub(crate) fn update_files(
+        &mut self,
+        id: TabId,
+        dock: crate::dock::DockId,
+        event: crate::files::Event,
+    ) -> Task<Message> {
+        let Some(files) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|tab| tab.dock.files_mut(dock)) else {
+            return Task::none();
+        };
+        let effects = files.update(event);
+        self.run_files(id, dock, effects)
+    }
+
+    fn run_files(&mut self, id: TabId, dock: crate::dock::DockId, effects: Vec<crate::files::Effect>) -> Task<Message> {
+        let tasks: Vec<_> = effects.into_iter().map(|effect| self.run_file_effect(id, dock, effect)).collect();
+        Task::batch(tasks)
+    }
+
+    /// Start what a files tab asks for: a request to the cluster, a file
+    /// dialog, a copy.
+    fn run_file_effect(&mut self, id: TabId, dock: crate::dock::DockId, effect: crate::files::Effect) -> Task<Message> {
+        use crate::files::{Effect, Event, Outcome};
+        use plancia_core::files::{FilesError, Moved};
+        let reply = move |event| Message::Files(id, dock, event);
+        let shown = self.active == Active::Cluster(id);
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        let Some(place) = tab.dock.tab(dock).and_then(|open| open.files()).map(|files| files.place.clone()) else {
+            return Task::none();
+        };
+        let session = tab.session.clone();
+        let offline = || FilesError::Failed("the cluster is not connected".to_string());
+        // Progress is told ten times a second at most: a fast copy
+        // would otherwise send a message for every block.
+        fn paced(mut tell: impl FnMut(Moved) + Send) -> impl FnMut(Moved) + Send {
+            let mut last: Option<std::time::Instant> = None;
+            move |moved| {
+                if last.is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(100)) {
+                    last = Some(std::time::Instant::now());
+                    tell(moved);
+                }
+            }
+        }
+        match effect {
+            Effect::List(path, request) => Task::perform(
+                async move {
+                    match session {
+                        Some(session) => session.list_dir(&place, &path).await,
+                        None => Err(offline()),
+                    }
+                },
+                move |listed| reply(Event::Listed(request, listed)),
+            ),
+            Effect::Read(path) => {
+                let asked = path.clone();
+                Task::perform(
+                    async move {
+                        match session {
+                            Some(session) => session.read_text(&place, &path, crate::files::PREVIEW_LIMIT).await,
+                            None => Err(offline()),
+                        }
+                    },
+                    move |read| reply(Event::Read(asked.clone(), read)),
+                )
+            }
+            Effect::PickSave { path, name, directory, size } => Task::perform(
+                async move {
+                    let mut dialog = rfd::AsyncFileDialog::new();
+                    if let Some(home) = std::env::home_dir() {
+                        dialog = dialog.set_directory(home);
+                    }
+                    let to = if directory {
+                        // The directory is made inside the folder chosen.
+                        dialog.set_title(format!("Download {name} into a folder")).pick_folder().await
+                    } else {
+                        dialog.set_title(format!("Save {name}")).set_file_name(name).save_file().await
+                    };
+                    Event::SavePicked { path, directory, size, to: to.map(|file| file.path().to_path_buf()) }
+                },
+                reply,
+            ),
+            Effect::PickUpload { folder } => Task::perform(
+                async move {
+                    let mut dialog = rfd::AsyncFileDialog::new();
+                    if let Some(home) = std::env::home_dir() {
+                        dialog = dialog.set_directory(home);
+                    }
+                    let picked: Vec<PathBuf> = if folder {
+                        let picked = dialog.set_title("Upload a folder").pick_folder().await;
+                        picked.into_iter().map(|folder| folder.path().to_path_buf()).collect()
+                    } else {
+                        let picked = dialog.set_title("Upload files").pick_files().await;
+                        picked.into_iter().flatten().map(|file| file.path().to_path_buf()).collect()
+                    };
+                    Event::UploadPicked(picked)
+                },
+                reply,
+            ),
+            Effect::AskUpload { dir, sources, replaced } => {
+                // Asked here as well as where the copy is sent: the
+                // question must not come up for what will be refused.
+                if let Err(refused) = tab.gate.allow(&format!("copy files into {dir} in {place}")) {
+                    let said = plancia_ui::widget::sentence(format!("{refused}."));
+                    self.shell.toasts.push(plancia_ui::toast::Kind::Failure, said, self.now);
+                    return Task::none();
+                }
+                let effect = tab.browser.ask_upload(dock, &place, dir, sources, &replaced, self.now);
+                self.run(id, effect)
+            }
+            Effect::Download { transfer, path, directory, to } => {
+                let Some(session) = session else {
+                    return Task::done(reply(Event::Finished(transfer, Err(offline().to_string()))));
+                };
+                let stream = iced::stream::channel(32, async move |mut out: mpsc::Sender<Event>| {
+                    let mut sender = out.clone();
+                    let mut progress = paced(move |moved| {
+                        let _ = sender.try_send(Event::Progress(transfer, moved));
+                    });
+                    let ended = session.download(&place, &path, directory, &to, &mut progress).await;
+                    let ended = ended
+                        .map(|done| Outcome { moved: done.moved, left_out: done.left_out })
+                        .map_err(|error| error.to_string());
+                    let _ = out.send(Event::Finished(transfer, ended)).await;
+                });
+                let (task, handle) = Task::run(stream, reply).abortable();
+                if let Some(files) = tab.dock.files_mut(dock) {
+                    files.hold(transfer, handle);
+                }
+                task
+            }
+            Effect::Upload { transfer, dir, sources } => {
+                let Some(session) = session else {
+                    return Task::done(reply(Event::Finished(transfer, Err(offline().to_string()))));
+                };
+                let stream = iced::stream::channel(32, async move |mut out: mpsc::Sender<Event>| {
+                    // How much there is to send, for the bar.
+                    let measured = sources.clone();
+                    let total = tokio::task::spawn_blocking(move || plancia_core::files::tar::measure(&measured)).await;
+                    if let Ok(Ok(total)) = total {
+                        let _ = out.send(Event::Total(transfer, total)).await;
+                    }
+                    let mut sender = out.clone();
+                    let mut progress = paced(move |moved| {
+                        let _ = sender.try_send(Event::Progress(transfer, moved));
+                    });
+                    let ended = session.upload(&place, &dir, &sources, &mut progress).await;
+                    let ended =
+                        ended.map(|moved| Outcome { moved, left_out: Vec::new() }).map_err(|error| error.to_string());
+                    let _ = out.send(Event::Finished(transfer, ended)).await;
+                });
+                let (task, handle) = Task::run(stream, reply).abortable();
+                if let Some(files) = tab.dock.files_mut(dock) {
+                    files.hold(transfer, handle);
+                }
+                task
+            }
+            Effect::Toast(kind, text) => {
+                self.shell.toasts.push(kind, text, self.now);
+                Task::none()
+            }
+            Effect::ScrollTop if shown => {
+                operation::scroll_to(crate::files_view::list_id(), AbsoluteOffset { x: None, y: Some(0.0) })
+            }
+            Effect::ScrollPreview(y) if shown => {
+                operation::scroll_by(crate::files_view::preview_id(), AbsoluteOffset { x: 0.0, y })
+            }
+            Effect::ScrollTo(y) if shown => {
+                operation::scroll_to(crate::files_view::list_id(), AbsoluteOffset { x: None, y: Some(y) })
+            }
+            Effect::FocusPath if shown => {
+                self.focus_dock();
+                Task::batch([
+                    operation::focus(crate::files_view::PATH_ID),
+                    operation::select_all(crate::files_view::PATH_ID),
+                ])
+            }
+            Effect::ScrollTop | Effect::ScrollPreview(_) | Effect::ScrollTo(_) | Effect::FocusPath => Task::none(),
+        }
+    }
+
     fn run_effect(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         // What needs no cluster first.
         let effect = match effect {
@@ -2649,6 +2886,32 @@ impl App {
                 self.focus_dock();
                 return self.run_dock(id, effect);
             }
+            Effect::OpenFiles(title, pod, container) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let place = plancia_core::files::Place { pod, container };
+                let opened = tab.dock.open_files(title, place);
+                self.focus_dock();
+                return match opened {
+                    Some((dock, effects)) => self.run_files(id, dock, effects),
+                    None => Task::none(),
+                };
+            }
+            Effect::NodeShell(node) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                // As for a shell in a container: the process that makes
+                // the pod knows nothing of the tab, so the gate is asked here.
+                if let Err(refused) = tab.gate.allow(&format!("open a shell on node {node}")) {
+                    let said = plancia_ui::widget::sentence(format!("{refused}."));
+                    tab.browser.toasts.push(plancia_ui::toast::Kind::Failure, said, self.now);
+                    return Task::none();
+                }
+                let effect = tab.dock.open_node_shell(&tab.context, node);
+                self.focus_dock();
+                return self.run_dock(id, effect);
+            }
+            Effect::Upload(dock, dir, sources) => {
+                return self.update_files(id, dock, crate::files::Event::StartUpload { dir, sources });
+            }
             Effect::FocusScale => {
                 return Task::batch([
                     operation::focus(crate::browser::SCALE_ID),
@@ -2658,6 +2921,11 @@ impl App {
             Effect::ScrollTable(y) => {
                 return operation::scroll_to(table_id(), AbsoluteOffset { x: None, y: Some(y) });
             }
+            Effect::Pin(targets, pinned) => {
+                let pins = targets.iter().map(|target| crate::pins::pin_of(&target.kind, &target.key)).collect();
+                return self.update_pins(id, crate::pins::Event::Set(pins, pinned));
+            }
+            Effect::View(choice) => return self.update_views(id, crate::views::Event::Choose(choice)),
             other => other,
         };
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
@@ -2674,6 +2942,11 @@ impl App {
             | Effect::Editor(_)
             | Effect::OpenLogs(..)
             | Effect::OpenShell(..)
+            | Effect::OpenFiles(..)
+            | Effect::NodeShell(_)
+            | Effect::Upload(..)
+            | Effect::Pin(..)
+            | Effect::View(_)
             | Effect::FocusFilter => Task::none(),
             Effect::CheckAccess(namespace, name) => {
                 let subject = plancia_core::access::Subject::ServiceAccount { namespace, name };

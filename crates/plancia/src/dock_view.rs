@@ -97,7 +97,9 @@ impl App {
             let active = tab.dock.active == Some(open.id);
             let icon = match &open.content {
                 Content::Shell { .. } => Icon::Terminal,
+                Content::NodeShell { .. } => Icon::Server,
                 Content::Logs(_) => Icon::ScrollText,
+                Content::Files(_) => crate::files_view::tab_icon(),
                 Content::Create => Icon::Plus,
             };
             Tab::new(open.title.clone(), active, Message::Dock(id, Event::Select(open.id)))
@@ -112,7 +114,6 @@ impl App {
 
     /// What the tab in front holds, in a dock `width` wide.
     fn dock_content<'a>(&'a self, tab: &'a ClusterTab, width: f32) -> Element<'a, Message> {
-        let t = self.theme();
         let id = tab.id;
         let Some(open) = tab.dock.active_tab() else { return Space::new().into() };
         let dock = open.id;
@@ -124,35 +125,51 @@ impl App {
                     Some(namespace) => format!("A shell in container {name} of pod {} in {namespace}.", pod.name),
                     None => format!("A shell in container {name} of pod {}.", pod.name),
                 };
-                let mut head = row![widget::muted(t, place), Space::new().width(Length::Fill)]
-                    .spacing(SPACE_2)
-                    .align_y(Alignment::Center)
-                    .height(CONTROL_HEIGHT);
-                if terminal.as_ref().is_none_or(|terminal| terminal.ended) {
-                    if terminal.is_some() {
-                        head = head.push(widget::muted(t, "The shell ended."));
-                    }
-                    head = head.push(widget::text_button(
-                        t,
-                        "Open again",
-                        Btn::Secondary,
-                        Some(Message::Dock(id, Event::Reopen(dock))),
-                    ));
-                }
-                let body: Element<'a, Message> = match terminal {
-                    Some(terminal) => {
-                        iced_term::TerminalView::show(&terminal.term).map(move |event| Message::Term(id, event))
-                    }
-                    None => widget::muted(t, "The terminal could not be started."),
-                };
-                column![head, container(body).height(Length::Fill).width(Length::Fill)]
-                    .spacing(SPACE_2)
-                    .padding(Padding { top: SPACE_2, bottom: SPACE_3, left: SPACE_4, right: SPACE_4 })
-                    .height(Length::Fill)
-                    .into()
+                self.dock_shell(id, dock, place, terminal.as_deref())
             }
+            Content::NodeShell { node, terminal } => {
+                let place = format!("A root shell on node {node}, through a pod that is deleted when the shell ends.");
+                self.dock_shell(id, dock, place, terminal.as_deref())
+            }
+            Content::Files(files) => self.dock_files(id, dock, files, tab.browser.protect.read_only, width),
         };
         plancia_ui::dock::pressed(content, Message::Dock(id, Event::Pressed))
+    }
+
+    /// A shell: where it is, its terminal, and a way to open it again
+    /// once it ended.
+    fn dock_shell<'a>(
+        &'a self,
+        id: TabId,
+        dock: DockId,
+        place: String,
+        terminal: Option<&'a crate::dock::Terminal>,
+    ) -> Element<'a, Message> {
+        let t = self.theme();
+        let mut head = row![widget::muted(t, place), Space::new().width(Length::Fill)]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center)
+            .height(CONTROL_HEIGHT);
+        if terminal.is_none_or(|terminal| terminal.ended) {
+            if terminal.is_some() {
+                head = head.push(widget::muted(t, "The shell ended."));
+            }
+            head = head.push(widget::text_button(
+                t,
+                "Open again",
+                Btn::Secondary,
+                Some(Message::Dock(id, Event::Reopen(dock))),
+            ));
+        }
+        let body: Element<'a, Message> = match terminal {
+            Some(terminal) => iced_term::TerminalView::show(&terminal.term).map(move |event| Message::Term(id, event)),
+            None => widget::muted(t, "The terminal could not be started."),
+        };
+        column![head, container(body).height(Length::Fill).width(Length::Fill)]
+            .spacing(SPACE_2)
+            .padding(Padding { top: SPACE_2, bottom: SPACE_3, left: SPACE_4, right: SPACE_4 })
+            .height(Length::Fill)
+            .into()
     }
 
     /// A log: its controls, what is wrong if something is, the lines with

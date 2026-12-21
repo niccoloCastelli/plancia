@@ -185,6 +185,9 @@ pub struct Helm {
     pub helm: Option<PathBuf>,
     pub toasts: Toasts,
     pub table_offset: f32,
+    /// The release to open in the side panel once the list holds it, by
+    /// namespace and name.
+    reveal: Option<(String, String)>,
     _handle: Option<WatchHandle>,
 }
 
@@ -213,6 +216,7 @@ impl Helm {
             helm: cli::find(),
             toasts: Toasts::default(),
             table_offset: 0.0,
+            reveal: None,
             _handle: handle,
         };
         helm.rebuild(&Default::default());
@@ -294,6 +298,37 @@ impl Helm {
         releases
     }
 
+    /// The side panel for the release of `row`, on the tab the panel
+    /// showed last.
+    fn detail_of(&self, row: Row) -> Detail {
+        Detail {
+            namespace: row.namespace,
+            name: row.name,
+            tab: self.detail.as_ref().map_or(Tab::Summary, |detail| detail.tab),
+            revision: row.revision,
+            follow: true,
+            release: None,
+            error: None,
+            computed: false,
+            values: CodeDoc::default(),
+            manifest: CodeDoc::default(),
+            offset: 0.0,
+            history: Vec::new(),
+            resources: Vec::new(),
+            live: None,
+            compared: None,
+        }
+    }
+
+    /// Open the side panel on this release as soon as the list holds it:
+    /// a pinned release was pressed. The filter is emptied, so that it
+    /// does not hide the release.
+    pub fn open_when_listed(&mut self, namespace: &str, name: &str, namespaces: &std::collections::BTreeSet<String>) {
+        self.filter.clear();
+        self.reveal = Some((namespace.to_string(), name.to_string()));
+        self.rebuild(namespaces);
+    }
+
     /// Make the rows again from the Secrets, and bring the side panel up
     /// to date with its release.
     pub fn rebuild(&mut self, namespaces: &std::collections::BTreeSet<String>) {
@@ -327,6 +362,18 @@ impl Helm {
                             .any(|text| text.to_lowercase().contains(&filter)))
             })
             .collect();
+        // The release a pin asked for, now that it is listed.
+        let wanted = self.reveal.as_ref().and_then(|(namespace, name)| {
+            let mut shown = self.shown.iter().map(|&at| &self.rows[at]);
+            shown.find(|row| row.namespace == *namespace && row.name == *name).cloned()
+        });
+        if let Some(row) = wanted {
+            self.reveal = None;
+            let open = self.detail.as_ref().is_some_and(|d| d.namespace == row.namespace && d.name == row.name);
+            if !open {
+                self.detail = Some(self.detail_of(row));
+            }
+        }
         self.sync_detail(&releases);
         self.sync_live();
     }
@@ -449,24 +496,7 @@ impl Helm {
                     self.detail = None;
                     return Effect::None;
                 }
-                let tab = self.detail.as_ref().map_or(Tab::Summary, |detail| detail.tab);
-                self.detail = Some(Detail {
-                    namespace: row.namespace,
-                    name: row.name,
-                    tab,
-                    revision: row.revision,
-                    follow: true,
-                    release: None,
-                    error: None,
-                    computed: false,
-                    values: CodeDoc::default(),
-                    manifest: CodeDoc::default(),
-                    offset: 0.0,
-                    history: Vec::new(),
-                    resources: Vec::new(),
-                    live: None,
-                    compared: None,
-                });
+                self.detail = Some(self.detail_of(row));
                 self.rebuild(namespaces);
             }
             Event::Close => self.detail = None,

@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (130): the icons of the design system's set, all from the
+Lucide (136): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -159,6 +159,8 @@ Every name in the mapping below is bundled.
 | More actions | ellipsis |
 | Favourite | star |
 | Pin | pin |
+| Unpin | pin-off |
+| Saved view, saved search | bookmark |
 | Open externally | external-link |
 | Show | eye |
 | Hide | eye-off |
@@ -275,6 +277,22 @@ dropped again after the design review.
 | Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
 | TriggerAuthentication, ClusterTriggerAuthentication | key-square |
 
+### Files of a container and the node shell (1.2.0)
+
+| Use | Icon |
+|---|---|
+| Files (row menu, side panel), the Files tab of the dock | folder-open |
+| A directory in the list, and a link to one | folder |
+| Everything else in the list: a file, a link to one, a device | file |
+| Up one directory | corner-left-up |
+| Refresh the directory | refresh-cw |
+| Download (a row, the directory on screen, a running download) | download |
+| Upload files, a running upload | upload |
+| Upload folder, always beside its words | folder-up |
+| Look at a file | eye |
+| Shell on node (row menu, side panel) | terminal |
+| The tab of a node shell in the dock | server |
+
 ### The log viewer (after 1.0)
 
 The controls of a log are words, as they were (Follow, Previous, Times,
@@ -310,7 +328,7 @@ and `square` beside the local address, `rotate-cw` to try a failed forward
 again. Save, in the header and in the side panel, uses `save`, added to
 the set for it.
 
-### Access (after 1.1.0)
+### Access (1.2.0)
 
 The Access entry of the Access Control group and of the command palette,
 its empty states and the Check access command (row menu of a service
@@ -328,9 +346,18 @@ No use in the app is without an icon in the set: the stand-ins the
 integrations started with, and the earlier ones (`minimize-2`, the
 hand-drawn `clusters` and outline star), are gone.
 
-Asked of the design system, not drawn here: `bookmark` for saved searches
-and `highlighter` for highlights, should the controls of a log become
-icons. Until then both are the words Searches and Highlights.
+Saved views use `bookmark` (the Views group of the left menu, the views
+control of the view header, the views of the command palette) and pins use
+`pin` (Pin, the Pinned group) and `pin-off` (Unpin, in the row menu and
+the side panels); `bookmark` and `pin-off` were added to the set for
+them. In the views menu `save` is Save changes and `plus` Save as new
+view: a bookmark is the thing saved, `save` the action. No row or group
+of buttons shows two of star, pin, bookmark and save.
+
+Asked of the design system, not drawn here: `highlighter` for highlights,
+should the controls of a log become icons (`bookmark`, now bundled, is
+the one for saved searches). Until then both are the words Searches and
+Highlights.
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

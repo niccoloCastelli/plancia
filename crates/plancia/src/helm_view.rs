@@ -194,12 +194,13 @@ impl App {
                 tab("Resources", Tab::Resources),
             ],
         );
-        let mut head = column![row![tabs].height(36)].spacing(SPACE_2).padding(Padding {
-            top: SPACE_3,
-            bottom: 0.0,
-            left: SPACE_4,
-            right: SPACE_4,
-        });
+        // Pinned, the release stays at hand in the left menu.
+        let pinned = self.release_pinned(id, &panel.namespace, &panel.name);
+        let pin = plancia_core::Pin::release(&panel.namespace, &panel.name);
+        let pin = self.pin_button(pinned, Message::Pins(id, crate::pins::Event::Set(vec![pin], !pinned)));
+        let bar = row![tabs, Space::new().width(Length::Fill), pin].align_y(Alignment::Center).height(36);
+        let mut head =
+            column![bar].spacing(SPACE_2).padding(Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });
         if let Some(error) = &panel.error {
             head = head.push(widget::banner(t, Banner::Error, widget::sentence(error.clone()), None));
         }

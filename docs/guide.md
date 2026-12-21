@@ -198,6 +198,43 @@ Every kind has a list that follows the cluster live.
 While the pointer is on a list its rows do not move: new ones wait behind
 an "N new" line.
 
+### Saved views
+
+A **saved view** is a list as you arranged it, under a name: the
+namespaces chosen, the filter, and the columns with their order, widths
+and sort.
+
+- The **Views** button in the header of a list, after the namespaces
+  (Ctrl+Shift+B), opens the saved views of that kind. **Save as new
+  view…** keeps the list as it is now; under a name the kind already has,
+  the button says **Replace view**.
+- Choosing a view arranges the list in one step. Every view of the
+  cluster is also in the **Views** group of the left menu and in the
+  command palette, and from there it first goes to its list.
+- When you change the list afterwards the button says **modified**.
+  **Save changes** updates the view; choosing the view again puts the
+  list back.
+- **Rename…** and **Delete view…** act on the view that is applied.
+- A view belongs to the cluster you saved it in. **In every cluster**
+  makes it available in all of them (and back). Namespaces another
+  cluster does not have are left out there, and Plancia says which.
+
+### Pinned resources
+
+**Pin** keeps one object at hand: a pod, a Deployment, a ConfigMap, a
+custom resource, a Helm release. Pin from the row's menu or with the pin
+button of the side panel; Unpin is in the same places.
+
+Pinned objects are listed in the **Pinned** group at the top of the left
+menu, for each cluster, with their namespace and how they stand. A press
+goes to the object's list and opens its side panel; the right button (or
+the menu key) on a row has **Unpin**. The group lists eight and keeps the
+rest behind an "N more" row. An object that was deleted stays in the
+group, marked **missing**: pressing it asks whether to unpin it, and it
+is found again if it comes back under the same name.
+
+Pins are not favourites: the star marks a cluster, the pin one object.
+
 ## One resource
 
 Enter, or a press on a row, opens the **side panel**: properties, labels,
@@ -283,7 +320,14 @@ limited to, or `default` when that is not exactly one.
   Follow, search, the previous run of a container, one container or all.
   Text can be selected and copied. More under [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
-- Both open as tabs of the dock under the page and stay open while you
+- **Files** opens the files of a container of a pod: one directory at a
+  time, with Up, a path you can type, and Refresh. A press on a
+  directory goes into it; a press on a small text file shows it. More
+  under [Files of a container](#files-of-a-container).
+- **Shell on node** (the menu of a node's row, and its side panel) opens
+  a root shell on the node. More under
+  [A shell on a node](#a-shell-on-a-node).
+- All of these open as tabs of the dock under the page and stay open while you
   look at something else. Ctrl+W closes the tab on screen (Ctrl+Shift+W
   while typing in a shell), Ctrl+PageUp and Ctrl+PageDown move between tabs.
 - **Forward** in the side panel of a pod or of a Service forwards one of
@@ -308,6 +352,51 @@ limited to, or `default` when that is not exactly one.
   then twice as long each time, 30 seconds at most) and looks for a pod
   again; meanwhile it shows Retrying. Forwards stop when the cluster is
   disconnected or its tab is closed.
+
+### Files of a container
+
+Plancia lists and copies files the way `kubectl cp` does: by running `ls`
+and `tar` in the container. Nothing is installed there. An image without
+`ls` is listed by its shell alone (names only); an image with neither, as
+distroless images are, cannot be browsed, and the tab says so.
+
+- **Download** at the end of a row copies a file or a whole directory to
+  this computer: you choose the file to save to, or the folder a
+  directory goes into. The arrow beside the path downloads the directory
+  on screen.
+- **Upload files…** and **Upload folder…** copy from this computer into the
+  directory on screen. A name that is already there is replaced, and
+  Plancia asks first, naming it.
+- With the keyboard in the dock: Up and Down (Page Up, Page Down, Home,
+  End) move through the list, Enter goes into a directory or shows a
+  file, Backspace or Alt+Up goes up one directory, Ctrl+L goes to the
+  path field, and Escape there puts the current path back.
+- A file larger than 1 MiB, or one that is not text, is not shown: its
+  eye is greyed and says so. Download it instead.
+- A copy shows how far it is and can be cancelled; what had arrived by
+  then stays. Closing the tab stops its copies.
+- What comes out of a container is unpacked with care: nothing is written
+  outside the folder you chose. Links that point outside it (the
+  certificates under `/etc/ssl/certs` usually do) are left out, and the
+  line of the copy says how many.
+- Uploading changes the container: it is off on a read-only cluster, and
+  a protected cluster asks before each upload. Browsing and downloading
+  work on both.
+
+### A shell on a node
+
+**Shell on node** starts a small privileged pod on the node and enters
+the node through it, so the shell is root on the node itself. Plancia
+asks before it does; on a protected cluster it asks for the cluster's
+name. The pod is deleted when the shell ends, when its tab is closed and
+when Plancia quits. Should Plancia be killed, the pod stops by itself
+after twelve hours and is removed the next time a node shell is opened.
+
+The pod's image (`docker.io/library/alpine:3` unless you name another)
+and namespace (`kube-system`) are in the Settings, under Shell on a node.
+Name an image from your own registry where the nodes cannot pull from
+Docker Hub; it needs `nsenter` and `sleep`. A read-only cluster has no
+node shell.
 
 ### The log viewer
 
@@ -518,6 +607,7 @@ change applies at once.
 | Theme | Follow the system, light, or dark |
 | Kubeconfig files | Files read besides `KUBECONFIG` or `~/.kube/config` |
 | Automations, runs at a time | How many runs go at once when an automation is started on several resources |
+| Shell on a node | The image and the namespace of the pod a node shell runs through |
 | Window | Whether closing the window keeps Plancia running in the system tray (Linux) |
 | Hidden clusters | Clusters you removed from view, to show again |
 
@@ -551,6 +641,7 @@ Cmd, except Ctrl+Tab.
 | Ctrl+Shift+F | Fleet: every open cluster side by side |
 | Ctrl+B | Collapse or expand the left menu |
 | Ctrl+Shift+N | Namespace checklist |
+| Ctrl+Shift+B | Saved views of the list |
 | Ctrl+N | Create resource, from a template or a YAML file |
 | `/` or Ctrl+F | Filter the list |
 | Tab, Shift+Tab (F6, Shift+F6) | Next or previous part of the window |
@@ -578,7 +669,7 @@ On this computer it keeps, under `~/.config/plancia/`:
 
 | File or folder | What |
 |---|---|
-| `settings.toml` | The settings, with the highlights and the saved searches of logs, and the saved port forwards of each cluster |
+| `settings.toml` | The settings, with the highlights and the saved searches of logs, and for each cluster its saved port forwards, saved views and pins |
 | `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `templates/` | The templates you saved in Create resource |

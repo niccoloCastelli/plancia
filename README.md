@@ -244,7 +244,9 @@ cargo run --release -- --check --context my-context --get pods --namespace defau
 ```
 
 `--attach` opens a shell in a container in the terminal it is run in; the
-Shell tab of the app is this, inside a terminal widget.
+Shell tab of the app is this, inside a terminal widget. `--node-shell NODE
+--context NAME` does the same for a root shell on a node, through a
+privileged pod it makes and deletes again.
 
 ```bash
 cargo run --release -- --attach my-pod --container main --context my-context --namespace default

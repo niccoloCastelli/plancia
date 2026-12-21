@@ -215,6 +215,11 @@ impl Detail {
         Some((title, self.key.clone(), container))
     }
 
+    /// Whether the object is a node: it has a shell of its own kind.
+    pub fn is_node(&self) -> bool {
+        self.kind.is("", "Node")
+    }
+
     /// Whether the object is a Secret: its values are not shown in passing.
     pub fn is_secret(&self) -> bool {
         self.kind.is("", "Secret")
@@ -490,6 +495,41 @@ fn combined(statuses: &[WatchStatus]) -> WatchStatus {
     }
     if statuses.contains(&WatchStatus::Loading) { WatchStatus::Loading } else { WatchStatus::Live }
 }
+
+/// A saved view, by where it is kept, its kind and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewRef {
+    /// A view of every cluster, not of this one alone.
+    pub global: bool,
+    /// The kind it lists, as `kubectl` names it.
+    pub kind: String,
+    pub name: String,
+}
+
+/// What a row of the views menu does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewChoice {
+    /// Arrange the list as this view says.
+    Apply(ViewRef),
+    /// Keep the list as it is now under a new name.
+    SaveAs,
+    /// Keep the list as it is now in the view that was applied.
+    Update,
+    Rename,
+    /// Make the applied view one of every cluster, or of this one alone.
+    Global(bool),
+    Delete,
+}
+
+/// The rows of the views menu that do not name a view.
+pub const SAVE_VIEW_AS: &str = "Save as new view\u{2026}";
+pub const SAVE_VIEW: &str = "Save changes";
+pub const RENAME_VIEW: &str = "Rename\u{2026}";
+pub const VIEW_EVERYWHERE: &str = "In every cluster";
+pub const DELETE_VIEW: &str = "Delete view\u{2026}";
+pub const NO_VIEWS: &str = "No saved views of this kind";
+/// What the menu says beside a view of every cluster.
+pub const EVERY_CLUSTER: &str = "All clusters";
 
 /// The last row of the column chooser.
 pub const RESET_COLUMNS: &str = "Reset columns";
@@ -800,6 +840,22 @@ impl List {
     /// Show the columns as `layout` says.
     fn lay_out(&mut self, layout: &ColumnLayout) {
         (self.shown, self.columns) = table_columns(&self.view, layout, self.is_tree()).into_iter().unzip();
+    }
+
+    /// Sort the list as a saved view says: by the column of that title,
+    /// or not at all. A column the list does not have leaves the sort
+    /// the list came with.
+    fn sort_as(&mut self, sort: Option<&plancia_core::SavedSort>) {
+        match sort {
+            None => self.sort = None,
+            Some(sort) => {
+                let Some(column) = self.view.columns.iter().position(|column| column.title == sort.column) else {
+                    return;
+                };
+                self.sort = Some(Sort { column, descending: sort.descending });
+            }
+        }
+        self.reorder();
     }
 
     /// The sort as the table shows it: by a shown column, or none when the
@@ -1114,6 +1170,10 @@ pub enum Command {
     Logs,
     /// Open a shell in the selected pod or container in a tab of the dock.
     Shell,
+    /// Open the files of the selected pod or container in a tab of the dock.
+    Files,
+    /// Ask, then open a shell on the selected node in a tab of the dock.
+    NodeShell,
     /// Show what the selected service account may do, in the Access view.
     CheckAccess,
     /// Ask for a number of replicas, then scale.
@@ -1121,6 +1181,8 @@ pub enum Command {
     /// Run the automation at this position of the tab's automations on
     /// the selected object.
     Automate(u16),
+    /// Pin the selected objects to the left menu, or take their pins off.
+    Pin(bool),
     /// Change the selected objects, after asking where that is called for.
     Do(Operation),
 }
@@ -1130,7 +1192,7 @@ impl Command {
     /// do whatever is typed or written in them. A read-only cluster has
     /// none of these.
     pub fn writes(self) -> bool {
-        matches!(self, Command::Shell | Command::Scale | Command::Automate(_) | Command::Do(_))
+        matches!(self, Command::Shell | Command::NodeShell | Command::Scale | Command::Automate(_) | Command::Do(_))
     }
 }
 
@@ -1151,6 +1213,18 @@ pub enum Ask {
     /// Send the edited YAML of the object in the side panel? Asked on a
     /// protected cluster only.
     Apply { ask: plancia_ui::confirm::Confirm },
+    /// Open a root shell on this node, through a privileged pod? Asked
+    /// on every cluster.
+    NodeShell { ask: plancia_ui::confirm::Confirm, node: String },
+    /// Copy these files of this computer into this directory of a
+    /// container, for the files tab of this number of the dock? Asked
+    /// where a name is already there, and on a protected cluster.
+    Upload {
+        ask: plancia_ui::confirm::Confirm,
+        dock: crate::dock::DockId,
+        dir: String,
+        sources: Vec<std::path::PathBuf>,
+    },
     /// Save the edited values of the Secret in the side panel? Asked on
     /// a protected cluster only.
     SaveSecret { ask: plancia_ui::confirm::Confirm },
@@ -1174,6 +1248,11 @@ pub enum AskEvent {
 /// How an operation on one object went: the sentence of what was done, or
 /// of why it could not be.
 pub type Outcome = (Target, Result<String, String>);
+
+/// The row of a menu that pins what is selected, and the one that takes
+/// the pins off.
+pub const PIN: &str = "Pin";
+pub const UNPIN: &str = "Unpin";
 
 /// The context menu of the list while it is open.
 #[derive(Debug, Clone, PartialEq)]
@@ -1231,10 +1310,22 @@ pub enum Effect {
     /// Open a tab of the dock with this name on a shell in this container
     /// of this pod.
     OpenShell(String, ObjKey, String),
+    /// Open a tab of the dock with this name on the files of this
+    /// container of this pod.
+    OpenFiles(String, ObjKey, String),
+    /// Open a tab of the dock on a shell on this node.
+    NodeShell(String),
+    /// Start the upload that was asked about, in the files tab of this
+    /// number: these files into this directory.
+    Upload(crate::dock::DockId, String, Vec<std::path::PathBuf>),
     /// Change these objects in the cluster.
     Operate(Vec<Target>, Operation),
     /// Run the automation of this name on these objects.
     Automate(String, Vec<plancia_automation::Target>),
+    /// Pin these objects to the left menu, or take their pins off.
+    Pin(Vec<Target>, bool),
+    /// A row of the views menu was chosen with the keyboard.
+    View(ViewChoice),
 }
 
 /// Something the user did in the browser of a cluster tab, beyond what
@@ -1315,6 +1406,10 @@ pub enum Action {
     OpenLogs,
     /// Open a shell in the pod of the side panel in the dock.
     OpenShell,
+    /// Open the files of the pod of the side panel in the dock.
+    OpenFiles,
+    /// Ask, then open a shell on the node of the side panel in the dock.
+    OpenNodeShell,
     /// Forward a local port to this port of the pod or Service in the
     /// side panel.
     Forward(u16),
@@ -1334,6 +1429,9 @@ pub enum Action {
     HoverToast(u64, bool),
     /// Copy this text (a label, an annotation).
     Copy(String),
+    /// Pin the object in the side panel to the left menu, or take its
+    /// pin off.
+    Pin,
 }
 
 #[derive(Debug)]
@@ -1394,6 +1492,20 @@ pub struct Browser {
     chosen: HashMap<Section, ResourceKind>,
     /// Printer columns of the custom kinds opened so far.
     printer: HashMap<ResourceKind, Vec<PrinterColumn>>,
+    /// The saved views this cluster has, its own first; `true` marks a
+    /// view of every cluster. The app keeps them in step with the
+    /// settings.
+    pub views: Vec<(bool, plancia_core::SavedView)>,
+    /// The views menu while it is open: the row the keyboard is on.
+    pub views_menu: Option<Option<usize>>,
+    /// The view the list on screen was arranged by.
+    pub applied: Option<ViewRef>,
+    /// What the list of this kind is to be sorted by as soon as it
+    /// opens: the sort of the view being applied.
+    view_sort: Option<(String, Option<plancia_core::SavedSort>)>,
+    /// The objects pinned in this cluster. The app keeps them in step
+    /// with the settings.
+    pub pins: Vec<plancia_core::Pin>,
 }
 
 impl Default for Browser {
@@ -1425,6 +1537,11 @@ impl Default for Browser {
             opening: None,
             chosen: HashMap::new(),
             printer: HashMap::new(),
+            views: Vec::new(),
+            views_menu: None,
+            applied: None,
+            view_sort: None,
+            pins: Vec::new(),
         }
     }
 }
@@ -1459,6 +1576,7 @@ impl Browser {
         self.context = None;
         self.ask = None;
         self.chooser = None;
+        self.views_menu = None;
         self.opening = None;
     }
 
@@ -1485,15 +1603,168 @@ impl Browser {
     pub fn open(&mut self, section: Section, kind: ResourceKind) -> Effect {
         self.leave();
         self.chosen.insert(section, kind.clone());
+        // A view goes with the list of its kind: on another kind's list
+        // none is applied.
+        let id = kind.id();
+        if self.applied.as_ref().is_some_and(|applied| applied.kind != id) {
+            self.applied = None;
+        }
+        if self.view_sort.as_ref().is_some_and(|(of, _)| *of != id) {
+            self.view_sort = None;
+        }
         let (Some(store), Api::Loaded(catalog)) = (&self.store, &self.api) else { return Effect::None };
         if kind.custom && !self.printer.contains_key(&kind) {
             self.opening = Some(kind.clone());
             return Effect::LoadColumns(kind);
         }
         let printer = self.printer.get(&kind).map(Vec::as_slice).unwrap_or_default();
-        let layout = self.layouts.get(&kind.id()).cloned().unwrap_or_default();
-        self.list = Some(List::open(store, catalog, kind, &self.namespaces, printer, &self.filter, &layout));
+        let layout = self.layouts.get(&id).cloned().unwrap_or_default();
+        let mut list = List::open(store, catalog, kind, &self.namespaces, printer, &self.filter, &layout);
+        if let Some((_, sort)) = self.view_sort.take() {
+            list.sort_as(sort.as_ref());
+        }
+        self.list = Some(list);
         Effect::ListOpened
+    }
+
+    /// The saved views of the kind on screen, as the menu lists them.
+    pub fn views_here(&self) -> impl Iterator<Item = (ViewRef, &plancia_core::SavedView)> {
+        let kind = self.list.as_ref().map(|list| list.kind.id());
+        self.views
+            .iter()
+            .filter(move |(_, view)| Some(&view.kind) == kind.as_ref())
+            .map(|(global, view)| (ViewRef { global: *global, kind: view.kind.clone(), name: view.name.clone() }, view))
+    }
+
+    /// The view the list on screen was arranged by, if it is still kept.
+    pub fn applied_view(&self) -> Option<(ViewRef, &plancia_core::SavedView)> {
+        let applied = self.applied.as_ref()?;
+        self.views_here().find(|(view, _)| view == applied)
+    }
+
+    /// The list on screen as a view would keep it, without a name: its
+    /// kind, the namespaces chosen (for a kind that has namespaces), the
+    /// filter, the columns and the sort.
+    pub fn capture_view(&self) -> Option<plancia_core::SavedView> {
+        let list = self.list.as_ref()?;
+        let id = list.kind.id();
+        let sort = list.sort.and_then(|sort| {
+            let column = list.view.columns.get(sort.column)?.title.clone();
+            Some(plancia_core::SavedSort { column, descending: sort.descending })
+        });
+        Some(plancia_core::SavedView {
+            name: String::new(),
+            namespaces: if list.kind.namespaced { self.namespaces.iter().cloned().collect() } else { Vec::new() },
+            filter: self.filter.trim().to_string(),
+            columns: self.layouts.get(&id).map(ColumnLayout::to_settings).unwrap_or_default(),
+            sort,
+            kind: id,
+        })
+    }
+
+    /// Whether the list on screen is no longer as the applied view says.
+    /// `existing` are the namespaces of the cluster, when they are known:
+    /// a namespace of the view that the cluster does not have was left
+    /// out when the view was applied, and is no difference. Neither is a
+    /// sort by a column the list does not have.
+    pub fn view_modified(&self, existing: Option<&[String]>) -> bool {
+        let (Some((_, view)), Some(now), Some(list)) = (self.applied_view(), self.capture_view(), &self.list) else {
+            return false;
+        };
+        let mut wanted = view.clone();
+        if !list.kind.namespaced {
+            wanted.namespaces.clear();
+        } else if let Some(existing) = existing {
+            wanted.namespaces = view.namespaces_in(existing).0;
+        }
+        // The list keeps its namespaces in order.
+        wanted.namespaces.sort();
+        let sorts = wanted.sort.as_ref().is_none_or(|sort| list.view.columns.iter().any(|c| c.title == sort.column));
+        if !sorts {
+            wanted.sort.clone_from(&now.sort);
+        }
+        !wanted.same_arrangement(&now)
+    }
+
+    /// Arrange the list of `kind` as `view` says and show it: the
+    /// namespaces, the filter, the columns and the sort in one step.
+    /// `existing` are the namespaces of the cluster, when they are known:
+    /// the ones of the view that are not among them are left out, and
+    /// the sentence returned says which.
+    pub fn apply_view(
+        &mut self,
+        section: Section,
+        kind: ResourceKind,
+        global: bool,
+        view: &plancia_core::SavedView,
+        existing: Option<&[String]>,
+    ) -> (Effect, Option<String>) {
+        let mut note = None;
+        if kind.namespaced {
+            let (kept, missing) = match existing {
+                Some(existing) => view.namespaces_in(existing),
+                None => (view.namespaces.clone(), Vec::new()),
+            };
+            if !missing.is_empty() {
+                let names = missing.join(", ");
+                let shown = if kept.is_empty() { "all namespaces" } else { "the others" };
+                note = Some(match missing.len() {
+                    1 => format!("This cluster has no namespace {names}: the view shows {shown}"),
+                    _ => format!("This cluster does not have the namespaces {names}: the view shows {shown}"),
+                });
+            }
+            self.namespaces = kept.into_iter().collect();
+        }
+        self.filter.clone_from(&view.filter);
+        let id = kind.id();
+        self.layouts.insert(id.clone(), ColumnLayout::from_settings(&view.columns));
+        // The namespaces and the columns are what the settings keep.
+        self.unsaved = true;
+        self.view_sort = Some((id.clone(), view.sort.clone()));
+        self.applied = Some(ViewRef { global, kind: id, name: view.name.clone() });
+        (self.open(section, kind), note)
+    }
+
+    /// The rows of the views menu: the saved views of the kind on
+    /// screen, the applied one checked, then what can be done with the
+    /// list as it is and with the applied view.
+    pub fn view_menu_items(&self, existing: Option<&[String]>) -> Vec<plancia_ui::menu::MenuItem<ViewChoice>> {
+        use plancia_ui::Icon;
+        use plancia_ui::menu::MenuItem;
+        let mut items: Vec<MenuItem<ViewChoice>> = self
+            .views_here()
+            .map(|(view, _)| {
+                let checked = self.applied.as_ref() == Some(&view);
+                let everywhere = view.global.then_some(EVERY_CLUSTER);
+                MenuItem::checked(view.name.clone(), checked, ViewChoice::Apply(view)).with_shortcut(everywhere)
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(MenuItem::disabled(NO_VIEWS));
+        }
+        items.push(MenuItem::Separator);
+        // What acts on the applied view is always there, and disabled
+        // while no view is applied; Save changes also while the list is
+        // as the view says.
+        let applied = self.applied_view().map(|(view, _)| view);
+        let when = |enabled: bool, label: &str, choice: ViewChoice| match enabled {
+            true => MenuItem::action(label, choice),
+            false => MenuItem::disabled(label),
+        };
+        let global = applied.as_ref().is_some_and(|view| view.global);
+        items.push(when(self.view_modified(existing), SAVE_VIEW, ViewChoice::Update).with_icon(Some(Icon::Save)));
+        items.push(MenuItem::action(SAVE_VIEW_AS, ViewChoice::SaveAs).with_icon(Some(Icon::Plus)));
+        items.push(when(applied.is_some(), RENAME_VIEW, ViewChoice::Rename).with_icon(Some(Icon::Pencil)));
+        items.push(when(applied.is_some(), VIEW_EVERYWHERE, ViewChoice::Global(!global)).check(global));
+        items.push(MenuItem::Separator);
+        items
+            .push(when(applied.is_some(), DELETE_VIEW, ViewChoice::Delete).with_icon(Some(Icon::Trash2)).destructive());
+        items
+    }
+
+    /// Whether this object is pinned to the left menu.
+    pub fn is_pinned(&self, kind: &ResourceKind, key: &ObjKey) -> bool {
+        self.pins.iter().any(|pin| pin.is(&kind.group, &kind.kind, key.namespace.as_deref(), &key.name))
     }
 
     /// The printer columns of a custom kind arrived (empty when they could
@@ -1592,6 +1863,8 @@ impl Browser {
                 | Action::YamlScrolled(_)
                 | Action::OpenLogs
                 | Action::OpenShell
+                | Action::OpenFiles
+                | Action::OpenNodeShell
                 | Action::Woke
                 | Action::Refresh
                 | Action::DismissToast(_)
@@ -1653,6 +1926,7 @@ impl Browser {
                     }
                     list.current = Some(key);
                     self.focus_want = Some(FocusWant::TableByPointer);
+                    self.views_menu = None;
                     self.context = Some(ContextMenu { at: self.pointer, highlighted: None });
                 }
                 self.sync_detail(now)
@@ -1702,6 +1976,7 @@ impl Browser {
             Action::Chooser(open) => {
                 self.chooser = open.then_some(None);
                 self.context = None;
+                self.views_menu = None;
                 Effect::None
             }
             Action::ToggleColumn(column) => {
@@ -1789,6 +2064,18 @@ impl Browser {
                 Some((title, pod, container)) => Effect::OpenShell(title, pod, container),
                 None => Effect::None,
             },
+            Action::OpenFiles => match self.detail.as_ref().and_then(Detail::shell_tab) {
+                Some((title, pod, container)) => Effect::OpenFiles(title, pod, container),
+                None => Effect::None,
+            },
+            Action::OpenNodeShell if self.protect.read_only => self.refuse("No shell was opened", now),
+            Action::OpenNodeShell => match self.detail.as_ref().filter(|detail| detail.is_node()) {
+                Some(detail) => {
+                    let node = detail.key.name.clone();
+                    self.ask_node_shell(node)
+                }
+                None => Effect::None,
+            },
             Action::Reveal(revealed) => {
                 if let Some(detail) = &mut self.detail {
                     detail.revealed = revealed;
@@ -1836,6 +2123,13 @@ impl Browser {
                 Effect::None
             }
             Action::Copy(text) => self.copy(&text.clone(), text, now),
+            Action::Pin => match &self.detail {
+                Some(detail) => {
+                    let pinned = self.is_pinned(&detail.kind, &detail.key);
+                    Effect::Pin(vec![Target { kind: detail.kind.clone(), key: detail.key.clone() }], !pinned)
+                }
+                None => Effect::None,
+            },
         }
     }
 
@@ -2206,6 +2500,13 @@ impl Browser {
         if targets.is_empty() {
             return items;
         }
+        // Pinning keeps the objects at hand in the left menu. It changes
+        // nothing in the cluster, so a read-only cluster has it too.
+        let pinned = targets.iter().all(|target| self.is_pinned(&target.kind, &target.key));
+        items.push(match pinned {
+            true => MenuItem::action(UNPIN, Command::Pin(false)).with_icon(crate::icons::unpin()),
+            false => MenuItem::action(PIN, Command::Pin(true)).with_icon(Some(Icon::Pin)),
+        });
         items.push(MenuItem::Separator);
         let has_logs = self
             .list
@@ -2217,6 +2518,14 @@ impl Browser {
         let is_pod = self.list.as_ref().is_some_and(|list| list.only_selected().is_some_and(|l| l.kind.is("", "Pod")));
         if is_pod && has_logs {
             items.push(MenuItem::action("Shell", Command::Shell).with_icon(Icon::by_name("terminal")));
+            items.push(MenuItem::action("Files", Command::Files).with_icon(Some(crate::files_view::tab_icon())));
+        }
+        let is_node =
+            self.list.as_ref().is_some_and(|list| list.only_selected().is_some_and(|l| l.kind.is("", "Node")));
+        if is_node {
+            items.push(
+                MenuItem::action("Shell on node\u{2026}", Command::NodeShell).with_icon(Icon::by_name("terminal")),
+            );
         }
         if let [only] = targets.as_slice()
             && only.kind.is("", "ServiceAccount")
@@ -2296,9 +2605,72 @@ impl Browser {
         self.protect.is_protected()
             && match &self.ask {
                 Some(Ask::Confirm { operation, .. }) => matches!(operation, Operation::Delete | Operation::Drain),
-                Some(Ask::Apply { .. } | Ask::SaveSecret { .. }) => true,
-                Some(Ask::Scale { .. } | Ask::DiscardSecret { .. }) | None => false,
+                // A root shell on a node can change anything on it.
+                Some(Ask::Apply { .. } | Ask::SaveSecret { .. } | Ask::NodeShell { .. }) => true,
+                Some(Ask::Scale { .. } | Ask::DiscardSecret { .. } | Ask::Upload { .. }) | None => false,
             }
+    }
+
+    /// Ask before a shell is opened on `node`: it is root there, and it
+    /// starts a privileged pod.
+    fn ask_node_shell(&mut self, node: String) -> Effect {
+        let ask = plancia_ui::confirm::Confirm {
+            title: format!("Open a shell on node {node}?"),
+            namespace: None,
+            cluster: self.context_name.clone(),
+            sentence: "The shell is root on the node and can change anything on it. It runs through a privileged \
+                       pod that Plancia starts on the node and deletes when the shell ends."
+                .to_string(),
+            objects: vec![node.clone()],
+            action: "Open root shell".to_string(),
+            destructive: false,
+        };
+        self.ask = Some(Ask::NodeShell { ask, node });
+        Effect::None
+    }
+
+    /// Files of this computer were chosen to be copied into `dir` of a
+    /// container, for the files tab `dock`. Where names are already
+    /// there (`replaced`), and on a protected cluster, a question is put
+    /// first; else the upload starts at once.
+    pub fn ask_upload(
+        &mut self,
+        dock: crate::dock::DockId,
+        place: &plancia_core::files::Place,
+        dir: String,
+        sources: Vec<std::path::PathBuf>,
+        replaced: &[String],
+        now: i64,
+    ) -> Effect {
+        if self.protect.read_only {
+            return self.refuse("Nothing was uploaded", now);
+        }
+        if replaced.is_empty() && !self.protect.is_protected() {
+            return Effect::Upload(dock, dir, sources);
+        }
+        let names: Vec<String> =
+            sources.iter().filter_map(|source| plancia_core::files::tar::carried_name(source)).collect();
+        let what = match names.as_slice() {
+            [only] => only.clone(),
+            several => format!("{} items", several.len()),
+        };
+        let sentence = match replaced {
+            [] => format!("They are copied into container {} of pod {}.", place.container, place.pod.name),
+            [only] => format!("{only} is already there and is replaced."),
+            several => format!("{} of them are already there and are replaced: {}.", several.len(), several.join(", ")),
+        };
+        let ask = plancia_ui::confirm::Confirm {
+            title: format!("Upload {what} to {dir}?"),
+            namespace: place.pod.namespace.clone(),
+            cluster: self.context_name.clone(),
+            sentence,
+            objects: names,
+            action: if replaced.is_empty() { "Upload".to_string() } else { "Upload and replace".to_string() },
+            // Not the bin of a delete: the button says what it does.
+            destructive: false,
+        };
+        self.ask = Some(Ask::Upload { ask, dock, dir, sources });
+        Effect::None
     }
 
     /// Say that the cluster is read-only and that `what` was not done.
@@ -2353,6 +2725,8 @@ impl Browser {
             }
             (AskEvent::Confirm, Some(Ask::Confirm { operation, targets, .. })) => Effect::Operate(targets, operation),
             (AskEvent::Confirm, Some(Ask::Apply { .. })) => self.send_yaml(false),
+            (AskEvent::Confirm, Some(Ask::NodeShell { node, .. })) => Effect::NodeShell(node),
+            (AskEvent::Confirm, Some(Ask::Upload { dock, dir, sources, .. })) => Effect::Upload(dock, dir, sources),
             (AskEvent::Confirm, Some(Ask::SaveSecret { .. })) => self.send_secret(),
             (AskEvent::Confirm, Some(Ask::DiscardSecret { .. })) => {
                 self.drop_secret_edit();
@@ -2793,7 +3167,7 @@ impl Browser {
         // A key or the command palette may ask for what the menu disables.
         if self.protect.read_only && command.writes() {
             let what = match command {
-                Command::Shell => "No shell was opened".to_string(),
+                Command::Shell | Command::NodeShell => "No shell was opened".to_string(),
                 Command::Automate(_) => "The automation was not run".to_string(),
                 Command::Scale => "Not scaled".to_string(),
                 Command::Do(operation) => format!("{} was not done", operation.verb()),
@@ -2833,6 +3207,26 @@ impl Browser {
                 };
                 let title = crate::dock::title(&line.key.name, Some(&container), containers.len());
                 Effect::OpenShell(title, line.key.clone(), container)
+            }
+            Command::Files => {
+                let Some(line) = list.only_selected().filter(|line| line.kind.is("", "Pod")) else {
+                    return Effect::None;
+                };
+                let containers = plancia_core::relation::containers(line.object);
+                let first = containers.iter().find(|container| !container.init).or(containers.first());
+                let Some(container) = line.container.map(str::to_string).or(first.map(|c| c.name.clone())) else {
+                    return Effect::None;
+                };
+                let title = crate::dock::title(&line.key.name, Some(&container), containers.len());
+                Effect::OpenFiles(title, line.key.clone(), container)
+            }
+            Command::NodeShell => {
+                let Some(node) =
+                    list.only_selected().filter(|line| line.kind.is("", "Node")).map(|line| line.key.name.clone())
+                else {
+                    return Effect::None;
+                };
+                self.ask_node_shell(node)
             }
             Command::Automate(at) => match (self.recipes.get(at as usize), self.automation_targets()) {
                 (Some(recipe), targets) if recipe.applies_to_all(&targets) => {
@@ -2878,6 +3272,10 @@ impl Browser {
                 Some(command) => self.copy("the kubectl command", command, now),
                 None => Effect::None,
             },
+            Command::Pin(pin) => match self.targets() {
+                targets if targets.is_empty() => Effect::None,
+                targets => Effect::Pin(targets, pin),
+            },
         }
     }
 
@@ -2895,6 +3293,14 @@ impl Browser {
             self.picker.update(picker::Event::Open, &self.namespace_names, &mut self.namespaces);
             return Effect::FocusPicker;
         }
+        // Ctrl+Shift+B opens the saved views of the list, or closes them.
+        if modifiers.command() && modifiers.shift() && matches!(key.as_ref(), Key::Character("b" | "B")) {
+            let open = self.views_menu.is_none() && self.list.is_some();
+            self.close_popups();
+            self.views_menu = open.then_some(None);
+            self.focus_want = Some(FocusWant::Header);
+            return Effect::None;
+        }
         // The slash, or Ctrl+F, goes to the filter of the list.
         if !self.popup_open() && self.list.is_some() && is_filter_key(&key, modifiers) {
             self.focus_want = Some(FocusWant::Header);
@@ -2909,6 +3315,34 @@ impl Browser {
             };
             self.picker.update(event, &self.namespace_names, &mut self.namespaces);
             return Effect::None;
+        }
+        if let Some(highlighted) = self.views_menu {
+            use plancia_ui::menu::{MenuKey, MenuOutcome, handle_key};
+            let menu_key = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => MenuKey::Down,
+                Key::Named(Named::ArrowUp) => MenuKey::Up,
+                Key::Named(Named::Home) => MenuKey::Home,
+                Key::Named(Named::End) => MenuKey::End,
+                Key::Named(Named::Enter) => MenuKey::Enter,
+                Key::Named(Named::Escape) => MenuKey::Escape,
+                _ => return Effect::None,
+            };
+            let mut highlighted = highlighted;
+            let existing = Some(names.as_slice()).filter(|names| !names.is_empty());
+            return match handle_key(&mut highlighted, &self.view_menu_items(existing), menu_key) {
+                MenuOutcome::Moved => {
+                    self.views_menu = Some(highlighted);
+                    Effect::None
+                }
+                MenuOutcome::Run(choice) => {
+                    self.views_menu = None;
+                    Effect::View(choice)
+                }
+                MenuOutcome::Close => {
+                    self.views_menu = None;
+                    Effect::None
+                }
+            };
         }
         if let Some(highlighted) = self.chooser {
             use plancia_ui::menu::{MenuKey, MenuOutcome, handle_key};
@@ -2999,7 +3433,7 @@ impl Browser {
     /// Whether a pop-up of the view is open: the namespace list, the
     /// column chooser or the menu of a row. It has the keys while it is.
     pub fn popup_open(&self) -> bool {
-        self.picker.open || self.chooser.is_some() || self.context.is_some()
+        self.picker.open || self.chooser.is_some() || self.context.is_some() || self.views_menu.is_some()
     }
 
     /// Close every pop-up of the view, e.g. before a shortcut of the app
@@ -3010,6 +3444,7 @@ impl Browser {
         }
         self.chooser = None;
         self.context = None;
+        self.views_menu = None;
     }
 
     /// Whether [`Action::Key`] is for this key: a pop-up is open, or it is
@@ -3020,6 +3455,7 @@ impl Browser {
         let chord = modifiers.command() && modifiers.shift();
         match key.as_ref() {
             Key::Character("n" | "N") if chord => true,
+            Key::Character("b" | "B") if chord => self.list.is_some(),
             Key::Character("[" | "{" | "]" | "}") if chord => {
                 self.detail.as_ref().is_some_and(|detail| detail.tab == DetailTab::Yaml)
             }

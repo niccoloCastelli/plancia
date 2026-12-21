@@ -2,9 +2,31 @@
 
 ## Unreleased
 
+- Create resource is a tab of the dock under the page, beside the logs
+  and shells, instead of a dialog over the window: the cluster stays in
+  reach while you write, and another object's YAML can be edited at the
+  same time. The tab closes as any tab of the dock and asks before it
+  drops a text that was typed in.
+- A Secret's keys are checked as they are typed, and Save stays off until
+  every key is right and something has changed.
+- The result of Validate is green only when everything would be created;
+  when objects that exist would be updated it says so in the info look.
+
+## 1.2.0
+
+- Saved views: a list as it was arranged (namespaces, filter, columns
+  with their order, widths and sort) is kept under a name from the Views
+  button of its header and applied in one step, from there, from the
+  Views group of the left menu or from the command palette. The button
+  says when the list no longer matches the view; Save changes updates
+  it. A view belongs to its cluster or, with In every cluster, to all of
+  them; namespaces a cluster does not have are left out there.
+- Pinned resources: Pin, in the menu of a row and in the side panel (of
+  a Helm release too), keeps one object in the Pinned group of the left
+  menu, with its namespace and how it stands. A press opens it. An
+  object that is gone stays, marked missing, until the pin is taken off.
 - Create resource (Cluster menu, the + of a list's header, the command
-  palette, Ctrl+N): a YAML editor that starts from a template, in a tab
-  of the dock, so the cluster stays in reach while you write. There are
+  palette, Ctrl+N): a YAML editor that starts from a template. There are
   starter templates for the common kinds, filled with the namespace of
   the view, and the text can be kept as a template of your own. A .yaml,
   .yml or .json file dropped on the window, or opened from the dialog,
@@ -45,6 +67,18 @@
 - The side panel of a Service says which Ingresses and routes reach it,
   with host and path (Reached by, in place of the Ingresses and routes
   of its Related section); that of an Ingress or a route shows its path.
+- Files of a container: Files, in the menu and the side panel of a pod,
+  opens a tab of the dock that lists a directory of the container, with
+  sizes, permissions and dates. Directories and whole files are copied to
+  this computer, files and folders of this computer are copied into the
+  container, and a small text file can be looked at in place. Copies show
+  their progress and can be cancelled. It works the way `kubectl cp`
+  does, with the `ls` and `tar` of the image.
+- Shell on node, in the menu and the side panel of a node: a root shell
+  on the node in the dock, through a privileged pod that is deleted when
+  the shell ends. Its image and namespace are in the Settings.
+- Uploads and node shells are off on a read-only cluster; on a protected
+  one an upload asks first and a node shell asks for the cluster's name.
 
 ## 1.1.0
 

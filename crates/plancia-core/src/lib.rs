@@ -24,6 +24,8 @@
 //!   the API server's own answer to one question (an access review).
 //! - [`exec`] runs a command in a container with a terminal attached.
 //! - [`forward`] carries a local port to a port of a pod.
+//! - [`files`] lists the files of a container and copies them out and in,
+//!   as `kubectl cp` does; [`node_shell`] is the pod of a shell on a node.
 //! - [`gate`] is what every change asks first: a cluster the user made
 //!   read-only refuses them all in one place.
 //! - [`logs`] reads container logs, line by line.
@@ -43,6 +45,8 @@
 //! - [`schema`] reads the fields of a kind from the cluster's OpenAPI
 //!   documents, and [`assist`] uses them to check YAML being edited and
 //!   to offer the fields that fit at a place.
+//! - [`views`] is what a person keeps at hand in a cluster: saved views
+//!   (a list as it was arranged, under a name) and pinned objects.
 //! - [`object`], [`path`] and [`yaml`] are helpers over dynamic objects:
 //!   identity and summary, printer-column paths, YAML rendering.
 //!
@@ -58,6 +62,7 @@ pub mod create;
 pub mod discovery;
 pub mod exec;
 pub mod facts;
+pub mod files;
 pub mod flux;
 pub mod forward;
 pub mod gate;
@@ -65,6 +70,7 @@ pub mod gateway;
 pub mod kubeconfig;
 pub mod logs;
 pub mod metrics;
+pub mod node_shell;
 pub mod object;
 pub mod ops;
 pub mod path;
@@ -81,6 +87,7 @@ pub mod status;
 pub mod store;
 pub mod traffic;
 pub mod view;
+pub mod views;
 pub mod yaml;
 
 pub use catalog::{Catalog, ClusterEntry, ConnectionState, display_path};
@@ -89,8 +96,8 @@ pub use session::{
     ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ObjectEvent, ServerVersion, SessionError,
 };
 pub use settings::{
-    ClusterForwards, ClusterGuard, ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings,
-    ThemeChoice, TitleBar,
+    ClusterForwards, ClusterGuard, ClusterNames, ClusterNamespaces, ClusterPins, ClusterViews, ColumnSettings,
+    Favourite, Logins, Settings, ThemeChoice, TitleBar,
 };
 
 pub use discovery::{ApiCatalog, ResourceKind};
@@ -106,3 +113,4 @@ pub use relation::{ChildIndex, Container, Relation, Rollup};
 pub use schema::Schema;
 pub use store::{Query, ResourceStore, Scope, StoreOptions, Update, WatchHandle, WatchInfo, WatchStatus};
 pub use view::{CellValue, ColumnDef, Level, ListView, PrinterColumn, Size};
+pub use views::{Pin, SavedSort, SavedView};
