@@ -36,6 +36,9 @@
 //!   Secret's data and builds the patch that saves an edit of it.
 //! - [`status`] works out the state of a cluster from its objects:
 //!   capacity, problems, top consumers.
+//! - [`traffic`] works out how traffic reaches pods: every Ingress and
+//!   route, the Services it sends to, their endpoints, and where that chain
+//!   is broken.
 //! - [`slim`] names what the store keeps of the kinds that come in thousands.
 //! - [`schema`] reads the fields of a kind from the cluster's OpenAPI
 //!   documents, and [`assist`] uses them to check YAML being edited and
@@ -76,6 +79,7 @@ pub mod settings;
 pub mod slim;
 pub mod status;
 pub mod store;
+pub mod traffic;
 pub mod view;
 pub mod yaml;
 

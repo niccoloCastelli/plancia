@@ -156,6 +156,8 @@ pub struct ClusterTab {
     /// What was asked for while the values of a Secret were being edited
     /// with unsaved changes: it goes ahead if they are discarded.
     after_discard: Option<Box<Message>>,
+    /// The paths of the Traffic paths view, while it is on screen.
+    pub traffic: Option<crate::traffic::Traffic>,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// What every change to the cluster asks first: shut while the
@@ -320,6 +322,8 @@ pub enum Message {
     /// Something the user did in the Access view, or what the cluster
     /// answered to it.
     Access(TabId, crate::access::Event),
+    /// Something the user did in the Traffic paths view.
+    Traffic(TabId, crate::traffic::Event),
     /// The events about the object in the side panel.
     EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
@@ -769,6 +773,9 @@ impl App {
             if let Some(overview) = &mut tab.overview {
                 overview.show_namespaces(&tab.browser.namespaces, now);
             }
+            if let Some(traffic) = &mut tab.traffic {
+                traffic.show_namespaces(&tab.browser.namespaces);
+            }
             // The Argo CD section that was kept to follow what it asked
             // for goes once that ended and was read.
             if tab.section != Section::ArgoCd && tab.argo.as_ref().is_some_and(|argo| !argo.is_busy()) {
@@ -1138,6 +1145,9 @@ impl App {
                 if let Some(argo) = &mut tab.argo {
                     argo.apply(&updates, self.now);
                 }
+                if let Some(traffic) = &mut tab.traffic {
+                    traffic.apply(&updates);
+                }
                 if let Some(member) = self.fleet.as_mut().and_then(|fleet| fleet.members.get_mut(&id))
                     && member.connection == connection
                 {
@@ -1421,6 +1431,17 @@ impl App {
             }
             Message::Forwards(id, event) => self.update_forwards(id, event),
             Message::Access(id, event) => self.update_access(id, event),
+            Message::Traffic(id, event) => {
+                let Some(traffic) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.traffic.as_mut()) else {
+                    return Task::none();
+                };
+                // A line that stands for an object opens it, in the list
+                // of its kind with its side panel.
+                match traffic.update(event) {
+                    Some((group, kind, key)) => self.update(Message::OpenObject(id, group, kind, key)),
+                    None => Task::none(),
+                }
+            }
             Message::EventsLoaded(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.events_loaded(&kind, &key, result.map_err(|err| err.to_string()));
@@ -1808,6 +1829,7 @@ impl App {
             dock: crate::dock::Dock::default(),
             forwards,
             access: crate::access::Access::default(),
+            traffic: None,
             prometheus: Prometheus::Unknown,
             gate,
             create: None,
@@ -1965,6 +1987,7 @@ impl App {
         tab.overview = None;
         tab.helm = None;
         tab.argo = None;
+        tab.traffic = None;
         self.catalog.set_state(&tab.context, ConnectionState::Connecting);
 
         let (catalog, context, options, request) =
@@ -2063,6 +2086,15 @@ impl App {
                     tab.argo = None;
                 }
             }
+        }
+        // The Traffic paths view watches the entry points and what is
+        // behind them while it shows.
+        match (tab.section, &tab.browser.store, &tab.browser.api) {
+            (Section::TrafficPaths, Some(store), Api::Loaded(catalog)) if tab.traffic.is_none() => {
+                tab.traffic = Some(crate::traffic::Traffic::open(store, catalog, &tab.browser.namespaces));
+            }
+            (Section::TrafficPaths, ..) => {}
+            _ => tab.traffic = None,
         }
         match (tab.section, &tab.browser.store, &tab.browser.api) {
             (Section::Cluster, Some(store), Api::Loaded(catalog)) if tab.overview.is_none() => {

@@ -28,14 +28,14 @@ fn is_route(kind: &ResourceKind) -> bool {
 
 /// Whether a parent reference of a route is to a Gateway: that is what
 /// it is unless it says otherwise.
-fn refers_to_gateway(parent: &Value) -> bool {
+pub(crate) fn refers_to_gateway(parent: &Value) -> bool {
     parent["kind"].as_str().is_none_or(|kind| kind == "Gateway")
         && parent["group"].as_str().is_none_or(|group| group == GROUP)
 }
 
 /// The namespace a reference of `object` points into: the one it names,
 /// or the object's own.
-fn namespace_of<'a>(object: &'a DynamicObject, reference: &'a Value) -> &'a str {
+pub(crate) fn namespace_of<'a>(object: &'a DynamicObject, reference: &'a Value) -> &'a str {
     reference["namespace"]
         .as_str()
         .filter(|ns| !ns.is_empty())
@@ -187,7 +187,7 @@ pub fn listeners(gateway: &DynamicObject) -> Vec<Part> {
 }
 
 /// The protocol and port of a listener: `HTTPS 443`.
-fn port_of(listener: &Value) -> String {
+pub(crate) fn port_of(listener: &Value) -> String {
     let port = listener["port"].as_i64().map(|port| port.to_string()).unwrap_or_default();
     [listener["protocol"].as_str().unwrap_or_default(), port.as_str()].join(" ").trim().to_string()
 }

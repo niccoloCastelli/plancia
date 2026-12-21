@@ -366,6 +366,28 @@ An Application shows its source and destination, its resources, its last
 operation and its history, and can be synced (all or some resources,
 pruning, dry run), refreshed, stopped and rolled back.
 
+## Traffic paths
+
+**Traffic paths**, under Network in the left menu, shows how traffic
+reaches your pods. Every Ingress and every Gateway API route of the
+namespaces you chose is a line. Open it to see, for each host and path,
+the Service it sends to with its port, and open a Service to see the pods
+behind it and whether each is ready. A route also says which Gateway and
+listener it is attached to, and a host with TLS declared reads
+`https://`.
+
+What is broken is said on its line and on the closed line above it: a
+Service that does not exist, a port the Service does not have, a Service
+with no endpoints or with none ready, a selector that matches no pods, a
+route to a Service of another namespace that no ReferenceGrant allows.
+**Only problems** keeps the lines with something wrong, and the filter
+looks at names, hosts, paths and Services. A press on a line opens that
+object in its list, with its side panel. The view only reads.
+
+The list of Services has an **Endpoints** column that warns of a Service
+without endpoints. The side panel of a Service says which Ingresses and
+routes reach it, and that of an Ingress or a route shows its path.
+
 ## Flux, cert-manager, the Gateway API and autoscalers
 
 Each of these is a section of the left menu with a list for every kind,

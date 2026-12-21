@@ -284,6 +284,16 @@ removes a highlight or a saved search, `plus` adds a highlight, `x` closes
 the column and takes a filter off, `chevron-right` and `chevron-down` open
 and close the values of a field.
 
+### Traffic paths
+
+The Traffic paths entry of the Network group and its empty states use
+`split`, which no kind of that group has (it is also the icon of the
+routes, in the Gateway API group). The lines of the tree use the icons of
+their kinds: `door-open` an Ingress, `split` a route, `waypoints` a
+Service, `pod` a pod. The view needed no icon the set did not have; an
+icon of its own for the entry would have to be added to the design
+system first.
+
 ### Port forwards
 
 The Port forwards entry of the Network group and its empty state use

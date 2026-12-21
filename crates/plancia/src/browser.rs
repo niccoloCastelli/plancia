@@ -191,6 +191,9 @@ pub struct Detail {
     pub pods: Option<crate::pods::PodComb>,
     /// What the object owns, names and is used by.
     pub related: Related,
+    /// What traffic has to do with the object: who sends to a Service,
+    /// what an Ingress or a route sends to. `None` for other kinds.
+    pub traffic: Option<crate::traffic::Panel>,
     /// What the kind of the object has to say about it, in groups: when
     /// a certificate ends, what an autoscaler measures.
     pub facts: Vec<plancia_core::facts::Group>,
@@ -260,6 +263,7 @@ impl Detail {
             secret: None,
             pods: None,
             related: Related::default(),
+            traffic: None,
             facts: Vec::new(),
         }
     }
@@ -278,6 +282,9 @@ impl Detail {
         self.summarise(kind, object, now);
         self.facts = plancia_core::facts::facts(kind, object, now);
         self.related.show(object);
+        if let Some(traffic) = &mut self.traffic {
+            traffic.show(object);
+        }
         self.yaml.set_source(&yaml::to_yaml(object));
         if kind.is("", "Pod") {
             self.ports = plancia_core::forward::container_ports(object);
@@ -386,7 +393,13 @@ pub struct Row {
 /// or failing that the roll-up of its pods.
 pub fn row_status(view: &ListView, cells: &[CellValue]) -> Option<(Level, String)> {
     let rollup = view.rollup_column();
+    // What a Service's endpoints say counts when it is a warning; while
+    // they are fine the roll-up of its pods says more.
+    let endpoints = view.endpoints_column();
     let status = |(index, cell): (usize, &CellValue)| match cell {
+        CellValue::Status { level, .. } if Some(index) == endpoints && level.severity() < Level::Warning.severity() => {
+            None
+        }
         CellValue::Status { label, level } if Some(index) != rollup => Some((*level, label.clone())),
         _ => None,
     };
@@ -610,6 +623,10 @@ fn table_columns(view: &ListView, layout: &ColumnLayout, tree: bool) -> Vec<(usi
                 (None, _) if matches!(column.source, plancia_core::view::Source::Rollup) => {
                     ColumnWidth::Fixed(rollup_column())
                 }
+                // Room for "No manual endpoints".
+                (None, _) if matches!(column.source, plancia_core::view::Source::Endpoints) => {
+                    ColumnWidth::Fixed(status_column(true))
+                }
                 (None, Size::Medium) => ColumnWidth::Fill(2),
                 (None, Size::Large) => ColumnWidth::Fill(3),
                 // The name gets the most of what the fixed columns leave.
@@ -729,7 +746,7 @@ impl List {
             Some(&at) => {
                 // The roll-up is not read from the object: it stays until
                 // the next one is made.
-                if let Some(column) = self.view.rollup_column() {
+                for column in self.view.rollup_column().into_iter().chain(self.view.endpoints_column()) {
                     row.cells[column] = std::mem::replace(&mut self.rows[at].cells[column], CellValue::Empty);
                 }
                 if self.view.rollup_column().is_some() {
@@ -2028,6 +2045,10 @@ impl Browser {
         let mut detail = Detail::new(line.kind.clone(), line.key.clone(), tab);
         if let (Some(store), Api::Loaded(catalog)) = (&self.store, &self.api) {
             detail.related = Related::open(store, catalog, line.kind, line.key.namespace.as_deref());
+            if crate::traffic::Panel::applies(line.kind) {
+                let namespace = line.key.namespace.as_deref();
+                detail.traffic = Some(crate::traffic::Panel::open(store, catalog, line.kind, namespace));
+            }
         }
         detail.partial = list.is_partial(line.kind);
         detail.log_sources = list.log_sources(&line);
@@ -2043,6 +2064,9 @@ impl Browser {
             // Show what the list knows while the whole object is read.
             detail.summarise(line.kind, line.object, now);
             detail.related.show(line.object);
+            if let Some(traffic) = &mut detail.traffic {
+                traffic.show(line.object);
+            }
             Effect::Fetch(line.kind.clone(), line.key.clone())
         } else {
             detail.show(line.object, now);
@@ -3208,6 +3232,9 @@ impl Browser {
             // What the Related section of the side panel is made from.
             if let Some(detail) = &mut self.detail {
                 detail.related.apply(update);
+                if let Some(traffic) = &mut detail.traffic {
+                    traffic.apply(std::slice::from_ref(update));
+                }
             }
             if !list.apply(update) {
                 continue;

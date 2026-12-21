@@ -41,6 +41,10 @@ pub struct Relation {
     pub via: Via,
     /// Watched with the parent's list and rolled up into its rows.
     pub eager: bool,
+    /// Watched with the parent's list without being rolled up: the
+    /// EndpointSlices of a Service, which a column of its list is read
+    /// from.
+    pub listed: bool,
     /// Which of the objects that match are shown; all of them without it.
     pub filter: Option<fn(&DynamicObject) -> bool>,
     /// Finding the children reads more of the parent than its metadata,
@@ -114,6 +118,7 @@ impl Relation {
             kind,
             via,
             eager: false,
+            listed: false,
             filter: None,
             reads_spec: true,
             everywhere: None,
@@ -208,6 +213,11 @@ impl Relation {
         self
     }
 
+    const fn listed(mut self) -> Self {
+        self.listed = true;
+        self
+    }
+
     const fn only(mut self, filter: fn(&DynamicObject) -> bool) -> Self {
         self.filter = Some(filter);
         self
@@ -247,7 +257,8 @@ pub fn relations(kind: &ResourceKind) -> Vec<Relation> {
         ("", "Service") => vec![
             Relation::new("", "Pod", Via::Selector(service_selector)).eager(),
             Relation::new("discovery.k8s.io", "EndpointSlice", Via::Keys { parent: name, child: service_name_label })
-                .meta(),
+                .meta()
+                .listed(),
         ],
         ("networking.k8s.io", "Ingress") => vec![named("", "Service", ingress_services).eager()],
         (GATEWAY, "HTTPRoute" | "GRPCRoute" | "TCPRoute" | "TLSRoute" | "UDPRoute") => {
@@ -561,7 +572,7 @@ impl Selector {
 
 /// The selector of a Service: a map of labels. A Service without one
 /// selects nothing (its endpoints are managed by hand).
-fn service_selector(service: &DynamicObject) -> Option<Selector> {
+pub(crate) fn service_selector(service: &DynamicObject) -> Option<Selector> {
     let labels = Selector::labels_of(service.data.pointer("/spec/selector"));
     (!labels.is_empty()).then_some(Selector { labels, expressions: Vec::new() })
 }

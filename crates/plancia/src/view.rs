@@ -249,6 +249,7 @@ impl App {
             (Section::Automations, None) => self.automations_page(tab),
             (Section::PortForwards, None) => self.forwards_page(tab),
             (Section::Access, None) => self.access_page(tab),
+            (Section::TrafficPaths, None) => self.traffic_page(tab),
             (_, None) => self.browser_page(tab),
         });
         // What Argo CD was asked for is reported wherever the user went.

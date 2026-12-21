@@ -1008,6 +1008,12 @@ impl App {
         ];
         // What the kind has to say about the object, right after its
         // properties: one section for each group of facts.
+        // Who sends to a Service, what an Ingress or a route sends to:
+        // after what the kind says of itself, before the labels.
+        if let Some(traffic) = &panel.traffic {
+            let (title, body) = self.detail_traffic(id, traffic, room);
+            sections.insert(1, detail::section(t, title, body));
+        }
         for (at, group) in panel.facts.iter().enumerate() {
             sections.insert(1 + at, detail::section(t, &group.title, self.detail_facts(id, group, room)));
         }

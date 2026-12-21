@@ -70,6 +70,10 @@ pub const INSTALLABLE: &[(&str, &str, &str, &str, bool)] = &[
     ("rbac.authorization.k8s.io", "v1", "ClusterRole", "clusterroles", false),
     ("rbac.authorization.k8s.io", "v1", "RoleBinding", "rolebindings", true),
     ("rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", "clusterrolebindings", false),
+    // What every real cluster has and most tests do not need: the kinds
+    // traffic paths are read from.
+    ("networking.k8s.io", "v1", "Ingress", "ingresses", true),
+    ("discovery.k8s.io", "v1", "EndpointSlice", "endpointslices", true),
 ];
 
 /// Every kind the server knows, served or not.

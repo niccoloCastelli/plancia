@@ -41,6 +41,8 @@ mod shell;
 mod sidebar;
 mod startup;
 mod trace;
+mod traffic;
+mod traffic_view;
 mod tray;
 mod view;
 mod watch;
