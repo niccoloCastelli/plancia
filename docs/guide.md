@@ -229,7 +229,10 @@ cluster has Prometheus.
 ### Creating resources
 
 **Create resource** is in the Cluster menu, behind the + of a list's
-header, in the command palette, and on Ctrl+N. It opens an editor on a
+header, in the command palette, and on Ctrl+N. It opens as a tab of the
+dock under the page, beside the logs and shells, so the cluster stays in
+reach while you write: you can select rows, read the side panel and even
+edit another object's YAML at the same time. The tab has an editor on a
 starter template; the list beside it has one for each common kind
 (Deployment, StatefulSet, DaemonSet, Job, CronJob, Service, Ingress,
 ConfigMap, Secret, PersistentVolumeClaim, Namespace, ServiceAccount,
@@ -257,13 +260,15 @@ limited to, or `default` when that is not exactly one.
   in `~/.config/plancia/templates/`; it then shows under My templates,
   where the bin deletes it after asking. Write `{{namespace}}` where the
   namespace of the view should go.
-- Close and Escape close the dialog at once while its text is as the
-  template or the file left it. Once you have typed in it they ask first
-  ("Discard the text?"). Ctrl+S in the editor is Apply.
+- The tab closes as any tab of the dock (its x, Ctrl+W). While its text is
+  as the template or the file left it, it closes at once; once you have
+  typed in it, it asks first ("Discard the text?"). Escape never closes
+  it. Ctrl+S in the editor is Apply.
 - Your own templates are listed above the starters, each with the icon of
   the kind of its first object.
-- The dialog is never larger than the window: in a small window it takes
-  what there is and the editor gives way.
+- The dock's edge, its collapse and its maximise button give the editor
+  more or less room; **Open** on a line of results shows the object in the
+  page above and leaves the tab where it is.
 - On a protected cluster Apply asks for the cluster's name. On a read-only
   one nothing is created: the +, the menu row and the command are off and
   say why.

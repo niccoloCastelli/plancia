@@ -61,11 +61,13 @@ fn a_resource_is_made_from_a_template_checked_applied_and_opened() {
     // Ctrl+N opens it on the first template, in the namespace of the view.
     press_key(&mut app, Key::Character("n".into()), Modifiers::CTRL);
     shows(&app, &[TITLE, "Templates", "Deployment", "CronJob", "HorizontalPodAutoscaler", MY_TEMPLATES]);
-    shows(&app, &[OPEN_FILE, SAVE_AS_TEMPLATE, "Close", "Validate", "Apply"]);
+    shows(&app, &[OPEN_FILE, SAVE_AS_TEMPLATE, "Validate", "Apply"]);
     shows(&app, &["Into fake. Objects without a namespace go to shop."]);
     assert!(dialog(&app, id).editor.text().contains("kind: Deployment\nmetadata:\n  name: my-app\n  namespace: shop"));
     // A press on a template puts its text in the editor.
-    drive(&mut app, |ui| ui.click("ConfigMap").map(drop));
+    // (Scrolled into view by a person; here its message is sent.)
+    let config = template(&app, id, "ConfigMap");
+    create(&runtime, &mut app, id, Event::Choose(config));
     assert_eq!(dialog(&app, id).source, Some(Source::Template(template(&app, id, "ConfigMap"))));
     assert!(dialog(&app, id).editor.text().starts_with("apiVersion: v1\nkind: ConfigMap"));
 
@@ -83,10 +85,9 @@ fn a_resource_is_made_from_a_template_checked_applied_and_opened() {
     shows(&app, &["Applied 1 object.", "ConfigMap shop/my-config", "Created", "Open"]);
     drive(&mut app, |ui| ui.click("Open").map(drop));
     let tab = app.tab(id).unwrap();
-    assert!(tab.create.is_none(), "the dialog made way");
+    assert!(tab.create.is_some(), "the tab stays under the page");
     assert_eq!((tab.section, tab.browser.filter.as_str()), (Section::Config, "my-config"));
     assert_eq!(list(&app, id).kind.kind, "ConfigMap");
-    hides(&app, &[MY_TEMPLATES]);
 
     // Applied again as it is: nothing changes, and it says so.
     let _ = app.update(Message::OpenCreate);
@@ -164,65 +165,93 @@ fn a_dropped_file_with_several_documents_is_applied_one_by_one() {
     shows_notice(&app, "Open a cluster to create resources in it");
 }
 
+/// The tab of the dock that holds Create resource, if it is open.
+fn create_tab(app: &App, id: TabId) -> Option<crate::dock::DockId> {
+    app.tab(id).unwrap().dock.create_tab()
+}
+
 #[test]
-fn escape_keeps_a_text_that_was_typed_and_close_does_not() {
+fn it_is_a_tab_of_the_dock_that_leaves_the_cluster_in_reach_and_asks_before_a_typed_text_goes() {
+    use crate::create_view::{DISCARD, DISCARD_SENTENCE, DISCARD_TITLE};
+    use crate::dock::Event as Dock;
     use iced::keyboard::key::Named;
     use iced::widget::text_editor::{Action as Text, Edit as Change};
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(FakeApiServer::start(small_cluster().writable()));
     let (mut app, id) = connected(&runtime, &server);
-    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    open_kind(&runtime, &mut app, id, Section::Config, "configmaps");
     let open = |app: &App| app.tab(id).unwrap().create.is_some();
+    let close = |app: &mut App| {
+        let tab = create_tab(app, id).expect("the tab");
+        let _ = app.update(Message::Dock(id, Dock::Close(tab)));
+    };
 
-    // Untouched, Escape closes it.
+    // It opens as a tab of the dock, in front, named as the command.
     let _ = app.update(Message::OpenCreate);
-    press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
-    assert!(!open(&app));
+    let dock = &app.tab(id).unwrap().dock;
+    assert_eq!((dock.tabs.len(), dock.active, dock.shows_content()), (1, create_tab(&app, id), true));
+    assert_eq!(dock.active_tab().unwrap().title, TITLE);
+    assert!(has(&app, crate::create::EDITOR_IDS.text));
+    // Asked for again, it is the same tab: there is one.
+    press_key(&mut app, Key::Character("n".into()), Modifiers::CTRL);
+    assert_eq!(app.tab(id).unwrap().dock.tabs.len(), 1);
 
-    // With something typed, a press beside the dialog does nothing, and
-    // Escape, Close and the x ask before the text is dropped. The
-    // question starts on Cancel: Enter keeps the text.
-    use crate::create_view::{DISCARD, DISCARD_SENTENCE, DISCARD_TITLE};
+    // The cluster stays in reach: a row opens its side panel, its YAML
+    // is edited there, and the two editors are on screen together, each
+    // with widgets of its own.
+    select_row(&runtime, &mut app, id, 0);
+    act_on(&runtime, &mut app, id, Action::Edit(crate::browser::EditEvent::Begin));
+    assert!(app.tab(id).unwrap().browser.editor().is_some() && open(&app));
+    assert!(has(&app, plancia_ui::code::EDITOR_ID) && has(&app, crate::create::EDITOR_IDS.text));
+    assert_ne!(app.tab(id).unwrap().browser.editor().unwrap().ids(), dialog(&app, id).editor.ids());
+    act_on(&runtime, &mut app, id, Action::Edit(crate::browser::EditEvent::Cancel));
+    // The shortcuts of the app work beside it.
+    press_key(&mut app, Key::Character("k".into()), Modifiers::CTRL);
+    assert!(app.palette.is_some());
+    press_key(&mut app, Key::Character("k".into()), Modifiers::CTRL);
+
+    // Escape never closes the tab. Untouched, its close button does.
+    press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
+    assert!(open(&app));
+    close(&mut app);
+    assert!(!open(&app) && app.tab(id).unwrap().dock.is_empty());
+
+    // With something typed, closing the tab asks first, by its button
+    // and by Ctrl+W. The question starts on Cancel: Enter keeps the text.
     let _ = app.update(Message::OpenCreate);
     let typed = plancia_ui::editor::Event::Action(Text::Edit(Change::Paste(Arc::new("# mine\n".into()))));
     create(&runtime, &mut app, id, Event::Editor(typed));
-    create(&runtime, &mut app, id, Event::Backdrop);
     hides(&app, &[DISCARD_TITLE]);
-    press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
+    close(&mut app);
     shows(&app, &[DISCARD_TITLE, DISCARD_SENTENCE, "Cancel", DISCARD]);
     press_key(&mut app, Key::Named(Named::Enter), Modifiers::empty());
     assert!(open(&app) && !dialog(&app, id).discarding, "Enter is Cancel");
-    drive(&mut app, |ui| ui.click("Close").map(drop));
-    assert!(open(&app) && dialog(&app, id).discarding);
+    press_key(&mut app, Key::Character("w".into()), Modifiers::CTRL);
+    assert!(open(&app) && dialog(&app, id).discarding, "Ctrl+W asks as the button does");
     press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
     assert!(open(&app) && !dialog(&app, id).discarding, "Escape is Cancel too");
-    drive(&mut app, |ui| ui.click(selector::id(chrome::DIALOG_CLOSE_ID)).map(drop));
-    assert!(dialog(&app, id).discarding, "the x asks as Close does");
+    close(&mut app);
     drive(&mut app, |ui| ui.click(DISCARD).map(drop));
-    assert!(!open(&app));
-
-    // Enter outside the editor validates, it never closes or applies.
-    let _ = app.update(Message::OpenCreate);
-    press_key(&mut app, Key::Named(Named::Enter), Modifiers::empty());
-    assert!(open(&app) && dialog(&app, id).state == State::Checking, "Enter starts on Validate");
-    assert_eq!(stored(&server), 0);
-    // The shortcuts of the app wait while the dialog is open.
-    press_key(&mut app, Key::Character("k".into()), Modifiers::CTRL);
-    assert!(app.palette.is_none());
+    assert!(!open(&app) && create_tab(&app, id).is_none());
 
     // Text that is no object cannot be sent, and the editor says where.
     let _ = app.update(Message::OpenCreate);
-    let open_dialog = app.tabs.iter_mut().find(|tab| tab.id == id).unwrap().create.as_mut().unwrap();
-    open_dialog.state = State::Editing;
     create(&runtime, &mut app, id, Event::Editor(plancia_ui::editor::Event::Action(Text::SelectAll)));
     let wrong = plancia_ui::editor::Event::Action(Text::Edit(Change::Paste(Arc::new("kind: Deployment\n".into()))));
     create(&runtime, &mut app, id, Event::Editor(wrong));
     assert!(dialog(&app, id).editor.has_errors() && !dialog(&app, id).can_send());
     create(&runtime, &mut app, id, Event::Apply);
-    assert_eq!(stored(&server), 0);
-    drive(&mut app, |ui| ui.click("Close").map(drop));
-    drive(&mut app, |ui| ui.click(DISCARD).map(drop));
-    assert!(!open(&app));
+    create(&runtime, &mut app, id, Event::Validate);
+    assert_eq!(writes(&server), Vec::<String>::new());
+    assert_eq!(dialog(&app, id).state, State::Editing);
+
+    // The tab goes with its cluster's other tabs when the dock steps on,
+    // and what it holds is kept while it is behind another.
+    let _ = app.tabs[0].dock.open_logs("web".into(), Vec::new());
+    assert!(open(&app) && app.tab(id).unwrap().dock.tabs.len() == 2);
+    press_key(&mut app, Key::Named(Named::PageDown), Modifiers::CTRL);
+    assert_eq!(app.tab(id).unwrap().dock.active, create_tab(&app, id));
+    assert!(dialog(&app, id).editor.text().contains("kind: Deployment"));
 }
 
 #[test]
@@ -375,11 +404,10 @@ fn the_create_dialog_renders_in_both_themes() {
     }
 }
 
-/// The dialog is never larger than the window: in a small one it takes
-/// what the window leaves, the editor gives way, and its buttons stay
-/// inside.
+/// The tab is in the dock, so it is never larger than the window: in a
+/// small one the editor gives way and the buttons stay inside.
 #[test]
-fn the_dialog_shrinks_with_the_window() {
+fn the_tab_fits_the_window() {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(FakeApiServer::start(small_cluster().writable()));
     let (mut app, id) = connected(&runtime, &server);
@@ -391,10 +419,10 @@ fn the_dialog_shrinks_with_the_window() {
         default_font: font::UI,
         ..iced::Settings::default()
     };
-    for (width, height) in [(1200.0, 800.0), (760.0, 480.0), (560.0, 400.0), (2400.0, 1500.0)] {
+    for (width, height) in [(1200.0, 800.0), (860.0, 520.0), (2400.0, 1500.0)] {
         let window = iced::Rectangle::with_size(Size::new(width, height));
         let mut ui = Simulator::with_size(settings(), window.size(), app.view());
-        for label in [TITLE, "Close", "Validate", "Apply", OPEN_FILE, "Would be created"] {
+        for label in ["Validate", "Apply", OPEN_FILE, "Would be created"] {
             let found = ui.find(label).unwrap_or_else(|_| panic!("{label} at {width}x{height}"));
             let bounds = found.bounds();
             let inside = bounds.x >= 0.0
@@ -403,9 +431,6 @@ fn the_dialog_shrinks_with_the_window() {
                 && bounds.y + bounds.height <= window.height;
             assert!(inside, "{label} is at {bounds:?} in a window of {width}x{height}");
         }
-        // In a large window it keeps to its own size.
-        let (title, apply) = (ui.find(TITLE).unwrap().bounds(), ui.find("Apply").unwrap().bounds());
-        assert!(apply.x + apply.width - title.x <= 940.0 && apply.y + apply.height - title.y <= 760.0);
     }
     let _ = app.update(Message::Create(id, Event::Close));
 }

@@ -95,7 +95,11 @@ impl App {
         let ring = self.shows_ring(keys::DOCK);
         let tabs = tab.dock.tabs.iter().map(|open| {
             let active = tab.dock.active == Some(open.id);
-            let icon = if open.is_shell() { Icon::Terminal } else { Icon::ScrollText };
+            let icon = match &open.content {
+                Content::Shell { .. } => Icon::Terminal,
+                Content::Logs(_) => Icon::ScrollText,
+                Content::Create => Icon::Plus,
+            };
             Tab::new(open.title.clone(), active, Message::Dock(id, Event::Select(open.id)))
                 .key(tab_key(open.id))
                 .icon(Some(icon))
@@ -114,6 +118,7 @@ impl App {
         let dock = open.id;
         let content: Element<'a, Message> = match &open.content {
             Content::Logs(logs) => self.dock_logs(id, dock, logs, width),
+            Content::Create => self.create_panel(tab, width),
             Content::Shell { pod, container: name, terminal } => {
                 let place = match &pod.namespace {
                     Some(namespace) => format!("A shell in container {name} of pod {} in {namespace}.", pod.name),

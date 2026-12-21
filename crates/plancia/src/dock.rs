@@ -69,7 +69,14 @@ pub enum Content {
     /// A shell in a container of a pod. Without a terminal it could not
     /// be started.
     Shell { pod: ObjKey, container: String, terminal: Option<Box<Terminal>> },
+    /// Create resource: the editor, its templates and what the server
+    /// said. The tab is only the place: what it holds is the cluster
+    /// tab's `create`, there for as long as this tab is.
+    Create,
 }
+
+/// The name on the tab of Create resource.
+pub const CREATE_TITLE: &str = "Create resource";
 
 #[derive(Debug)]
 pub struct Tab {
@@ -88,15 +95,19 @@ impl Tab {
     pub fn logs(&self) -> Option<&Logs> {
         match &self.content {
             Content::Logs(logs) => Some(logs),
-            Content::Shell { .. } => None,
+            Content::Shell { .. } | Content::Create => None,
         }
     }
 
     pub fn terminal(&self) -> Option<&Terminal> {
         match &self.content {
             Content::Shell { terminal, .. } => terminal.as_deref(),
-            Content::Logs(_) => None,
+            Content::Logs(_) | Content::Create => None,
         }
+    }
+
+    pub fn is_create(&self) -> bool {
+        matches!(self.content, Content::Create)
     }
 }
 
@@ -125,6 +136,8 @@ pub enum Effect {
     FollowLog,
     /// Give the keyboard to this terminal.
     FocusShell(iced::widget::Id),
+    /// Give the keyboard to the editor of Create resource.
+    FocusCreate,
     /// Put this text on the clipboard.
     Copy(String),
     /// Scroll the log on screen by this much, sideways and down.
@@ -187,7 +200,7 @@ impl Dock {
     pub fn shell_on_screen(&self) -> bool {
         self.active_tab().filter(|_| self.shows_content()).is_some_and(|tab| match &tab.content {
             Content::Shell { terminal, .. } => terminal.as_ref().is_none_or(|terminal| !terminal.ended),
-            Content::Logs(_) => false,
+            Content::Logs(_) | Content::Create => false,
         })
     }
 
@@ -219,7 +232,25 @@ impl Dock {
                 Effect::FocusShell(terminal.term.widget_id().clone())
             }
             Some(Content::Logs(logs)) if logs.follow => Effect::FollowLog,
+            Some(Content::Create) => Effect::FocusCreate,
             _ => Effect::None,
+        }
+    }
+
+    /// The tab of Create resource, if it is open: there is one at most.
+    pub fn create_tab(&self) -> Option<DockId> {
+        self.tabs.iter().find(|tab| tab.is_create()).map(|tab| tab.id)
+    }
+
+    /// Open the tab of Create resource and show it, or show the one
+    /// that is open.
+    pub fn open_create(&mut self) -> Effect {
+        match self.create_tab() {
+            Some(id) => self.show(id),
+            None => {
+                self.push(CREATE_TITLE.to_string(), Content::Create);
+                self.arrive()
+            }
         }
     }
 

@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Create resource (Cluster menu, the + of a list's header, the command
-  palette, Ctrl+N): a YAML editor that starts from a template. There are
+  palette, Ctrl+N): a YAML editor that starts from a template, in a tab
+  of the dock, so the cluster stays in reach while you write. There are
   starter templates for the common kinds, filled with the namespace of
   the view, and the text can be kept as a template of your own. A .yaml,
   .yml or .json file dropped on the window, or opened from the dialog,

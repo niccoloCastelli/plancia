@@ -1,7 +1,8 @@
 //! Create resource: a YAML text, from a template or a file, that is
 //! checked by the server and applied document by document.
 //!
-//! The dialog belongs to a cluster tab and lives while it is open. It
+//! It belongs to a cluster tab and is shown in a tab of the dock, so
+//! that the cluster stays in reach; it lives while that tab is open. It
 //! holds the editor, the templates (the built-in ones of
 //! `plancia_core::create` and the ones the user saved beside the
 //! settings), and what the server said to each document of the text.
@@ -9,9 +10,10 @@
 //! `ClusterSession::apply_manifest`, one document after the other, and
 //! comes back as [`Event::Sent`].
 //!
-//! As every change: a read-only cluster only validates, and on a
-//! protected cluster Apply first asks for the cluster's name
-//! ([`Create::guarded`]).
+//! As every change: nothing is created in a read-only cluster, and on
+//! a protected cluster Apply first asks for the cluster's name
+//! ([`Create::guarded`]). Objects that exist are asked about before
+//! they are changed, and a text that was typed in before it is dropped.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +28,15 @@ use crate::protect::Protection;
 
 /// The widget id of the field a template is named in.
 pub const NAME_ID: &str = "create-template-name";
+
+/// The widget ids of its editor: its own, since the YAML editor of the
+/// side panel can be on screen above the dock.
+pub const EDITOR_IDS: editor::Ids = editor::Ids {
+    text: "create-editor",
+    scroll: "create-editor-scroll",
+    find: "create-editor-find",
+    replace: "create-editor-replace",
+};
 
 /// The largest file read into the editor, in bytes.
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
@@ -128,17 +139,14 @@ pub enum Event {
     Apply,
     /// The answer to the question of a protected cluster.
     Confirm,
-    /// Escape, or Cancel of the question: leave the question, the name
-    /// being typed or the find bar; then the dialog, unless its text was
-    /// changed by hand.
+    /// Escape, or Cancel of a question: leave the question, the name
+    /// being typed, the question about a template, or the find bar.
     Cancel,
-    /// The Close button: the dialog goes; a text that was typed in is
+    /// The tab is being closed: it goes; a text that was typed in is
     /// asked about first.
     Close,
     /// The answer to that question: the text goes.
     Discard,
-    /// A press on the backdrop: the dialog stays, with what was typed.
-    Backdrop,
     /// What the server said to each document sent, for the run of this number.
     Sent(u64, bool, Vec<(usize, Result<Applied, String>)>),
     /// Open the object of this line of the results in its list.
@@ -229,7 +237,7 @@ impl Create {
             _ => DEFAULT_NAMESPACE.to_string(),
         };
         let mut create = Self {
-            editor: Editor::with_assist("", Manifests),
+            editor: Editor::with_assist("", Manifests).with_ids(EDITOR_IDS),
             templates: Vec::new(),
             source: None,
             namespace,
@@ -249,7 +257,8 @@ impl Create {
             touched: false,
         };
         create.load_templates();
-        create.editor = Editor::with_assist(&create.templates[0].render(&create.namespace), Manifests);
+        create.editor =
+            Editor::with_assist(&create.templates[0].render(&create.namespace), Manifests).with_ids(EDITOR_IDS);
         create.source = Some(Source::Template(0));
         create
     }
@@ -339,7 +348,7 @@ impl Create {
                 Effect::Editor(outcome.effect)
             }
             Event::OpenFile if !self.is_busy() => Effect::PickFile,
-            Event::OpenFile | Event::Picked(None) | Event::Backdrop => Effect::None,
+            Event::OpenFile | Event::Picked(None) => Effect::None,
             Event::Picked(Some(path)) | Event::File(path) => {
                 if self.is_busy() {
                     return Effect::None;
@@ -422,8 +431,9 @@ impl Create {
                 if self.naming.take().is_some() || self.removing.take().is_some() {
                     return Effect::None;
                 }
+                // Escape closes what is open in the tab, never the tab.
                 match self.editor.dismiss() {
-                    editor::Effect::None => self.update(Event::Close),
+                    editor::Effect::None => Effect::None,
                     effect => Effect::Editor(effect),
                 }
             }
@@ -743,19 +753,20 @@ mod tests {
         // Typing makes what the server said stale.
         let _ = create.update(Event::Editor(editor::Event::Action(TextAction::Edit(TextEdit::Insert('#')))));
         assert!(create.results.is_empty() && create.summary().is_none());
-        // A text that was typed in is not dropped unasked, by Escape or
-        // by Close: Cancel keeps it, Discard lets it go.
+        // Escape never closes the tab. Closing it with a text that was
+        // typed in asks first: Cancel keeps it, Discard lets it go.
         assert_eq!(create.update(Event::Cancel), Effect::None);
-        assert!(create.discarding);
-        assert_eq!(create.update(Event::Cancel), Effect::FocusEditor);
         assert!(!create.discarding);
         assert_eq!(create.update(Event::Discard), Effect::None, "nothing was asked");
         assert_eq!(create.update(Event::Close), Effect::None);
         assert!(create.discarding);
+        assert_eq!(create.update(Event::Cancel), Effect::FocusEditor);
+        assert!(!create.discarding);
+        let _ = create.update(Event::Close);
         assert_eq!(create.update(Event::Discard), Effect::Close);
-        // Untouched, both close at once.
+        // Untouched, it closes at once.
         let _ = create.update(Event::Choose(1));
-        assert_eq!(create.update(Event::Cancel), Effect::Close);
+        assert_eq!(create.update(Event::Cancel), Effect::None);
         assert_eq!(create.update(Event::Close), Effect::Close);
     }
 
