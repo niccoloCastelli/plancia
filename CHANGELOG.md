@@ -1,13 +1,6 @@
 # Changelog
 
-## 1.0.3
-
-- The pointer no longer stays busy after Plancia is started from the
-  applications menu on a Wayland desktop: Plancia now tells the desktop
-  that it has started. (1.0.1 changed the menu entry for this, which was
-  not what the desktop was waiting for.)
-
-## Unreleased
+## 1.1.0
 
 - Protected clusters: a cluster can be marked as protected (production)
   in its settings or from the menu of its tile. Its tile is red with a
@@ -67,6 +60,10 @@
   drag up. The order is kept for each kind with the widths and the
   hidden columns, and Reset columns in the column chooser brings back
   the columns as they come.
+- The pointer no longer stays busy after Plancia is started from the
+  applications menu on a Wayland desktop: Plancia now tells the desktop
+  that it has started. (1.0.1 changed the menu entry for this, which was
+  not what the desktop was waiting for.)
 
 ## 1.0.2
 
