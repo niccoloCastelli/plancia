@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2
 
 - The menu of a list's row (right click) closes on a press anywhere in
   the window, not only in the list, and that press still does what it
