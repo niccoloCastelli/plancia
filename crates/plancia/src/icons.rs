@@ -33,14 +33,15 @@ pub fn section_icon_name(section: Section) -> &'static str {
 }
 
 /// The icon of saved views: of their group in the left menu and of
-/// their control in the view header. `bookmark` once it is bundled.
+/// their control in the view header. A bookmark is the thing saved;
+/// `save` is the action of saving.
 pub fn views() -> Option<Icon> {
-    Icon::by_name("bookmark").or(Some(Icon::Eye))
+    Some(Icon::Bookmark)
 }
 
-/// The icon of taking a pin off. `pin-off` once it is bundled.
+/// The icon of taking a pin off.
 pub fn unpin() -> Option<Icon> {
-    Icon::by_name("pin-off").or(Some(Icon::Pin))
+    Some(Icon::PinOff)
 }
 
 pub fn section_icon(section: Section) -> Option<Icon> {

@@ -155,6 +155,8 @@ Every name in the mapping below is bundled.
 | More actions | ellipsis |
 | Favourite | star |
 | Pin | pin |
+| Unpin | pin-off |
+| Saved view, saved search | bookmark |
 | Open externally | external-link |
 | Show | eye |
 | Hide | eye-off |
@@ -296,17 +298,18 @@ No use in the app is without an icon in the set: the stand-ins the
 integrations started with, and the earlier ones (`minimize-2`, the
 hand-drawn `clusters` and outline star), are gone.
 
-In the design system and not bundled yet: `bookmark` (saved views: the
-Views group of the left menu and the views control of the view header) and
-`pin-off` (Unpin, in the row menu and the side panels). The code looks
-both up by name (`icons::views`, `icons::unpin`) and shows `eye` and `pin`
-until the two files are in `assets/icons/lucide` with their `Icon`
-variants; nothing else changes then. `pin` is Pin and the Pinned group;
-`save` is Save changes in the views menu, `plus` Save as new view.
+Saved views use `bookmark` (the Views group of the left menu, the views
+control of the view header, the views of the command palette) and pins use
+`pin` (Pin, the Pinned group) and `pin-off` (Unpin, in the row menu and
+the side panels); `bookmark` and `pin-off` were added to the set for
+them. In the views menu `save` is Save changes and `plus` Save as new
+view: a bookmark is the thing saved, `save` the action. No row or group
+of buttons shows two of star, pin, bookmark and save.
 
-Asked of the design system, not drawn here: `bookmark` for saved searches
-and `highlighter` for highlights, should the controls of a log become
-icons. Until then both are the words Searches and Highlights.
+Asked of the design system, not drawn here: `highlighter` for highlights,
+should the controls of a log become icons (`bookmark`, now bundled, is
+the one for saved searches). Until then both are the words Searches and
+Highlights.
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

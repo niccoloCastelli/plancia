@@ -184,6 +184,9 @@ icons! {
     KeySquare => "lucide" / "key-square",
     CalendarSync => "lucide" / "calendar-sync",
     Gateway => "plancia" / "gateway",
+    // What the user kept: a saved view or search, and taking a pin off.
+    Bookmark => "lucide" / "bookmark",
+    PinOff => "lucide" / "pin-off",
 }
 
 impl Icon {

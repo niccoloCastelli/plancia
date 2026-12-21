@@ -143,12 +143,7 @@ impl App {
     pub(crate) fn pin_button<'a>(&'a self, pinned: bool, toggle: Message) -> Element<'a, Message> {
         let t = self.theme();
         match pinned {
-            true => widget::icon_button(
-                t,
-                crate::icons::unpin().unwrap_or(Icon::Pin),
-                "Unpin from the left menu",
-                Some(toggle),
-            ),
+            true => widget::icon_button(t, Icon::PinOff, "Unpin from the left menu", Some(toggle)),
             false => widget::icon_button(t, Icon::Pin, "Pin to the left menu", Some(toggle)),
         }
     }
