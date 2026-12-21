@@ -258,6 +258,46 @@ pub fn dialog<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A dialog surface that takes the room the window leaves it, up to
+/// `max_width` by `max_height`: a title with a close button, then `body`,
+/// which fills the rest and decides itself what in it gives way. For a
+/// dialog built around something that can use any height, such as an
+/// editor; [`dialog`] is as tall as what it holds.
+pub fn dialog_filling<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    title: impl Into<String>,
+    max_width: f32,
+    max_height: f32,
+    body: impl Into<Element<'a, M>>,
+    on_close: M,
+) -> Element<'a, M> {
+    let close = button(
+        container(widget::icon(theme, Icon::Close, ICON_SM, T::TextSecondary)).id(DIALOG_CLOSE_ID).center(Length::Fill),
+    )
+    .width(ICON_BUTTON)
+    .height(ICON_BUTTON)
+    .padding(0)
+    .style(style::btn(theme, style::Btn::Ghost))
+    .on_press(on_close);
+    let header =
+        row![widget::heading(theme, title), Space::new().width(Length::Fill), close].align_y(Alignment::Center);
+    container(
+        column![
+            container(header).padding(Padding { top: SPACE_3, right: SPACE_3, bottom: SPACE_3, left: SPACE_4 }),
+            widget::divider_h(theme),
+            container(body.into()).padding(SPACE_4).width(Length::Fill).height(Length::Fill),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .max_width(max_width)
+    .max_height(max_height)
+    .style(style::dialog(theme))
+    .into()
+}
+
 /// A key the buttons of a dialog understand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogKey {

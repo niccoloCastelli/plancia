@@ -16,7 +16,8 @@
   are not text are kept as they are, and a Secret that changed in the
   cluster meanwhile is not overwritten.
 - Both keep to protected and read-only clusters: Apply and Save ask for a
-  protected cluster's name, and a read-only cluster only validates.
+  protected cluster's name, and in a read-only cluster nothing is created
+  or edited.
 
 ## 1.1.0
 

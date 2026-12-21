@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (126): the icons of the design system's set, all from the
+Lucide (127): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -135,7 +135,7 @@ Every name in the mapping below is bundled.
 | Add, create resource, add a key | plus |
 | Open a file (Create resource) | upload |
 | Remove a key, delete a template | trash-2 |
-| A template of no single kind | file-stack |
+| Template: the saved and starter templates of Create resource, Save as template | layout-template |
 | Debug container | bug |
 
 ### Interface

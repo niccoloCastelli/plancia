@@ -98,8 +98,28 @@ fn values_are_hidden_until_asked_for_one_by_one_or_all() {
     let section = app.tab(id).unwrap().section;
     let copy = |app: &mut App, at: usize| app.tabs[0].browser.act(section, Action::CopyData(at), Vec::new(), 0);
     assert_eq!(copy(&mut app, 0), Effect::Copy("t-1".into()));
+    // What the copy says names the key, never the value.
+    let said: Vec<String> = app.tabs[0].browser.toasts.shown().iter().map(|toast| toast.text.clone()).collect();
+    assert_eq!(said.last().map(String::as_str), Some("Copied token"));
+    assert!(!said.iter().any(|said| said.contains("t-1")));
     assert_eq!(copy(&mut app, 1), Effect::Copy("line\n".into()));
     assert_eq!(copy(&mut app, 2), Effect::None);
+    // What was shown hides again when the panel closes, and when
+    // another object is selected.
+    secret(&runtime, &mut app, id, Event::Show(0, true));
+    let _ = app.update(Message::CloseDetail(id));
+    assert!(app.tab(id).unwrap().browser.detail.is_none());
+    select_row(&runtime, &mut app, id, 0);
+    assert_eq!(shown(&app), [false, false, false]);
+    let _ = app.update(Message::Browse(id, Action::Reveal(true)));
+    let _ = app.update(Message::SetFilter(id, String::new()));
+    let other = (0..list(&app, id).len()).find(|at| list(&app, id).row(*at).unwrap().key.name != "api").unwrap();
+    select_row(&runtime, &mut app, id, other);
+    assert_ne!(panel(&app, id).key.name, "api");
+    assert!(!panel(&app, id).revealed && panel(&app, id).shown.is_empty());
+    let _ = app.update(Message::SetFilter(id, "api".into()));
+    select_row(&runtime, &mut app, id, 0);
+    assert_eq!((panel(&app, id).key.name.as_str(), shown(&app)), ("api", vec![false, false, false]));
     // The YAML tab never has the values.
     let yaml = panel(&app, id).yaml.source();
     assert!(!yaml.contains("dC0x") && yaml.contains(plancia_core::yaml::HIDDEN), "{yaml}");
@@ -138,7 +158,15 @@ fn values_are_edited_as_text_and_saved_in_base64() {
     let (token, note, cert) = (row(&app, id, "token"), row(&app, id, "note"), row(&app, id, "cert"));
     type_text(&runtime, &mut app, id, token, "first\nsecond");
     secret(&runtime, &mut app, id, Event::Key(cert, "ca.crt".into()));
+    // The bin marks the key: it stays, struck out, with a way back,
+    // until the edit is saved.
+    secret(&runtime, &mut app, id, Event::Remove(token));
     secret(&runtime, &mut app, id, Event::Remove(note));
+    assert_eq!(edit(&app, id).rows.len(), 3);
+    shows(&app, &[crate::secret_view::REMOVED, crate::secret_view::UNDO]);
+    secret(&runtime, &mut app, id, Event::Restore(token));
+    let marked: Vec<bool> = edit(&app, id).rows.iter().map(|row| row.removed).collect();
+    assert_eq!(marked, [false, true, false]);
     secret(&runtime, &mut app, id, Event::Add);
     let added = edit(&app, id).rows.last().unwrap().id;
     assert!(has(&app, key_id(added)), "the new key has a field");
@@ -247,6 +275,8 @@ fn the_values_of_a_secret_render_in_both_themes() {
         secret(&runtime, &mut app, id, Event::Show(0, true));
         picture(&app, &format!("secret-{theme}-values"));
         secret(&runtime, &mut app, id, Event::Begin);
+        let note = row(&app, id, "note");
+        secret(&runtime, &mut app, id, Event::Remove(note));
         secret(&runtime, &mut app, id, Event::Add);
         secret(&runtime, &mut app, id, Event::Save);
         picture(&app, &format!("secret-{theme}-edit"));

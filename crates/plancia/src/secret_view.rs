@@ -21,6 +21,8 @@ pub const SHOW_ALL: &str = "Show all";
 pub const HIDE_ALL: &str = "Hide all";
 pub const EDIT_VALUES: &str = "Edit values";
 pub const ADD_KEY: &str = "Add key";
+pub const REMOVED: &str = "Removed when saved";
+pub const UNDO: &str = "Undo";
 pub const LOAD_LATEST: &str = "Load the latest";
 pub const CONFLICT: &str = "This Secret changed in the cluster while it was edited here, so nothing was saved. Load the latest to start over from it.";
 
@@ -143,6 +145,31 @@ impl App {
         }
         for entry in &edit.rows {
             let row_id = entry.id;
+            if entry.removed {
+                // The key stays in its place, struck out, until Save.
+                let struck: iced::widget::text::Rich<'a, (), Message> =
+                    iced::widget::rich_text([iced::widget::span(entry.key.as_str())
+                        .strikethrough(true)
+                        .color(t.color(T::TextMuted))
+                        .font(font::MONO)
+                        .size(MONO)]);
+                body = body.push(
+                    row![
+                        iced::widget::container(struck).width(Length::Fill).padding(Padding::from([5.0, SPACE_2])),
+                        widget::muted(t, REMOVED),
+                        widget::labelled_button(
+                            t,
+                            Some(Icon::Undo),
+                            UNDO,
+                            Btn::Ghost,
+                            open.then(|| send(Event::Restore(row_id)))
+                        ),
+                    ]
+                    .spacing(SPACE_2)
+                    .align_y(Alignment::Center),
+                );
+                continue;
+            }
             let mut key = text_input("key", &entry.key)
                 .id(key_id(row_id))
                 .size(MONO)
@@ -164,7 +191,7 @@ impl App {
             head = head.push(widget::icon_button(
                 t,
                 Icon::Trash2,
-                "Remove the key",
+                "Remove the key when the edit is saved",
                 open.then(|| send(Event::Remove(row_id))),
             ));
             let value: Element<'a, Message> = match &entry.value {
@@ -182,8 +209,8 @@ impl App {
             }
             body = body.push(block);
         }
-        if edit.rows.is_empty() {
-            body = body.push(widget::muted(t, "No keys. Saving now removes every value of the Secret."));
+        if edit.rows.iter().all(|row| row.removed) {
+            body = body.push(widget::muted(t, "No keys are left. Saving now removes every value of the Secret."));
         }
         let saving = edit.state == State::Saving;
         let mut bar =

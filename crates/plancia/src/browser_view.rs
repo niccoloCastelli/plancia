@@ -432,13 +432,17 @@ impl App {
         }
         let right = right
             .push(container(search).width(field))
-            .push(widget::icon_button_with_keys(
-                t,
-                Icon::Plus,
-                crate::create_view::TITLE,
-                keys::keys_of(keys::Command::CreateResource).as_deref(),
-                Some(Message::OpenCreate),
-            ))
+            // Nothing is created in a read-only cluster: the button says why.
+            .push(match tab.browser.protect.read_only {
+                true => widget::icon_button(t, Icon::Plus, crate::protect::READ_ONLY, None),
+                false => widget::icon_button_with_keys(
+                    t,
+                    Icon::Plus,
+                    crate::create_view::TITLE,
+                    keys::keys_of(keys::Command::CreateResource).as_deref(),
+                    Some(Message::OpenCreate),
+                ),
+            })
             .push(widget::icon_button(
                 t,
                 Icon::Columns3,

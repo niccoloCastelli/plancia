@@ -2532,7 +2532,11 @@ impl Browser {
                 None => Effect::None,
             },
             (Event::Remove(row), Some(edit)) => {
-                edit.remove(row);
+                edit.remove(row, true);
+                Effect::None
+            }
+            (Event::Restore(row), Some(edit)) => {
+                edit.remove(row, false);
                 Effect::None
             }
             (Event::Key(row, key), Some(edit)) => {

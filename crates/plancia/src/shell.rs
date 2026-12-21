@@ -129,7 +129,8 @@ impl App {
                     }
                     .with_icon(named(action::DISCONNECT)),
                     MenuItem::Separator,
-                    match tab.filter(|tab| tab.session.is_some()) {
+                    // Off without a connected cluster, and in a read-only one.
+                    match tab.filter(|tab| tab.session.is_some() && !tab.browser.protect.read_only) {
                         Some(_) => MenuItem::action(crate::create_view::MENU_ROW, Message::OpenCreate),
                         None => MenuItem::disabled(crate::create_view::MENU_ROW),
                     }

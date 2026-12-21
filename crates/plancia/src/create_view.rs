@@ -7,10 +7,11 @@ use std::sync::Arc;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, operation, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Padding, Task};
+use plancia_core::create::Change;
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
 use plancia_ui::typography::*;
-use plancia_ui::{ColorToken as T, Icon, chrome, font, toast, widget};
+use plancia_ui::{ColorToken as T, Icon, Status, chrome, font, toast, widget};
 
 use crate::app::{Active, App, ClusterTab, Message, TabId};
 use crate::create::{Create, Effect, Event, NAME_ID, Note, Source, State};
@@ -22,10 +23,20 @@ pub const MENU_ROW: &str = "Create resource\u{2026}";
 pub const OPEN_FILE: &str = "Open file\u{2026}";
 pub const SAVE_AS_TEMPLATE: &str = "Save as template\u{2026}";
 pub const MY_TEMPLATES: &str = "My templates";
+pub const SAVE_TEMPLATE: &str = "Save template";
+/// The word of a document the server did not take.
+pub const FAILED: &str = "failed";
+/// The room of the status of a line of results: its mark and the
+/// longest word, "would be created".
+const STATUS_WIDTH: f32 = 132.0;
 
+/// The most the dialog takes of a large window; in a smaller one it
+/// takes what the window leaves, and the editor gives way.
 const WIDTH: f32 = 940.0;
+const HEIGHT: f32 = 760.0;
 const LIST_WIDTH: f32 = 220.0;
-const EDITOR_HEIGHT: f32 = 380.0;
+/// The most the results take before they scroll.
+const RESULTS_HEIGHT: f32 = 132.0;
 
 impl App {
     /// Where the user's templates are kept: beside the settings.
@@ -46,6 +57,12 @@ impl App {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Task::none() };
         if tab.create.is_some() {
             return operation::focus(plancia_ui::code::EDITOR_ID);
+        }
+        // Nothing is created in a read-only cluster: the button and the
+        // menu row are off, and a key or a dropped file says why.
+        if protect.read_only {
+            tab.browser.toasts.push(toast::Kind::Failure, crate::protect::refusal(TITLE), now);
+            return Task::none();
         }
         if tab.session.is_none() {
             self.shell.toasts.push(toast::Kind::Failure, format!("{context} is not connected"), now);
@@ -155,7 +172,11 @@ impl App {
         let template_row = |at: usize| -> Element<'a, Message> {
             let template = &create.templates[at];
             let selected = create.source == Some(Source::Template(at));
-            let glyph = crate::icons::icon_of(&template.kind, false).unwrap_or(Icon::FileStack);
+            // A starter template has the icon of its kind; a saved one,
+            // and one of no single kind, the icon of a template.
+            let glyph = crate::icons::kind_icon(&template.kind)
+                .filter(|_| template.is_built_in())
+                .unwrap_or(Icon::LayoutTemplate);
             let weight = if selected { font::UI_SEMIBOLD } else { font::UI };
             let label = row![
                 widget::icon(t, glyph, ICON_MD, if selected { T::Text } else { T::TextSecondary }),
@@ -179,7 +200,7 @@ impl App {
                     text(format!("Delete {}?", template.name)).size(UI).color(t.color(T::Text)),
                     row![
                         widget::text_button(t, "Delete", Btn::Danger, Some(send(Event::RemoveTemplate))),
-                        widget::text_button(t, "Keep", Btn::Ghost, Some(send(Event::Removing(None)))),
+                        widget::text_button(t, "Cancel", Btn::Ghost, Some(send(Event::Removing(None)))),
                     ]
                     .spacing(SPACE_1),
                 ]
@@ -217,12 +238,12 @@ impl App {
         }
         let list = scrollable(container(list).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
             .direction(plancia_ui::scroll::vertical())
-            .height(EDITOR_HEIGHT)
+            .height(Length::Fill)
             .width(LIST_WIDTH)
             .style(style::scroll(t));
 
         let editor = container(plancia_ui::editor::view(t, &create.editor, move |event| send(Event::Editor(event))))
-            .height(EDITOR_HEIGHT)
+            .height(Length::Fill)
             .width(Length::Fill);
 
         // Where it goes, and where the text came from.
@@ -234,7 +255,10 @@ impl App {
             _ => String::new(),
         };
         let place = format!("Into {}. Objects without a namespace go to {}.{came_from}", tab.context, create.namespace);
-        let mut body = column![widget::muted(t, place), row![list, editor].spacing(SPACE_3)].spacing(SPACE_3);
+        // The list and the editor take the height the rest leaves.
+        let mut body = column![widget::muted(t, place), row![list, editor].spacing(SPACE_3).height(Length::Fill)]
+            .spacing(SPACE_3)
+            .height(Length::Fill);
 
         // The name of a new template, while it is typed.
         if let Some(name) = &create.naming {
@@ -249,12 +273,12 @@ impl App {
             let ready = !name.trim().is_empty();
             body = body.push(
                 row![
-                    text("Save as template").size(UI).color(t.color(T::TextSecondary)),
+                    text("Template").size(UI).color(t.color(T::TextSecondary)),
                     field,
                     widget::labelled_button(
                         t,
                         Some(Icon::Save),
-                        "Save template",
+                        SAVE_TEMPLATE,
                         Btn::Secondary,
                         ready.then(|| send(Event::SaveTemplate))
                     ),
@@ -280,16 +304,21 @@ impl App {
         if let Some((good, said)) = create.summary() {
             body = body.push(widget::banner(t, if good { Banner::Success } else { Banner::Error }, said, None));
             let lines = create.results.iter().enumerate().map(|(at, line)| {
-                let (glyph, token, said) = match &line.outcome {
-                    Ok(applied) => (Icon::CircleCheck, T::Success, applied.change.word().to_string()),
-                    Err(error) => (Icon::CircleAlert, T::Danger, widget::sentence(error.clone())),
+                // The status mark with its word, as everywhere; what the
+                // server said against it follows the name.
+                let (state, word, reason) = match &line.outcome {
+                    Ok(applied) if applied.change == Change::Unchanged => {
+                        (Status::Inactive, applied.change.word(), None)
+                    }
+                    Ok(applied) => (Status::Ok, applied.change.word(), None),
+                    Err(error) => (Status::Error, FAILED, Some(widget::sentence(error.clone()))),
                 };
                 let mut content = row![
-                    widget::icon(t, glyph, ICON_MD, token),
+                    container(plancia_ui::status::status(t, state, word)).width(STATUS_WIDTH),
                     text(line.title.as_str()).size(MONO).font(font::MONO).color(t.color(T::Text)),
-                    text(said).size(UI).color(t.color(T::TextSecondary)).width(Length::Fill),
+                    text(reason.unwrap_or_default()).size(UI).color(t.color(T::TextSecondary)).width(Length::Fill),
                 ]
-                .spacing(SPACE_2)
+                .spacing(SPACE_3)
                 .align_y(Alignment::Start);
                 // What was made can be opened in its list.
                 if !create.dry_run && line.outcome.is_ok() {
@@ -298,10 +327,12 @@ impl App {
                 content.into()
             });
             body = body.push(
-                scrollable(column(lines).spacing(SPACE_1).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
-                    .direction(plancia_ui::scroll::vertical())
-                    .height(Length::Shrink)
-                    .style(style::scroll(t)),
+                container(
+                    scrollable(column(lines).spacing(SPACE_1).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
+                        .direction(plancia_ui::scroll::vertical())
+                        .style(style::scroll(t)),
+                )
+                .max_height(RESULTS_HEIGHT),
             );
         }
 
@@ -313,36 +344,44 @@ impl App {
             self.dialog_ring(2),
             (ready && !read_only).then(|| send(Event::Apply)),
         );
-        let buttons = row![
-            widget::labelled_button(
-                t,
-                Some(Icon::Upload),
-                OPEN_FILE,
-                Btn::Ghost,
-                (!busy).then(|| send(Event::OpenFile))
-            ),
-            widget::labelled_button(
-                t,
-                Some(Icon::Save),
-                SAVE_AS_TEMPLATE,
-                Btn::Ghost,
-                (create.naming.is_none() && !create.editor.text().trim().is_empty()).then(|| send(Event::Naming(true))),
-            ),
-            Space::new().width(Length::Fill),
-            chrome::dialog_button(t, "Close", Btn::Secondary, self.dialog_ring(0), Some(send(Event::Close))),
-            chrome::dialog_button(
-                t,
-                "Validate",
-                Btn::Secondary,
-                self.dialog_ring(1),
-                ready.then(|| send(Event::Validate))
-            ),
-            if read_only { plancia_ui::tip::tip(t, apply, crate::protect::READ_ONLY) } else { apply },
-        ]
+        // The utilities at the left, the answers at the right; Apply is
+        // the one primary button. While a template is being named its
+        // row is the way to save it: the button that opened it is away.
+        let mut buttons = row![widget::labelled_button(
+            t,
+            Some(Icon::Upload),
+            OPEN_FILE,
+            Btn::Secondary,
+            (!busy).then(|| send(Event::OpenFile))
+        )]
         .spacing(SPACE_2)
         .align_y(Alignment::Center);
+        if create.naming.is_none() {
+            buttons = buttons.push(widget::labelled_button(
+                t,
+                Some(Icon::LayoutTemplate),
+                SAVE_AS_TEMPLATE,
+                Btn::Secondary,
+                (!create.editor.text().trim().is_empty()).then(|| send(Event::Naming(true))),
+            ));
+        }
+        let validate = chrome::dialog_button(
+            t,
+            "Validate",
+            Btn::Secondary,
+            self.dialog_ring(1),
+            ready.then(|| send(Event::Validate)),
+        );
+        let buttons = buttons
+            .push(Space::new().width(Length::Fill))
+            .push(chrome::dialog_button(t, "Close", Btn::Secondary, self.dialog_ring(0), Some(send(Event::Close))))
+            .push(validate)
+            .push(if read_only { plancia_ui::tip::tip(t, apply, crate::protect::READ_ONLY) } else { apply });
         body = body.push(buttons);
 
-        Some(chrome::modal(t, chrome::dialog(t, TITLE, WIDTH, body, send(Event::Close)), send(Event::Backdrop)))
+        // Never larger than the window: the surface fills what the
+        // window leaves it, up to its own size.
+        let surface = chrome::dialog_filling(t, TITLE, WIDTH, HEIGHT, body, send(Event::Close));
+        Some(chrome::modal(t, surface, send(Event::Backdrop)))
     }
 }

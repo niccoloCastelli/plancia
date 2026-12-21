@@ -132,6 +132,8 @@ fn a_dropped_file_with_several_documents_is_applied_one_by_one() {
     assert_eq!(stored(&server), 0);
     create(&runtime, &mut app, id, Event::Apply);
     shows(&app, &["Applied 2 objects; 1 could not be.", "ConfigMap shop/flags", "Widget shop/gear", "Thing lost"]);
+    // Each line has the status mark with its word.
+    shows(&app, &["created", crate::create_view::FAILED]);
     let lines = &dialog(&app, id).results;
     assert!(lines[0].outcome.is_ok() && lines[1].outcome.is_ok());
     assert!(lines[2].outcome.as_ref().unwrap_err().contains("serves no kind Thing in nowhere.test/v1"));
@@ -234,10 +236,11 @@ fn a_protected_cluster_asks_for_its_name_and_a_read_only_one_only_validates() {
     shows(&app, &["Applied 1 object."]);
     create(&runtime, &mut app, id, Event::Close);
 
-    // Read-only: the dialog opens and validates; Apply is off, and
-    // what is tried all the same is refused before anything is sent.
-    let _ = app.update(Message::Shell(Msg::Cluster(ClusterMsg::Lock(FAKE.into(), true))));
+    // A dialog that is open when the cluster becomes read-only can
+    // still validate; Apply is off, and what is tried all the same is
+    // refused before anything is sent.
     let _ = app.update(Message::OpenCreate);
+    let _ = app.update(Message::Shell(Msg::Cluster(ClusterMsg::Lock(FAKE.into(), true))));
     let secret = template(&app, id, "Secret");
     create(&runtime, &mut app, id, Event::Choose(secret));
     create(&runtime, &mut app, id, Event::Validate);
@@ -254,6 +257,23 @@ fn a_protected_cluster_asks_for_its_name_and_a_read_only_one_only_validates() {
     assert!(matches!(refused, Err(SessionError::ReadOnly { .. })), "{refused:?}");
     assert_eq!(stored(&server), before);
     assert!(server.object("secrets", Some("shop"), "my-secret").is_none());
+    create(&runtime, &mut app, id, Event::Close);
+
+    // Closed, it does not open again on a read-only cluster: the menu
+    // row is off, the palette has no such command, the + of the list
+    // does nothing, and the key and a dropped file say why.
+    let _ = app.update(Message::Menu(Some(2)));
+    shows(&app, &[MENU_ROW]);
+    drive(&mut app, |ui| ui.click(MENU_ROW).map(drop));
+    let _ = app.update(Message::Menu(None));
+    assert!(app.tab(id).unwrap().create.is_none(), "the row is disabled");
+    assert!(!app.palette_entries().iter().any(|entry| entry.label == MENU_ROW));
+    press_key(&mut app, Key::Character("n".into()), Modifiers::CTRL);
+    assert!(app.tab(id).unwrap().create.is_none());
+    let said = app.tab(id).unwrap().browser.toasts.shown().last().unwrap().text.clone();
+    assert_eq!(said, "Create resource: this cluster is read-only in Plancia, so nothing was changed");
+    send(&runtime, &mut app, Message::FileDropped("/tmp/any.yaml".into()));
+    assert!(app.tab(id).unwrap().create.is_none());
 }
 
 #[test]
@@ -272,8 +292,56 @@ fn the_create_dialog_renders_in_both_themes() {
         let config = template(&app, id, "ConfigMap");
         create(&runtime, &mut app, id, Event::Choose(config));
         create(&runtime, &mut app, id, Event::Validate);
+        picture(&app, &format!("create-{theme}-validated"));
         create(&runtime, &mut app, id, Event::Naming(true));
         create(&runtime, &mut app, id, Event::Name("Feature flags".into()));
-        picture(&app, &format!("create-{theme}-validated"));
+        picture(&app, &format!("create-{theme}-naming"));
+        // The same in a small window: the dialog fits in it.
+        let settings = iced::Settings {
+            fonts: font::files().map(Cow::Borrowed).collect(),
+            default_font: font::UI,
+            ..iced::Settings::default()
+        };
+        let mut ui = Simulator::with_size(settings, Size::new(760.0, 480.0), app.view());
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+        let small = dir.join(format!("create-{theme}-small-window"));
+        let _ = std::fs::remove_file(small.with_file_name(format!("create-{theme}-small-window-wgpu.png")));
+        let snapshot = ui.snapshot(&app.iced_theme()).expect("a picture of the screen");
+        assert!(snapshot.matches_image(small).expect("the picture is written"));
     }
+}
+
+/// The dialog is never larger than the window: in a small one it takes
+/// what the window leaves, the editor gives way, and its buttons stay
+/// inside.
+#[test]
+fn the_dialog_shrinks_with_the_window() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster().writable()));
+    let (mut app, id) = connected(&runtime, &server);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let _ = app.update(Message::OpenCreate);
+    create(&runtime, &mut app, id, Event::Validate);
+    let settings = || iced::Settings {
+        fonts: font::files().map(Cow::Borrowed).collect(),
+        default_font: font::UI,
+        ..iced::Settings::default()
+    };
+    for (width, height) in [(1200.0, 800.0), (760.0, 480.0), (560.0, 400.0), (2400.0, 1500.0)] {
+        let window = iced::Rectangle::with_size(Size::new(width, height));
+        let mut ui = Simulator::with_size(settings(), window.size(), app.view());
+        for label in [TITLE, "Close", "Validate", "Apply", OPEN_FILE, "would be created"] {
+            let found = ui.find(label).unwrap_or_else(|_| panic!("{label} at {width}x{height}"));
+            let bounds = found.bounds();
+            let inside = bounds.x >= 0.0
+                && bounds.y >= 0.0
+                && bounds.x + bounds.width <= window.width
+                && bounds.y + bounds.height <= window.height;
+            assert!(inside, "{label} is at {bounds:?} in a window of {width}x{height}");
+        }
+        // In a large window it keeps to its own size.
+        let (title, apply) = (ui.find(TITLE).unwrap().bounds(), ui.find("Apply").unwrap().bounds());
+        assert!(apply.x + apply.width - title.x <= 940.0 && apply.y + apply.height - title.y <= 760.0);
+    }
+    let _ = app.update(Message::Create(id, Event::Close));
 }

@@ -208,10 +208,12 @@ cluster has Prometheus.
 - ConfigMaps and Secrets list their data. A Secret's values show only when
   you ask: the eye of a key shows that value, **Show all** shows them all,
   and the copy button takes the decoded value whether it shows or not.
+  They hide again when the panel closes or shows another object.
 - **Edit values** on a Secret edits them decoded. Each key has a field for
   its name and one for its value, which can have several lines and is
-  hidden until its eye is pressed. **Add key** adds one, the bin removes
-  one. A value that is not text (a keystore, a binary key) says its size
+  hidden until its eye is pressed. **Add key** adds one. The bin marks
+  a key as removed: it stays in its place, struck out, with **Undo**, and
+  goes when you save. A value that is not text (a keystore, a binary key) says its size
   and is kept exactly as it is, also under a new key name. **Save** sends
   only what changed, in base64. If the Secret changed in the cluster while
   you were editing, nothing is saved and **Load the latest** starts over
@@ -249,8 +251,11 @@ limited to, or `default` when that is not exactly one.
   namespace of the view should go.
 - Escape closes the dialog only while its text is as the template or the
   file left it; Close always does. Ctrl+S in the editor is Apply.
-- On a protected cluster Apply asks for the cluster's name; on a read-only
-  one only Validate works.
+- The dialog is never larger than the window: in a small window it takes
+  what there is and the editor gives way.
+- On a protected cluster Apply asks for the cluster's name. On a read-only
+  one nothing is created: the +, the menu row and the command are off and
+  say why.
 
 ## Logs, shells and port-forwards
 

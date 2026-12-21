@@ -55,6 +55,9 @@ pub struct Row {
     pub shown: bool,
     /// What is wrong with the key, said when a save was tried.
     pub problem: Option<String>,
+    /// The bin was pressed: the key goes when the edit is saved, and
+    /// until then it can be brought back.
+    pub removed: bool,
 }
 
 impl Row {
@@ -94,8 +97,11 @@ pub enum Event {
     /// After a conflict: start over from the Secret as it is now.
     Reload,
     Add,
-    /// The rows below are named by their id.
+    /// The rows below are named by their id. Mark the key as removed:
+    /// it goes when the edit is saved.
     Remove(u64),
+    /// Bring a removed key back.
+    Restore(u64),
     Key(u64, String),
     Value(u64, text_editor::Action),
     Reveal(u64, bool),
@@ -111,6 +117,7 @@ impl fmt::Debug for Event {
             Event::Reload => f.write_str("Reload"),
             Event::Add => f.write_str("Add"),
             Event::Remove(id) => write!(f, "Remove({id})"),
+            Event::Restore(id) => write!(f, "Restore({id})"),
             Event::Key(id, _) => write!(f, "Key({id}, ..)"),
             // What is typed into a value is never printed.
             Event::Value(id, _) => write!(f, "Value({id}, ..)"),
@@ -178,7 +185,7 @@ impl SecretEdit {
                     },
                     Value::Binary(bytes) => Draft::Binary(bytes),
                 };
-                Row { id: id as u64, key, value, shown, problem: None }
+                Row { id: id as u64, key, value, shown, problem: None, removed: false }
             })
             .collect();
         self.next = self.rows.len() as u64;
@@ -211,13 +218,26 @@ impl SecretEdit {
         let id = self.next;
         self.next += 1;
         let value = Draft::Text { content: Content::new(), original: None, edited: true };
-        self.rows.push(Row { id, key: String::new(), value, shown: true, problem: None });
+        self.rows.push(Row { id, key: String::new(), value, shown: true, problem: None, removed: false });
         Some(id)
     }
 
-    pub fn remove(&mut self, id: u64) {
-        if self.is_open() {
+    /// Mark a key as removed, or bring it back. It stays in its place,
+    /// struck out, until the edit is saved; a row that was added here and
+    /// never named has nothing to bring back and goes at once.
+    pub fn remove(&mut self, id: u64, removed: bool) {
+        if !self.is_open() {
+            return;
+        }
+        let empty = |row: &Row| match &row.value {
+            Draft::Text { content, original: None, .. } => row.key.is_empty() && content.text().is_empty(),
+            _ => false,
+        };
+        if removed && self.rows.iter().any(|row| row.id == id && empty(row)) {
             self.rows.retain(|row| row.id != id);
+        } else if let Some(row) = self.row(id) {
+            row.removed = removed;
+            row.problem = None;
         }
     }
 
@@ -225,7 +245,7 @@ impl SecretEdit {
         if !self.is_open() {
             return;
         }
-        if let Some(row) = self.row(id) {
+        if let Some(row) = self.row(id).filter(|row| !row.removed) {
             row.key = key.chars().filter(|c| !c.is_control()).collect();
             row.problem = None;
         }
@@ -243,7 +263,7 @@ impl SecretEdit {
         let Some(row) = self.row(id) else { return };
         let Draft::Text { content, edited, .. } = &mut row.value else { return };
         if action.is_edit() {
-            if !open {
+            if !open || row.removed {
                 return;
             }
             *edited = true;
@@ -254,7 +274,10 @@ impl SecretEdit {
     /// Work out the change that makes the Secret what the rows say.
     pub fn seal(&mut self) -> Outcome {
         let Some(object) = self.object.clone() else { return Outcome::Invalid };
-        let wanted: Vec<(String, Vec<u8>)> = self.rows.iter().map(|row| (row.key.clone(), row.bytes())).collect();
+        // The keys marked as removed are not among what is wanted.
+        let kept: Vec<usize> = (0..self.rows.len()).filter(|at| !self.rows[*at].removed).collect();
+        let wanted: Vec<(String, Vec<u8>)> =
+            kept.iter().map(|at| (self.rows[*at].key.clone(), self.rows[*at].bytes())).collect();
         for row in &mut self.rows {
             row.problem = None;
         }
@@ -263,7 +286,7 @@ impl SecretEdit {
             Ok(None) => Outcome::Unchanged,
             Err(problems) => {
                 for (at, problem) in problems {
-                    if let Some(row) = self.rows.get_mut(at) {
+                    if let Some(row) = kept.get(at).and_then(|at| self.rows.get_mut(*at)) {
                         row.problem = Some(problem);
                     }
                 }
@@ -343,7 +366,12 @@ mod tests {
         let mut edit = editing(json!({"note": "bGluZQo=", "key": "/+8=", "user": "YWRtaW4="}));
         type_text(&mut edit, 0, "first\nsecond");
         edit.rename(1, "cert".into());
-        edit.remove(2);
+        edit.remove(2, true);
+        // The key stays in its place, marked, and takes no typing.
+        assert!(edit.rows[2].removed && edit.rows.len() == 3);
+        type_text(&mut edit, 2, "ignored");
+        edit.rename(2, "ignored".into());
+        assert_eq!(edit.rows[2].key, "user");
         let added = edit.add().unwrap();
         assert!(edit.rows.last().unwrap().shown, "a new row shows what is typed in it");
         edit.rename(added, "token".into());
@@ -356,6 +384,26 @@ mod tests {
                 "metadata": {"resourceVersion": "7"},
             })
         );
+        // A removed key that is brought back is as it was.
+        let mut edit = editing(json!({"user": "YWRtaW4=", "key": "/+8="}));
+        edit.remove(0, true);
+        edit.remove(1, true);
+        let Outcome::Change(sealed) = edit.seal() else { panic!("a change") };
+        assert_eq!(sealed.counts(), (0, 2));
+        edit.remove(0, false);
+        edit.remove(1, false);
+        assert_eq!(edit.seal(), Outcome::Unchanged);
+        // A removed key does not clash with a new one of its name, and a
+        // row that was added and left empty simply goes.
+        edit.remove(0, true);
+        let again = edit.add().unwrap();
+        edit.rename(again, "user".into());
+        type_text(&mut edit, again, "root");
+        let blank = edit.add().unwrap();
+        edit.remove(blank, true);
+        assert_eq!(edit.rows.len(), 3);
+        let Outcome::Change(sealed) = edit.seal() else { panic!("a change") };
+        assert_eq!(sealed.patch()["data"], json!({"user": "cm9vdA=="}));
         // Typed and then put back as it was: nothing to send for it.
         let mut edit = editing(json!({"user": "YWRtaW4="}));
         type_text(&mut edit, 0, "admin");
@@ -395,7 +443,7 @@ mod tests {
         // While it is being saved the rows are not changed.
         edit.state = State::Saving;
         type_text(&mut edit, 0, "later");
-        edit.remove(0);
+        edit.remove(0, true);
         assert!(edit.add().is_none());
         assert_eq!(edit.rows.len(), 1);
         edit.state = State::Editing;
