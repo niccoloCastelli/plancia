@@ -659,3 +659,145 @@ fn the_order_of_the_columns_is_remembered_and_old_files_still_load() {
     assert_eq!(arranged_columns(&titles, &odd), [0, 1, 5, 2, 3, 4]);
     assert_eq!(arranged_columns(&[], &order), Vec::<usize>::new());
 }
+
+#[test]
+fn saved_views_are_kept_for_a_cluster_or_for_every_cluster() {
+    use plancia_core::{ColumnSettings, SavedSort, SavedView};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plancia/settings.toml");
+    let (dev, lab) = (Path::new("/clusters/dev.yaml"), Path::new("/clusters/lab.yaml"));
+    let crashing = SavedView {
+        name: "Crashing".into(),
+        kind: "pods".into(),
+        namespaces: vec!["shop".into(), "billing".into()],
+        filter: "CrashLoop".into(),
+        columns: ColumnSettings {
+            hidden: vec!["IP".into()],
+            widths: [("Node".to_string(), 140)].into(),
+            order: vec!["Status".into(), "Restarts".into()],
+        },
+        sort: Some(SavedSort { column: "Restarts".into(), descending: true }),
+    };
+    let plain = SavedView { name: "Everything".into(), kind: "deployments.apps".into(), ..SavedView::default() };
+
+    let mut settings = Settings::default();
+    assert!(settings.save_view(Some((dev, "dev")), crashing.clone()));
+    assert!(!settings.save_view(Some((dev, "dev")), crashing.clone()), "nothing changed");
+    assert!(settings.save_view(None, plain.clone()));
+    assert!(!settings.save_view(None, SavedView { name: "  ".into(), ..plain.clone() }), "a view needs a name");
+    // A cluster has its own views, then those of every cluster.
+    assert_eq!(settings.views_of(dev, "dev"), [(false, &crashing), (true, &plain)]);
+    assert_eq!(settings.views_of(lab, "lab"), [(true, &plain)]);
+    assert_eq!(settings.views_of(dev, "other"), [(true, &plain)], "the context is part of what a cluster is");
+
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[[views]]") && text.contains("[[cluster-views]]"), "{text}");
+    let read = Settings::load(&path);
+    assert_eq!(read.warning, None);
+    assert_eq!(read.settings, settings);
+    assert_eq!(read.settings.view(Some((dev, "dev")), "pods", "Crashing"), Some(&crashing));
+
+    // Saving under the same kind and name replaces the view where it is.
+    let wider = SavedView { filter: "Error".into(), ..crashing.clone() };
+    assert!(settings.save_view(Some((dev, "dev")), wider.clone()));
+    assert_eq!(settings.views_of(dev, "dev")[0], (false, &wider));
+    // The same name for another kind is another view.
+    assert!(settings.save_view(Some((dev, "dev")), SavedView { kind: "services".into(), ..wider.clone() }));
+    assert_eq!(settings.views_of(dev, "dev").len(), 3);
+
+    // Renaming: not onto nothing, not onto a name the kind already has.
+    assert!(!settings.rename_view(Some((dev, "dev")), "pods", "Crashing", "  "));
+    assert!(!settings.rename_view(Some((dev, "dev")), "pods", "Missing", "New"));
+    assert!(settings.rename_view(Some((dev, "dev")), "pods", "Crashing", " Broken "));
+    assert!(settings.view(Some((dev, "dev")), "pods", "Broken").is_some());
+    assert!(settings.view(Some((dev, "dev")), "pods", "Crashing").is_none());
+
+    // To every cluster and back.
+    assert!(settings.move_view(dev, "dev", "pods", "Broken", true));
+    assert_eq!(settings.views_of(lab, "lab").len(), 2, "the other cluster has it now");
+    assert!(!settings.move_view(dev, "dev", "pods", "Broken", true), "it is no longer the cluster's");
+    assert!(settings.move_view(lab, "lab", "pods", "Broken", false), "any cluster can take it for itself");
+    assert_eq!(settings.views_of(dev, "dev").iter().filter(|(_, view)| view.name == "Broken").count(), 0);
+    // Where a view of that kind and name already is, nothing moves.
+    assert!(settings.save_view(None, SavedView { name: "Broken".into(), kind: "pods".into(), ..SavedView::default() }));
+    assert!(!settings.move_view(lab, "lab", "pods", "Broken", true));
+
+    // Removing the last view of a cluster forgets the cluster's entry.
+    assert!(settings.remove_view(Some((lab, "lab")), "pods", "Broken"));
+    assert!(!settings.remove_view(Some((lab, "lab")), "pods", "Broken"));
+    assert!(settings.cluster_views.iter().all(|cluster| cluster.context != "lab"));
+    assert!(
+        settings.remove_view(None, "pods", "Broken") && settings.remove_view(None, "deployments.apps", "Everything")
+    );
+    assert!(settings.views.is_empty());
+}
+
+#[test]
+fn pinned_objects_are_kept_for_each_cluster() {
+    use plancia_core::Pin;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plancia/settings.toml");
+    let (dev, lab) = (Path::new("/clusters/dev.yaml"), Path::new("/clusters/lab.yaml"));
+    let web = Pin::new("apps", "v1", "Deployment", Some("shop"), "web");
+    let node = Pin::new("", "v1", "Node", None, "node-1");
+    let release = Pin::release("shop", "web");
+
+    let mut settings = Settings::default();
+    assert!(settings.pin(dev, "dev", web.clone()));
+    assert!(!settings.pin(dev, "dev", web.clone()), "it was pinned");
+    assert!(settings.pin(dev, "dev", node.clone()));
+    assert!(settings.pin(lab, "lab", release.clone()));
+    assert_eq!(settings.pins_of(dev, "dev"), [web.clone(), node.clone()], "in the order they were pinned");
+    assert!(settings.is_pinned(dev, "dev", &web) && !settings.is_pinned(lab, "lab", &web));
+    // The same object served in another version is still the pinned one.
+    assert!(settings.is_pinned(dev, "dev", &Pin::new("apps", "v2", "Deployment", Some("shop"), "web")));
+    // A release called like a Deployment is another thing.
+    assert!(!settings.is_pinned(dev, "dev", &release));
+
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[[pins]]") && text.contains("[[pins.pins]]"), "{text}");
+    // The core group and a missing namespace are simply not written.
+    assert!(!text.contains("group = \"\"") && !text.contains("namespace = \"\""), "{text}");
+    let read = Settings::load(&path);
+    assert_eq!(read.warning, None);
+    assert_eq!(read.settings, settings);
+
+    assert!(settings.unpin(dev, "dev", &web) && !settings.unpin(dev, "dev", &web));
+    assert_eq!(settings.pins_of(dev, "dev"), std::slice::from_ref(&node));
+    assert!(settings.unpin(dev, "dev", &node));
+    assert!(settings.pins.iter().all(|cluster| cluster.context != "dev"), "a cluster without pins has no entry");
+    assert_eq!(settings.pins_of(lab, "lab"), [release]);
+}
+
+#[test]
+fn settings_of_older_versions_load_without_views_and_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plancia/settings.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // What 1.1.0 wrote: no views, no pins.
+    std::fs::write(&path, "theme = \"dark\"\nzoom = 110\n\n[columns.pods]\nhidden = [\"IP\"]\n").unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    assert!(loaded.settings.views.is_empty() && loaded.settings.cluster_views.is_empty());
+    assert!(loaded.settings.pins.is_empty());
+    assert_eq!(loaded.settings.zoom, 110);
+    // Writing it back adds none of the new sections.
+    loaded.settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("views") && !text.contains("pins"), "{text}");
+
+    // A view or a pin with only what it must have reads with the rest
+    // at its defaults: all namespaces, no filter, the kind's own columns.
+    let hand = "[[views]]\nname = \"All\"\nkind = \"pods\"\n\n[[cluster-views]]\nkubeconfig = \"/k\"\ncontext = \"dev\"\n\n\
+                [[pins]]\nkubeconfig = \"/k\"\ncontext = \"dev\"\n\n[[pins.pins]]\nversion = \"v1\"\nkind = \"Node\"\nname = \"n1\"\n";
+    std::fs::write(&path, hand).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.warning, None);
+    let view = &loaded.settings.views[0];
+    assert!(view.namespaces.is_empty() && view.filter.is_empty() && view.columns.is_empty() && view.sort.is_none());
+    assert!(loaded.settings.views_of(Path::new("/k"), "dev").len() == 1, "a cluster's empty entry holds no view");
+    let pin = &loaded.settings.pins_of(Path::new("/k"), "dev")[0];
+    assert_eq!((pin.group.as_str(), pin.namespace.as_deref(), pin.name.as_str()), ("", None, "n1"));
+}

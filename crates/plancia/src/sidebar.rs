@@ -19,6 +19,34 @@ pub fn subgroup_key(section: Section, title: &str) -> String {
     format!("{}/{title}", section.key())
 }
 
+/// An entry of the left menu that the collapsed menu shows as an icon:
+/// a section, or one of the two groups of what the user kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    /// The pinned objects of the cluster.
+    Pinned,
+    /// The saved views of the cluster.
+    Views,
+    Section(Section),
+}
+
+impl Group {
+    /// The name of the group in the settings' list of open groups.
+    pub fn key(self) -> &'static str {
+        match self {
+            Group::Pinned => crate::views_view::PINNED_KEY,
+            Group::Views => crate::views_view::VIEWS_KEY,
+            Group::Section(section) => section.key(),
+        }
+    }
+}
+
+impl From<Section> for Group {
+    fn from(section: Section) -> Self {
+        Group::Section(section)
+    }
+}
+
 impl App {
     /// Open the group inside `section` that lists `kind`, if it is in one:
     /// going to a kind shows where it is. Returns whether a group opened.
@@ -41,9 +69,19 @@ impl App {
         Section::shown(tab.browser.catalog())
     }
 
+    /// What each entry of the left menu is, top to bottom: what the
+    /// user kept in the cluster (pinned objects, saved views) where there
+    /// is some, then the sections.
+    pub(crate) fn sidebar_groups(&self, tab: &ClusterTab) -> Vec<Group> {
+        let kept = self.kept_groups(tab).into_iter().map(|(group, _)| group);
+        let sections = Self::sections(tab).into_iter().filter(|section| section.inside().is_none());
+        kept.chain(sections.map(Group::Section)).collect()
+    }
+
     /// The entries of the left menu, top to bottom.
     pub(crate) fn sidebar_nodes(&self, tab: &ClusterTab) -> Vec<NavNode<Message>> {
-        Self::sections(tab)
+        let kept = self.kept_groups(tab).into_iter().map(|(_, group)| NavNode::Group(group));
+        let sections = Self::sections(tab)
             .into_iter()
             // A section that shows inside another one's group has no
             // entry of its own. Those come last, so the positions of the
@@ -60,8 +98,8 @@ impl App {
                         Message::SelectSection(tab.id, section),
                     ))
                 }
-            })
-            .collect()
+            });
+        kept.chain(sections).collect()
     }
 
     pub(crate) fn sidebar<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
@@ -74,8 +112,8 @@ impl App {
             .cursor(cursor)
             .on_handle(self.shell.dragging, |event| Message::Shell(crate::shell::Msg::SidebarHandle(event)))
             .on_group_menu({
-                let sections = Self::sections(tab);
-                move |index| Message::Shell(crate::shell::Msg::GroupMenu(sections.get(index).copied()))
+                let groups = self.sidebar_groups(tab);
+                move |index| Message::Shell(crate::shell::Msg::GroupMenu(groups.get(index).copied()))
             })
             .view()
     }

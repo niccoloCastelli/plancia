@@ -13,6 +13,7 @@ use crate::focus;
 use crate::font;
 use crate::icon::Icon;
 use crate::space::*;
+use crate::status::Status;
 use crate::style;
 use crate::theme::{ColorToken as T, Theme};
 use crate::tip;
@@ -29,13 +30,62 @@ pub struct NavLeaf<M> {
     pub count: Option<usize>,
     pub selected: bool,
     pub on_press: M,
+    /// A few words after the label, in the secondary colour: where the
+    /// thing is, e.g. the namespace of a pinned object. It gives way to
+    /// the label: it is cut first.
+    pub detail: Option<String>,
+    /// How the thing stands, as a mark at the right end of the row.
+    pub status: Option<Status>,
+    /// The thing is not there (a pinned object that was deleted): the
+    /// icon and the label are drawn muted.
+    pub dim: bool,
+    /// What the tooltip of the row says. Without it a row has a tooltip
+    /// only when its label was cut: the whole label.
+    pub tip: Option<String>,
 }
 
 impl<M> NavLeaf<M> {
     pub fn new(label: impl Into<String>, icon: Option<Icon>, selected: bool, on_press: M) -> Self {
-        Self { label: label.into(), icon, count: None, selected, on_press }
+        Self {
+            label: label.into(),
+            icon,
+            count: None,
+            selected,
+            on_press,
+            detail: None,
+            status: None,
+            dim: false,
+            tip: None,
+        }
+    }
+
+    /// The same entry with a few words after its label.
+    pub fn with_detail(mut self, detail: Option<String>) -> Self {
+        self.detail = detail.filter(|detail| !detail.is_empty());
+        self
+    }
+
+    /// The same entry with a status mark at its right end.
+    pub fn with_status(mut self, status: Option<Status>) -> Self {
+        self.status = status;
+        self
+    }
+
+    /// The same entry drawn muted: what it leads to is not there.
+    pub fn dimmed(mut self, dim: bool) -> Self {
+        self.dim = dim;
+        self
+    }
+
+    /// The same entry with this tooltip.
+    pub fn with_tip(mut self, tip: impl Into<String>) -> Self {
+        self.tip = Some(tip.into());
+        self
     }
 }
+
+/// The most room the words after a label take, as a share of the row.
+const DETAIL_SHARE: f32 = 0.4;
 
 /// What a group holds: entries, headings between them, and groups of
 /// its own, one level deep, that open and close like it does.
@@ -152,27 +202,55 @@ fn leaf<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let weight = if item.selected { font::UI_MEDIUM } else { font::UI };
     let count = item.count.map(|count| count.to_string());
+    let mark = if item.status.is_some() { STATUS_DOT + NAV_GAP } else { 0.0 };
     // What is left for the label between the icon and the count.
     let room = width.map(|width| {
         let icon = if item.icon.is_some() || keep_slot { ICON_MD + NAV_GAP } else { 0.0 };
         let count = count.as_deref().map_or(0.0, |count| crate::measure::width(count, UI_SMALL, font::UI) + NAV_GAP);
-        width - 2.0 * SPACE_2 - indent - SPACE_2 - icon - count
+        width - 2.0 * SPACE_2 - indent - SPACE_2 - icon - count - mark
     });
+    // The words after the label take what they need, up to their share
+    // of the row; the label has the rest.
+    let detail = item.detail.map(|detail| match room {
+        Some(room) => {
+            let most = (room * DETAIL_SHARE).max(0.0);
+            let (shown, _) = crate::measure::fit(&detail, UI_SMALL, font::UI, most);
+            let taken = crate::measure::width(&shown, UI_SMALL, font::UI) + NAV_GAP;
+            (shown, taken)
+        }
+        None => (detail, 0.0),
+    });
+    let room = room.map(|room| room - detail.as_ref().map_or(0.0, |(_, taken)| *taken));
     let (label, whole) = fitted(item.label, weight, room);
+    let whole = item.tip.or(whole);
     let mut content = row![].spacing(NAV_GAP).align_y(Alignment::Center);
     if let Some(glyph) = item.icon {
         // The colour of the label at rest.
-        let token = if item.selected { T::Text } else { T::TextSecondary };
+        let token = match (item.dim, item.selected) {
+            (true, _) => T::TextMuted,
+            (false, true) => T::Text,
+            (false, false) => T::TextSecondary,
+        };
         content = content.push(widget::icon(theme, glyph, ICON_MD, token));
     } else if keep_slot {
         content = content.push(Space::new().width(ICON_MD));
     }
-    content = content
-        .push(container(text(label).size(UI).font(weight).wrapping(Wrapping::None)).width(Length::Fill).clip(true));
+    let mut name = text(label).size(UI).font(weight).wrapping(Wrapping::None);
+    if item.dim {
+        name = name.color(theme.color(T::TextMuted));
+    }
+    content = content.push(container(name).width(Length::Fill).clip(true));
+    if let Some((detail, _)) = detail {
+        content =
+            content.push(text(detail).size(UI_SMALL).color(theme.color(T::TextSecondary)).wrapping(Wrapping::None));
+    }
     if let Some(count) = count {
         // Never `text-muted`: the row may be on its hover or selected fill.
         let token = if item.selected { T::Text } else { T::TextSecondary };
         content = content.push(text(count).size(UI_SMALL).color(theme.color(token)).wrapping(Wrapping::None));
+    }
+    if let Some(status) = item.status {
+        content = content.push(crate::status::mark(theme, status));
     }
     let row = button(container(content).center_y(Length::Fill).padding(Padding {
         left: indent,

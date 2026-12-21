@@ -22,6 +22,7 @@ use crate::clusters::{ClusterDialog, ClusterMsg};
 use crate::icons::{action, named};
 use crate::keys::{self, CLUSTER_BAR, Command, DOCK, LEFT_MENU, POD_COMB, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
 use crate::section::Section;
+use crate::sidebar::Group;
 use crate::view::connection_status;
 
 /// The titles of the menus in the title bar.
@@ -323,6 +324,8 @@ impl App {
                 tab.browser.popup_open()
                     || tab.browser.ask.is_some()
                     || tab.forwards.ask.is_some()
+                    || tab.view_ask.is_some()
+                    || tab.pins.ask.is_some()
                     || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
                     || tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())
                     || tab.automations.ask.is_some()
@@ -369,7 +372,9 @@ impl App {
 
     /// The rows of the menu of a group of the collapsed left menu: its
     /// kinds, the current one checked.
-    fn group_menu_items(&self, section: Section) -> Vec<MenuItem<Message>> {
+    fn group_menu_items(&self, group: Group) -> Vec<MenuItem<Message>> {
+        // The pinned objects, or the saved views.
+        let Group::Section(section) = group else { return self.kept_menu_items(group) };
         let Some(tab) = self.active_tab() else { return Vec::new() };
         let Some(catalog) = tab.browser.catalog() else {
             return vec![MenuItem::disabled("Waiting for the cluster...")];
@@ -406,7 +411,7 @@ impl App {
         } else if let Some(context) = &self.rail_menu {
             Some(self.cluster_menu_items(context))
         } else {
-            self.shell.group_menu.map(|section| self.group_menu_items(section))
+            self.shell.group_menu.map(|group| self.group_menu_items(group))
         }
     }
 
@@ -441,10 +446,10 @@ impl App {
                 layers.push(menu::at(at, menu::menu(t, items, row), Message::RailMenu(None)));
             }
         }
-        if let Some(section) = self.shell.group_menu {
-            let sections = self.active_tab().map(Self::sections).unwrap_or_default();
-            let index = sections.iter().position(|s| *s == section).unwrap_or_default();
-            let items = self.group_menu_items(section);
+        if let Some(group) = self.shell.group_menu {
+            let groups = self.active_tab().map(|tab| self.sidebar_groups(tab)).unwrap_or_default();
+            let index = groups.iter().position(|shown| *shown == group).unwrap_or_default();
+            let items = self.group_menu_items(group);
             let x = CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH;
             let y = TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index);
             let at = menu::place(
@@ -475,6 +480,12 @@ impl App {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.argo_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.views_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.pins_dialog(tab)) {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.automations_dialog(tab)) {
@@ -707,7 +718,7 @@ pub enum Msg {
     /// Collapse or expand the left menu.
     ToggleSidebar,
     /// Open the menu of a group of the collapsed left menu, or close it.
-    GroupMenu(Option<Section>),
+    GroupMenu(Option<Group>),
     /// Open or close a group inside a group of the left menu, by its key
     /// in the settings (`sidebar::subgroup_key`).
     ToggleSubgroup(String),
@@ -735,7 +746,7 @@ pub struct State {
     /// The left menu's edge is being dragged.
     pub dragging: bool,
     /// The group of the collapsed left menu whose menu is open.
-    pub group_menu: Option<Section>,
+    pub group_menu: Option<Group>,
     /// The list of keyboard shortcuts is open.
     pub shortcuts: bool,
     /// The dialog of a cluster that is open: rename, settings or remove.
@@ -886,7 +897,7 @@ impl App {
             .menu
             .map(|index| format!("bar:{index}"))
             .or_else(|| self.rail_menu.as_ref().map(|context| format!("cluster:{context}")))
-            .or_else(|| self.shell.group_menu.map(|section| format!("group:{}", section.key())));
+            .or_else(|| self.shell.group_menu.map(|group| format!("group:{}", group.key())));
         if menu != self.shell.menu_of {
             self.shell.menu_of = menu;
             self.shell.menu_row = None;
@@ -898,6 +909,14 @@ impl App {
             Some("ask")
         } else if self.active_tab().is_some_and(|tab| tab.forwards.ask.is_some()) {
             Some("forwards-ask")
+        } else if let Some(ask) = self.active_tab().and_then(|tab| tab.view_ask.as_ref()) {
+            Some(match ask {
+                crate::views::Ask::SaveAs { .. } => "view-save",
+                crate::views::Ask::Rename { .. } => "view-rename",
+                crate::views::Ask::Delete { .. } => "view-delete",
+            })
+        } else if self.active_tab().is_some_and(|tab| tab.pins.ask.is_some()) {
+            Some("pin-missing")
         } else if self.active_tab().is_some_and(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
             Some("helm-ask")
         } else if self.active_tab().is_some_and(|tab| tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())) {
@@ -949,6 +968,8 @@ impl App {
                 | Message::Menu(Some(_))
                 | Message::RailMenu(Some(_))
                 | Message::ShowDialog(_)
+                | Message::Views(..)
+                | Message::Pins(..)
         ) {
             self.shell.group_menu = None;
         }
@@ -1319,6 +1340,19 @@ impl App {
             let answer = |event| Message::Forwards(tab.id, event);
             return Some((vec![answer(crate::forwards::Event::Cancel), answer(crate::forwards::Event::Confirm)], 0));
         }
+        // A dialog of the saved views: Cancel, then the action.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.view_ask.is_some()) {
+            let answer = |event| Message::Views(tab.id, event);
+            return Some((vec![answer(crate::views::Event::Cancel), answer(crate::views::Event::Confirm)], 0));
+        }
+        // A pin whose object is gone: keep it, or take it off.
+        if let Some(tab) = self.active_tab()
+            && let Some(pin) = &tab.pins.ask
+        {
+            let answer = |event| Message::Pins(tab.id, event);
+            let unpin = crate::pins::Event::Set(vec![pin.clone()], false);
+            return Some((vec![answer(crate::pins::Event::Keep), answer(unpin)], 0));
+        }
         // A question of the Helm section: Cancel, then the action.
         if let Some(tab) = self.active_tab().filter(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
             let answer = |event| Message::Helm(tab.id, event);
@@ -1404,6 +1438,8 @@ impl App {
                 {
                     tab.browser.ask = None;
                     tab.forwards.ask = None;
+                    tab.view_ask = None;
+                    tab.pins.ask = None;
                     if let Some(helm) = &mut tab.helm {
                         helm.ask = None;
                     }

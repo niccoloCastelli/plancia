@@ -34,6 +34,8 @@
 //! - [`schema`] reads the fields of a kind from the cluster's OpenAPI
 //!   documents, and [`assist`] uses them to check YAML being edited and
 //!   to offer the fields that fit at a place.
+//! - [`views`] is what a person keeps at hand in a cluster: saved views
+//!   (a list as it was arranged, under a name) and pinned objects.
 //! - [`object`], [`path`] and [`yaml`] are helpers over dynamic objects:
 //!   identity and summary, printer-column paths, YAML rendering.
 //!
@@ -68,6 +70,7 @@ pub mod slim;
 pub mod status;
 pub mod store;
 pub mod view;
+pub mod views;
 pub mod yaml;
 
 pub use catalog::{Catalog, ClusterEntry, ConnectionState, display_path};
@@ -76,8 +79,8 @@ pub use session::{
     ClusterSession, ConnectOptions, NamespaceInfo, NamespacePhase, ObjectEvent, ServerVersion, SessionError,
 };
 pub use settings::{
-    ClusterForwards, ClusterGuard, ClusterNames, ClusterNamespaces, ColumnSettings, Favourite, Logins, Settings,
-    ThemeChoice, TitleBar,
+    ClusterForwards, ClusterGuard, ClusterNames, ClusterNamespaces, ClusterPins, ClusterViews, ColumnSettings,
+    Favourite, Logins, Settings, ThemeChoice, TitleBar,
 };
 
 pub use discovery::{ApiCatalog, ResourceKind};
@@ -93,3 +96,4 @@ pub use relation::{ChildIndex, Container, Relation, Rollup};
 pub use schema::Schema;
 pub use store::{Query, ResourceStore, Scope, StoreOptions, Update, WatchHandle, WatchInfo, WatchStatus};
 pub use view::{CellValue, ColumnDef, Level, ListView, PrinterColumn, Size};
+pub use views::{Pin, SavedSort, SavedView};

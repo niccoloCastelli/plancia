@@ -147,6 +147,12 @@ pub struct ClusterTab {
     /// The port-forwards of the cluster, saved and running, for as long
     /// as the tab is open. They stop when it is disconnected or closed.
     pub forwards: crate::forwards::Forwards,
+    /// The objects pinned in the cluster and how each stands, for as
+    /// long as the tab is open.
+    pub pins: crate::pins::Pins,
+    /// The dialog of a saved view that is open: its name, or whether to
+    /// delete it.
+    pub view_ask: Option<crate::views::Ask>,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// What every change to the cluster asks first: shut while the
@@ -297,6 +303,11 @@ pub enum Message {
     /// Something the user did with a port-forward, or one that started,
     /// could not, or changed.
     Forwards(TabId, crate::forwards::Event),
+    /// The saved views of a cluster: the menu of the view header, the
+    /// dialogs, and applying one.
+    Views(TabId, crate::views::Event),
+    /// The pinned objects of a cluster.
+    Pins(TabId, crate::pins::Event),
     /// The events about the object in the side panel.
     EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
@@ -957,6 +968,10 @@ impl App {
                 trace::mark("API discovered");
                 let effect = match result {
                     Ok(catalog) => {
+                        // The pinned objects are followed from now on.
+                        if let Some(store) = &tab.browser.store {
+                            tab.pins.connected(store, &catalog);
+                        }
                         tab.browser.api = Api::Loaded(catalog);
                         tab.browser.enter(tab.section)
                     }
@@ -1025,6 +1040,7 @@ impl App {
                 if let Some(helm) = &mut tab.helm {
                     helm.apply(&updates, &tab.browser.namespaces);
                 }
+                tab.pins.apply(&updates);
                 if let Some(argo) = &mut tab.argo {
                     argo.apply(&updates, self.now);
                 }
@@ -1310,6 +1326,8 @@ impl App {
                 Task::none()
             }
             Message::Forwards(id, event) => self.update_forwards(id, event),
+            Message::Views(id, event) => self.update_views(id, event),
+            Message::Pins(id, event) => self.update_pins(id, event),
             Message::EventsLoaded(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.events_loaded(&kind, &key, result.map_err(|err| err.to_string()));
@@ -1645,6 +1663,9 @@ impl App {
             browser.namespaces = self.settings.namespaces_of(&entry.source, &context).iter().cloned().collect();
             forwards = crate::forwards::Forwards::open(self.settings.forwards_of(&entry.source, &context));
         }
+        browser.views = self.kept_views(&context);
+        browser.pins = self.kept_pins(&context);
+        let pins = crate::pins::Pins::open(&browser.pins);
         browser.layouts = self
             .settings
             .columns
@@ -1670,6 +1691,8 @@ impl App {
             automations,
             dock: crate::dock::Dock::default(),
             forwards,
+            pins,
+            view_ask: None,
             prometheus: Prometheus::Unknown,
             gate,
             typed: String::new(),
@@ -1686,7 +1709,7 @@ impl App {
 
     /// Write the namespace choice and the column layouts of a tab to the
     /// settings file, if the tab changed them.
-    fn keep_view(&mut self, id: TabId) -> Task<Message> {
+    pub(crate) fn keep_view(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         if !std::mem::take(&mut tab.browser.unsaved) {
             return Task::none();
@@ -1703,7 +1726,7 @@ impl App {
     }
 
     /// Make sure the sidebar group of `section` is open, if it is a group.
-    fn open_group(&mut self, section: Section) -> Task<Message> {
+    pub(crate) fn open_group(&mut self, section: Section) -> Task<Message> {
         if section.is_group() && self.settings.set_sidebar_open(section.key(), true) {
             self.save_settings()
         } else {
@@ -1732,7 +1755,7 @@ impl App {
     }
 
     /// Write the settings file on a blocking thread.
-    fn save_settings(&mut self) -> Task<Message> {
+    pub(crate) fn save_settings(&mut self) -> Task<Message> {
         self.settings.theme = self.appearance;
         let Some(path) = self.settings_path.clone() else { return Task::none() };
         let settings = self.settings.clone();
@@ -1820,6 +1843,7 @@ impl App {
         tab.discovery = None;
         tab.browser.disconnect();
         tab.forwards.disconnected();
+        tab.pins.disconnected();
         tab.dock.reconnect();
         tab.overview = None;
         tab.helm = None;
@@ -1897,7 +1921,7 @@ impl App {
         }
     }
 
-    fn sync_overview(&mut self, id: TabId) -> Task<Message> {
+    pub(crate) fn sync_overview(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         // The Helm section watches Helm's Secrets while it shows.
         match (tab.section, &tab.browser.store, &tab.browser.api) {
@@ -2132,7 +2156,7 @@ impl App {
     /// Start what a change to a tab's browser asks for, and read the
     /// events of the object in its side panel when they are due, and its
     /// history when the cluster has a Prometheus.
-    fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
+    pub(crate) fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         let now = self.now;
         let range = self.usage_range;
         let login = match self.tabs.iter().find(|t| t.id == id) {
@@ -2407,6 +2431,11 @@ impl App {
             Effect::ScrollTable(y) => {
                 return operation::scroll_to(table_id(), AbsoluteOffset { x: None, y: Some(y) });
             }
+            Effect::Pin(targets, pinned) => {
+                let pins = targets.iter().map(|target| crate::pins::pin_of(&target.kind, &target.key)).collect();
+                return self.update_pins(id, crate::pins::Event::Set(pins, pinned));
+            }
+            Effect::View(choice) => return self.update_views(id, crate::views::Event::Choose(choice)),
             other => other,
         };
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
@@ -2422,6 +2451,8 @@ impl App {
             | Effect::Editor(_)
             | Effect::OpenLogs(..)
             | Effect::OpenShell(..)
+            | Effect::Pin(..)
+            | Effect::View(_)
             | Effect::FocusFilter => Task::none(),
             Effect::Automate(name, targets) => {
                 self.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)))

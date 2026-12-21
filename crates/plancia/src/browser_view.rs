@@ -157,6 +157,29 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
     })
 }
 
+/// What the view header calls the list: the name the sidebar gives the
+/// kind, else the kind itself.
+fn list_title(tab: &ClusterTab, list: &List) -> String {
+    tab.browser
+        .catalog()
+        .into_iter()
+        .flat_map(|catalog| tab.section.kinds(catalog))
+        .flat_map(|group| group.kinds)
+        .find(|(_, kind)| *kind == list.kind)
+        .map_or_else(|| list.kind.kind.clone(), |(label, _)| label)
+}
+
+/// What the view header says of the namespaces the list is limited to:
+/// the one chosen, or how many. Nothing for all of them, or for a kind
+/// that has none.
+fn namespaces_label(tab: &ClusterTab, list: &List) -> Option<String> {
+    let chosen = &tab.browser.namespaces;
+    (list.kind.namespaced && !chosen.is_empty()).then(|| match chosen.len() {
+        1 => chosen.iter().next().cloned().unwrap_or_default(),
+        count => format!("{count} namespaces"),
+    })
+}
+
 /// The columns whose text is an address, a version or an image.
 const MONO_COLUMNS: [&str; 6] = ["IP", "Cluster IP", "Internal IP", "Version", "Image", "Images"];
 
@@ -353,30 +376,17 @@ impl App {
     fn header_row<'a>(&'a self, tab: &'a ClusterTab, list: &'a List, width: f32) -> Element<'a, Message> {
         let t = self.theme();
         let id = tab.id;
-        // The name the sidebar gives the kind, else the kind itself.
-        let name = tab
-            .browser
-            .catalog()
-            .into_iter()
-            .flat_map(|catalog| tab.section.kinds(catalog))
-            .flat_map(|group| group.kinds)
-            .find(|(_, kind)| *kind == list.kind)
-            .map_or_else(|| list.kind.kind.clone(), |(label, _)| label);
-        let mut taken = plancia_ui::measure::width(&name, TITLE, font::UI_SEMIBOLD);
+        let name = list_title(tab, list);
+        let mut taken = self.header_lead(tab, list);
         let mut left = row![widget::title(t, name)].spacing(SPACE_3).align_y(Alignment::Center);
 
         // The namespaces the view is limited to, as a way to change them.
         let chosen = &tab.browser.namespaces;
-        if list.kind.namespaced && !chosen.is_empty() {
-            let label = match chosen.len() {
-                1 => chosen.iter().next().cloned().unwrap_or_default(),
-                count => format!("{count} namespaces"),
-            };
+        if let Some(label) = namespaces_label(tab, list) {
             let mut content = row![].spacing(6).align_y(Alignment::Center);
             if let Some(glyph) = Icon::by_name("square-dashed") {
                 content = content.push(widget::icon(t, glyph, ICON_SM, T::TextSecondary));
             }
-            taken += SPACE_3 + 2.0 * SPACE_2 + ICON_SM + 6.0 + plancia_ui::measure::width(&label, UI, font::UI);
             content = content.push(text(label).size(UI).color(t.color(T::TextSecondary)).wrapping(Wrapping::None));
             let open = Message::Browse(id, Action::Namespaces(picker::Event::Open));
             let filter = button(content)
@@ -421,9 +431,15 @@ impl App {
                 Some(Message::SetFilter(id, next)),
             ));
         }
+        // The saved views of the kind, after the namespaces: with its
+        // words where the filter field keeps its least width beside it.
+        let compact =
+            width - taken - buttons - 2.0 * SPACE_3 - self.views_control_width(tab, false) < HEADER_FILTER_MIN;
+        taken += SPACE_3 + self.views_control_width(tab, compact);
+        left = left.push(self.views_control(tab, compact));
         // What is left for the filter field after the title, the
-        // namespaces and the buttons; the count shows only when the
-        // field has its whole width and there is still room.
+        // namespaces, the views and the buttons; the count shows only
+        // when the field has its whole width and there is still room.
         let room = width - taken - buttons - SPACE_3;
         let field = room.clamp(HEADER_FILTER_MIN, HEADER_FILTER_WIDTH);
         if room - HEADER_FILTER_WIDTH >= SPACE_3 + plancia_ui::measure::width(&count, MONO, font::MONO) {
@@ -445,6 +461,17 @@ impl App {
                 (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
             ));
         row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center).height(Length::Fill).into()
+    }
+
+    /// The width of what stands before the views control in the view
+    /// header: the title and the namespaces. The menu of the control
+    /// hangs at this distance from the left edge of the list.
+    fn header_lead(&self, tab: &ClusterTab, list: &List) -> f32 {
+        let title = plancia_ui::measure::width(&list_title(tab, list), TITLE, font::UI_SEMIBOLD);
+        let namespaces = namespaces_label(tab, list).map_or(0.0, |label| {
+            SPACE_3 + 2.0 * SPACE_2 + ICON_SM + 6.0 + plancia_ui::measure::width(&label, UI, font::UI)
+        });
+        title + namespaces
     }
 
     fn list_area<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
@@ -628,6 +655,20 @@ impl App {
             }
             None => body,
         };
+        // The menu of the saved views hangs under its control in the header.
+        let body: Element<'a, Message> = match tab.browser.views_menu {
+            Some(highlighted) => {
+                let items = self.views_menu_items(tab);
+                let close = Message::Views(id, crate::views::Event::Menu(false));
+                let lead = self.header_lead(tab, list) + SPACE_3;
+                let layer = responsive(move |area| {
+                    let at = iced::Point::new(lead.min((area.width - MENU_WIDTH).max(0.0)), 0.0);
+                    menu::at(at, menu::menu(t, items.clone(), highlighted), close.clone())
+                });
+                stack![body, layer].into()
+            }
+            None => body,
+        };
         // The context menu opens where the pointer was, kept inside the list.
         let body: Element<'a, Message> = match &tab.browser.context {
             Some(context) => {
@@ -786,6 +827,11 @@ impl App {
                     });
                 }
             }
+        }
+        // Pinned, the object stays at hand in the left menu.
+        if panel.edit.is_none() {
+            let pinned = tab.browser.is_pinned(&panel.kind, &panel.key);
+            bar = bar.push(self.pin_button(pinned, Message::Browse(id, Action::Pin)));
         }
         let mut head =
             column![bar].spacing(SPACE_2).padding(Padding { top: SPACE_3, bottom: 0.0, left: SPACE_4, right: SPACE_4 });

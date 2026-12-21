@@ -18,6 +18,14 @@
 //!   `filter:<field>=<value>`, `highlight:<pattern>` (a new rule; the
 //!   settings folder should be a scratch one) and `export:<file>` (three
 //!   seconds later, so `PLANCIA_WAIT` should be longer).
+//! - `PLANCIA_PIN=1` pins the row `PLANCIA_SELECT` selected.
+//!   `PLANCIA_VIEW=<step,step>` does these to the saved views, in order:
+//!   `menu` (the menu of the view header), `ask` (the Save view dialog),
+//!   `name:<text>`, `save:<name>` (the list as it is, under that name),
+//!   `global`, `rename`, `delete` (on the applied view), and
+//!   `apply:<kind>/<name>` or `apply-global:<kind>/<name>` (the kind as
+//!   kubectl names it, e.g. `pods`). The settings folder should be a
+//!   scratch one.
 //! - `PLANCIA_NAMESPACES=<a,b>` chooses those namespaces before the list
 //!   opens; `PLANCIA_PICKER=open|<search text>` leaves the namespace
 //!   picker's menu open; `PLANCIA_DRAWER=<width>` drags the detail drawer
@@ -514,6 +522,39 @@ mod enabled {
                 steps.push(Message::Browse(tab, Action::Edit(crate::browser::EditEvent::Begin)));
             }
             _ => {}
+        }
+        // `PLANCIA_PIN=1` pins the row `PLANCIA_SELECT` selected, as its
+        // menu does. `PLANCIA_VIEW=<step,step>` does these to the saved
+        // views, in order.
+        if env("PLANCIA_PIN").is_some() {
+            steps.push(Message::Browse(tab, Action::Run(crate::browser::Command::Pin(true))));
+        }
+        for step in env("PLANCIA_VIEW").iter().flat_map(|steps| steps.split(',')) {
+            use crate::browser::{ViewChoice, ViewRef};
+            use crate::views::Event as View;
+            let (what, value) = step.split_once(':').unwrap_or((step, ""));
+            let view = |event| Message::Views(tab, event);
+            match what {
+                "menu" => steps.push(view(View::Menu(true))),
+                "ask" => steps.push(view(View::Choose(ViewChoice::SaveAs))),
+                "name" => steps.push(view(View::Name(value.to_string()))),
+                "save" => {
+                    steps.push(view(View::Choose(ViewChoice::SaveAs)));
+                    steps.push(view(View::Name(value.to_string())));
+                    steps.push(view(View::Confirm));
+                }
+                "global" => steps.push(view(View::Choose(ViewChoice::Global(true)))),
+                "rename" => steps.push(view(View::Choose(ViewChoice::Rename))),
+                "delete" => steps.push(view(View::Choose(ViewChoice::Delete))),
+                // `apply:<kind>/<name>`, the kind as kubectl names it.
+                "apply" | "apply-global" => {
+                    let (kind, name) = value.split_once('/').unwrap_or(("", value));
+                    let global = what == "apply-global";
+                    let of = ViewRef { global, kind: kind.to_string(), name: name.to_string() };
+                    steps.push(view(View::Apply(of)));
+                }
+                _ => {}
+            }
         }
         // The log is the first tab of the dock, which was empty. It is
         // written to a file once its lines have had time to arrive.

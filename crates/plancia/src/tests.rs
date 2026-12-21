@@ -34,6 +34,7 @@ mod columns;
 mod ecosystem;
 mod fleet;
 mod forwards;
+mod kept;
 mod logs;
 mod palette;
 mod protect;
@@ -929,6 +930,8 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::Forward(..)
         | Effect::OpenLogs(..)
         | Effect::OpenShell(..)
+        | Effect::Pin(..)
+        | Effect::View(_)
         | Effect::FocusFilter => {}
         Effect::Automate(name, targets) => {
             let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)));
@@ -3060,6 +3063,7 @@ fn the_row_menu_scales_restarts_and_deletes_after_asking() {
         [
             "Copy name",
             "Copy as kubectl command",
+            "Pin",
             "-",
             "Logs",
             "Scale\u{2026}",
@@ -3148,7 +3152,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     act_on(&runtime, &mut app, id, Action::Context(0));
     // Logs is offered once the pods under the row are known.
     pump(&runtime, &mut app, id, "the pods under the row", |app| menu_labels(app, id).contains(&"Logs".to_string()));
-    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Cordon", "Drain", "-", "Delete"]);
+    assert_eq!(menu_labels(&app, id)[4..], ["Logs", "Cordon", "Drain", "-", "Delete"]);
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
     assert_eq!(server.object("nodes", None, "node-00").unwrap()["spec"]["unschedulable"], true);
     shows(&app, &["Cordoned node-00"]);
@@ -3165,7 +3169,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     act_on(&runtime, &mut app, id, Action::Context(0));
     // Logs is offered once the pods under the row are known.
     pump(&runtime, &mut app, id, "the pods under the row", |app| menu_labels(app, id).contains(&"Logs".to_string()));
-    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Suspend", "Trigger now", "-", "Delete"]);
+    assert_eq!(menu_labels(&app, id)[4..], ["Logs", "Suspend", "Trigger now", "-", "Delete"]);
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Trigger)));
     let toasts = app.tab(id).unwrap().browser.toasts.shown();
     assert!(toasts.iter().any(|toast| toast.text.starts_with("Started job backup-manual-")), "{toasts:?}");

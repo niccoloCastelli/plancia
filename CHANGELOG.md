@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Saved views: a list as it was arranged (namespaces, filter, columns
+  with their order, widths and sort) is kept under a name from the Views
+  button of its header and applied in one step, from there, from the
+  Views group of the left menu or from the command palette. The button
+  says when the list no longer matches the view; Save changes updates
+  it. A view belongs to its cluster or, with In every cluster, to all of
+  them; namespaces a cluster does not have are left out there.
+- Pinned resources: Pin, in the menu of a row and in the side panel (of
+  a Helm release too), keeps one object in the Pinned group of the left
+  menu, with its namespace and how it stands. A press opens it. An
+  object that is gone stays, marked missing, until the pin is taken off.
+
 ## 1.1.0
 
 - Protected clusters: a cluster can be marked as protected (production)
