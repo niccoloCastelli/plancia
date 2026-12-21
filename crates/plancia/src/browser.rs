@@ -157,6 +157,10 @@ pub struct Detail {
     /// The container a shell opens in: the selected one, or the pod's
     /// first that is not an init container. `None` for what is not a pod.
     pub shell_in: Option<String>,
+    /// The service account the Access view can be asked about, as
+    /// `(namespace, name)`: the object itself, or the one a pod runs as
+    /// once the whole pod was read.
+    pub account: Option<(String, String)>,
     /// The containers whose logs can be read: none for an object without
     /// pods, which then has no Logs action.
     pub log_sources: Vec<logs::Source>,
@@ -245,6 +249,7 @@ impl Detail {
             deleted: false,
             edit: None,
             shell_in: None,
+            account: None,
             ports: Vec::new(),
             log_sources: Vec::new(),
             container: None,
@@ -281,6 +286,13 @@ impl Detail {
         self.yaml.set_source(&yaml::to_yaml(object));
         if kind.is("", "Pod") {
             self.ports = plancia_core::forward::container_ports(object);
+            // The list keeps a part of a pod only: the account is known
+            // when the whole pod arrives.
+            let account = object.data.pointer("/spec/serviceAccountName").and_then(serde_json::Value::as_str);
+            self.account = self.key.namespace.clone().zip(account.map(str::to_string));
+        }
+        if kind.is("", "ServiceAccount") {
+            self.account = self.key.namespace.clone().map(|namespace| (namespace, self.key.name.clone()));
         }
         if kind.is("", "Service") {
             self.ports = plancia_core::forward::service_ports(object);
@@ -1094,6 +1106,8 @@ pub enum Command {
     Files,
     /// Ask, then open a shell on the selected node in a tab of the dock.
     NodeShell,
+    /// Show what the selected service account may do, in the Access view.
+    CheckAccess,
     /// Ask for a number of replicas, then scale.
     Scale,
     /// Run the automation at this position of the tab's automations on
@@ -1213,6 +1227,9 @@ pub enum Effect {
     /// Forward a local port to this port of the pod or Service; the
     /// text is the name the port was declared with.
     Forward(plancia_core::forward::Target, u16, String),
+    /// Show what this service account, by namespace and name, may do,
+    /// in the Access view.
+    CheckAccess(String, String),
     /// Open a tab of the dock with this name on the logs of these containers.
     OpenLogs(String, Vec<logs::Source>),
     /// Open a tab of the dock with this name on a shell in this container
@@ -1303,6 +1320,9 @@ pub enum Action {
     CopyYaml,
     /// The YAML editor of the side panel.
     Edit(EditEvent),
+    /// Show what the service account in the side panel, or the one its
+    /// pod runs as, may do: go to the Access view.
+    CheckAccess,
     /// Open the logs of the object in the side panel in the dock.
     OpenLogs,
     /// Open a shell in the pod of the side panel in the dock.
@@ -1774,6 +1794,10 @@ impl Browser {
                     None => Effect::None,
                 }
             }
+            Action::CheckAccess => match self.detail.as_ref().and_then(|detail| detail.account.clone()) {
+                Some((namespace, name)) => Effect::CheckAccess(namespace, name),
+                None => Effect::None,
+            },
             Action::OpenLogs => match self.detail.as_ref().and_then(Detail::logs_tab) {
                 Some((title, sources)) => Effect::OpenLogs(title, sources),
                 None => Effect::None,
@@ -2224,6 +2248,12 @@ impl Browser {
             items.push(
                 MenuItem::action("Shell on node\u{2026}", Command::NodeShell).with_icon(Icon::by_name("terminal")),
             );
+        }
+        if let [only] = targets.as_slice()
+            && only.kind.is("", "ServiceAccount")
+        {
+            let icon = Icon::by_name(crate::icons::action::CHECK_ACCESS);
+            items.push(MenuItem::action("Check access", Command::CheckAccess).with_icon(icon));
         }
         if let [only] = targets.as_slice()
             && Operation::Scale(0).applies_to(&only.kind)
@@ -2880,6 +2910,13 @@ impl Browser {
                 let pod = line.kind.is("", "Pod");
                 let title = crate::dock::title(&line.key.name, line.container.filter(|_| pod), containers);
                 Effect::OpenLogs(title, sources)
+            }
+            Command::CheckAccess => {
+                let account = list.only_selected().filter(|line| line.kind.is("", "ServiceAccount"));
+                match account.and_then(|line| line.key.namespace.clone().map(|ns| (ns, line.key.name.clone()))) {
+                    Some((namespace, name)) => Effect::CheckAccess(namespace, name),
+                    None => Effect::None,
+                }
             }
             Command::Shell => {
                 let Some(line) = list.only_selected().filter(|line| line.kind.is("", "Pod")) else {

@@ -83,6 +83,12 @@
 //!   local port (which saves it too), opens it in the browser or leaves
 //!   its edit dialog open;
 //!   `PLANCIA_WAIT` then says when the picture is taken.
+//! - `PLANCIA_ACCESS=sa/<namespace>/<name>|user/<name>|group/<name>|me`
+//!   with `PLANCIA_SHOW=access` shows that subject in the Access view;
+//!   after it, `:<verb>,<resource>[,<namespace>[,<name>]]` asks the API
+//!   server that question, `:open=<line>` opens that line of the list
+//!   and `:filter=<text>` filters it. `PLANCIA_WAIT` then says when the
+//!   picture is taken.
 //! - `PLANCIA_SHOW=fleet` shows the fleet page once the first cluster tab
 //!   knows what its cluster serves; `PLANCIA_FLEET=<context,context>`
 //!   opens those contexts beside it first. The picture is taken after
@@ -922,6 +928,56 @@ mod enabled {
                                 steps = steps.chain(pause(Message::Forwards(tab, event)));
                             }
                             steps = steps.chain(later(wait(1500), Msg::Ready(tab)));
+                        }
+                        if let Some(choice) = env("PLANCIA_ACCESS") {
+                            use crate::access::{Event, Kind, VERBS};
+                            use plancia_core::access::Subject;
+                            let mut parts = choice.split(':');
+                            let who: Vec<&str> = parts.next().unwrap_or_default().splitn(3, '/').collect();
+                            let mut events = match who.as_slice() {
+                                ["sa", namespace, name] => vec![Event::Show(Subject::ServiceAccount {
+                                    namespace: namespace.to_string(),
+                                    name: name.to_string(),
+                                })],
+                                ["user", name] => vec![Event::Show(Subject::User(name.to_string()))],
+                                ["group", name] => vec![Event::Show(Subject::Group(name.to_string()))],
+                                ["me"] => vec![Event::Kind(Kind::Me)],
+                                _ => {
+                                    eprintln!(
+                                        "devtools: PLANCIA_ACCESS wants sa/<namespace>/<name>, user/<name>, group/<name> or me"
+                                    );
+                                    return iced::exit();
+                                }
+                            };
+                            for option in parts {
+                                if let Some(line) = option.strip_prefix("open=") {
+                                    events.push(Event::Toggle(line.parse().unwrap_or(0)));
+                                } else if let Some(filter) = option.strip_prefix("filter=") {
+                                    events.push(Event::Filter(filter.to_string()));
+                                } else {
+                                    let mut asked = option.split(',');
+                                    let verb = asked.next().unwrap_or_default();
+                                    let verb = VERBS.iter().find(|known| **known == verb).copied().unwrap_or(VERBS[0]);
+                                    events.push(Event::Verb(verb));
+                                    events.push(Event::Resource(asked.next().unwrap_or_default().to_string()));
+                                    events.push(Event::CheckNamespace(asked.next().unwrap_or_default().to_string()));
+                                    events.push(Event::CheckName(asked.next().unwrap_or_default().to_string()));
+                                    events.push(Event::Ask);
+                                }
+                            }
+                            // The roles are read first: the subject is
+                            // shown when they are there.
+                            let pause = |then: Message| {
+                                Task::perform(tokio::time::sleep(Duration::from_millis(2500)), move |()| then.clone())
+                            };
+                            steps = open_section(tab, section);
+                            let mut first = true;
+                            for event in events {
+                                let message = Message::Access(tab, event);
+                                steps = steps.chain(if first { pause(message) } else { Task::done(message) });
+                                first = false;
+                            }
+                            steps = steps.chain(later(wait(2500), Msg::Ready(tab)));
                         }
                         if let Some(choice) = env("PLANCIA_AUTOMATION") {
                             use crate::automations::{Event, View};

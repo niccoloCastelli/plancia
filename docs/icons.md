@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (132): the icons of the design system's set, all from the
+Lucide (133): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -94,6 +94,7 @@ Every name in the mapping below is bundled.
 | StorageClass | cylinder |
 | Access control group | lock |
 | ServiceAccount | user-round-cog |
+| Access view (what a subject can do), Check access | user-round-check |
 | Role, ClusterRole | id-card |
 | RoleBinding, ClusterRoleBinding | link |
 | Custom resources | puzzle |
@@ -308,6 +309,18 @@ The Port forwards entry of the Network group and its empty state use
 and `square` beside the local address, `rotate-cw` to try a failed forward
 again. Save, in the header and in the side panel, uses `save`, added to
 the set for it.
+
+### Access (after 1.1.0)
+
+The Access entry of the Access Control group and of the command palette,
+its empty states and the Check access command (row menu of a service
+account, side panel of a service account or a pod) use `user-round-check`,
+added to the set for it; `shield-check` stays with protected clusters and
+PodDisruptionBudgets. In the list: `boxes` for Cluster-wide, `square-dashed`
+for a namespace, `id-card` for a role that grants a line, `link` for a
+binding whose role is missing. Buttons: `id-card` Open role, `link` Open
+binding, `refresh-cw` read again; `search` in the filter and in its "No
+match" state; `triangle-alert` where the service accounts cannot be listed.
 
 ## Gaps
 

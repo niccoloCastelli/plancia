@@ -773,6 +773,22 @@ impl App {
             // What has containers has logs, and a pod has a shell: both
             // open as tabs of the dock under the page.
             (None, DetailTab::Summary) => {
+                // A service account, or a pod that runs as one: what it
+                // may do is one press away, in the Access view.
+                if let Some((_, account)) = &panel.account {
+                    let check = widget::labelled_button(
+                        t,
+                        crate::icons::named(crate::icons::action::CHECK_ACCESS),
+                        "Check access",
+                        Btn::Ghost,
+                        Some(Message::Browse(id, Action::CheckAccess)),
+                    );
+                    let said = match panel.kind.is("", "Pod") {
+                        true => format!("What the pod's service account, {account}, may do"),
+                        false => "What this service account may do".to_string(),
+                    };
+                    bar = bar.push(plancia_ui::tip::tip(t, check, said));
+                }
                 if !panel.log_sources.is_empty() {
                     bar = bar.push(widget::labelled_button(
                         t,
