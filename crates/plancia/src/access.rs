@@ -189,6 +189,11 @@ pub enum Event {
     CheckName(String),
     /// Ask the API server the question.
     Ask,
+    /// Escape: take the answer off the screen.
+    ClearAnswer,
+    /// Enter in the field of a user or a group: the list already follows
+    /// what is typed, so the keyboard goes on to the question.
+    Named,
     Answered(u64, Result<Verdict, String>),
 }
 
@@ -206,6 +211,8 @@ pub enum Effect {
     Open(ObjRef),
     /// Give the keyboard to the name field of the subject.
     FocusName,
+    /// Give the keyboard to the resource field of the question.
+    FocusQuestion,
 }
 
 /// The Access view of one cluster.
@@ -432,7 +439,14 @@ impl Access {
                 Effect::None
             }
             Event::Select(position) => {
-                self.selected = self.lines.get(position).map(|line| line.id.clone());
+                // A line that groups others is no object: pressing it
+                // opens or closes it, and nothing else.
+                if let Some(line) = self.lines.get(position).cloned() {
+                    self.selected = Some(line.id.clone());
+                    if let Some(open) = line.toggle {
+                        self.fold(&line, !open);
+                    }
+                }
                 Effect::None
             }
             Event::Toggle(position) => {
@@ -490,6 +504,14 @@ impl Access {
                 Effect::None
             }
             Event::Ask => self.ask(catalog),
+            Event::ClearAnswer => {
+                self.asked_anew();
+                Effect::None
+            }
+            Event::Named => match self.subject() {
+                Some(_) => Effect::FocusQuestion,
+                None => Effect::None,
+            },
             Event::Answered(run, verdict) => {
                 if run != self.check.run || !self.check.asking {
                     return Effect::None;
@@ -667,12 +689,21 @@ impl Access {
     }
 }
 
+/// The mark of a risky grant. Both levels take the warning mark, since
+/// the error mark means that something is broken, and the level is said
+/// in a word before the reason, never by colour alone.
 fn mark_of(risk: Risk) -> (Status, String) {
-    let status = match risk.level {
-        Level::Danger => Status::Error,
-        Level::Warning => Status::Warning,
+    let level = match risk.level {
+        Level::Danger => "Dangerous",
+        Level::Warning => "Risky",
     };
-    (status, risk.word.to_string())
+    let reason = risk.word;
+    // A reason that starts with a name keeps its spelling.
+    let reason = match reason.chars().next() {
+        Some(first) if first.is_uppercase() => format!("{}{}", first.to_lowercase(), &reason[first.len_utf8()..]),
+        _ => reason.to_string(),
+    };
+    (Status::Warning, format!("{level}: {reason}"))
 }
 
 /// The lines of the list: each scope, and under an open one its bindings
@@ -788,10 +819,7 @@ fn lines(groups: &[ScopeGroup], filter: &str, closed: &BTreeSet<String>, opened:
         }
         let open = !needle.is_empty() || !closed.contains(&scope_id);
         let flagged = group.entries.iter().filter(|entry| entry.risk.is_some()).count();
-        let mark = group.risk().map(|level| {
-            let status = if level == Level::Danger { Status::Error } else { Status::Warning };
-            (status, format!("{flagged} flagged"))
-        });
+        let mark = group.risk().map(|_| (Status::Warning, format!("{flagged} flagged")));
         let count = group.entries.len();
         lines.push(Line {
             id: scope_id.clone(),
@@ -897,7 +925,7 @@ mod tests {
         );
         let secrets = &access.lines[4];
         assert_eq!(secrets.granted, "ClusterRole operator through RoleBinding shop/web-operator");
-        assert_eq!(secrets.mark, Some((Status::Warning, "Reads secrets".to_string())));
+        assert_eq!(secrets.mark, Some((Status::Warning, "Risky: reads secrets".to_string())));
         assert_eq!(access.lines[2].mark, Some((Status::Warning, "1 flagged".to_string())));
         assert_eq!(access.counts(), (2, 2));
     }
@@ -930,8 +958,8 @@ mod tests {
         let Effect::Open(binding) = access.update(Event::OpenBinding, None) else { panic!() };
         assert_eq!(binding.label(), "RoleBinding shop/web-operator");
         // A scope closes.
+        // A scope closes when it is pressed.
         access.update(Event::Select(2), None);
-        access.update(Event::Fold(false), None);
         assert_eq!(labels(&access), ["Cluster-wide", "ClusterRole gone", "Namespace shop"]);
         // The filter shows what matches, under its scope, open.
         access.update(Event::Filter("secret".into()), None);

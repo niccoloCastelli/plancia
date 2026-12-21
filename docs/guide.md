@@ -373,17 +373,19 @@ cluster, so it works on a read-only cluster too.
   to if any, and the role and binding that grant it. A resource that
   several roles grant opens into them, each with the verbs it gives. The
   filter narrows the list by resource, verb, role or binding.
-- **Marks.** The Risk column marks what should not go unnoticed: red for
+- **Marks.** The Risk column marks what should not go unnoticed, with a
+  warning mark and a word for how serious it is: **Dangerous** for
   `cluster-admin`, full access to everything, the right to grant oneself
   more (`escalate`, `bind`) and to act as someone else (`impersonate`);
-  amber for reading every secret, exec into pods and a wildcard on a
+  **Risky** for reading every secret, exec into pods and a wildcard on a
   whole API group. A binding whose role does not exist is listed too, as
   "Role not found": it grants nothing.
 - **Open role, Open binding** go to the role or the binding of the
   selected line, in its list with the side panel open.
 - **Can it...?** Choose a verb, type a resource (`pods`, `pods/exec`,
   `deployments.apps`, or a path such as `/healthz`), optionally a
-  namespace and a name, and press Check or Enter. This question goes to
+  namespace and a name, and press Check, or Enter in any of its fields;
+  Escape takes the answer away. This question goes to
   the API server, whose answer is the one that counts: **Allowed** or
   **Denied**, with the reason it gives and the roles that grant it. The
   list above knows the roles only; a cluster may have other ways to
@@ -395,9 +397,13 @@ cluster, so it works on a read-only cluster too.
   accounts cannot be listed; and the question still works. For Me, when
   nothing can be read, the list is what the API server reports as your
   rules in one namespace, without the roles they come from.
+- **Opening lines.** A scope, and a resource that several roles grant,
+  open and close when pressed; they are groups, not objects, and do
+  nothing else.
 - **Keyboard.** With the list in focus: Up, Down, Home and End move, Right
   and Left open and close a line, Space does either, Enter goes to the
-  line's role (or its binding), and `/` goes to the filter.
+  line's role (or its binding), and `/` goes to the filter. Enter in the
+  field of a user or a group goes on to the question.
 
 Asking as someone else needs the right to create access reviews, which
 administrators have; without it the question about another subject is

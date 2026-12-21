@@ -1477,6 +1477,10 @@ impl App {
                 // Escape in the find bar of an editor closes the bar.
                 let Active::Cluster(id) = self.active else { return Task::none() };
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Task::none() };
+                // In the Access view Escape takes the answer away.
+                if tab.section == Section::Access && (tab.access.check.answer.is_some() || tab.access.check.asking) {
+                    return self.update_access(id, crate::access::Event::ClearAnswer);
+                }
                 let editors =
                     [tab.browser.editor_mut(), tab.automations.editor.as_mut().map(|editor| &mut editor.code)];
                 for editor in editors.into_iter().flatten() {
@@ -2223,6 +2227,7 @@ impl App {
         match (effect, session) {
             (Effect::None, _) => Task::none(),
             (Effect::FocusName, _) => operation::focus(crate::access_view::NAME_ID),
+            (Effect::FocusQuestion, _) => operation::focus(crate::access_view::RESOURCE_ID),
             (Effect::Open(object), _) => {
                 let group = plancia_core::access::RBAC.to_string();
                 let key = ObjKey::new(object.namespace.as_deref(), &object.name);

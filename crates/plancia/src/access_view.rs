@@ -24,12 +24,12 @@ static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
 
 fn columns() -> Vec<Column> {
     vec![
-        Column::new("Resource", ColumnWidth::Fill(5)).at_least(200.0),
+        Column::new("Resource", ColumnWidth::Fill(4)).at_least(180.0),
         Column::new("Verbs", ColumnWidth::Fill(5)).at_least(120.0),
-        Column::new("Names", ColumnWidth::Fill(2)).at_least(60.0),
+        Column::new("Names", ColumnWidth::Fill(1)).at_least(56.0),
         // What does not fit is whole in the cell's tooltip.
         Column::new("Granted by", ColumnWidth::Fill(6)).at_least(160.0),
-        Column::new("Risk", ColumnWidth::Fixed(128.0)),
+        Column::new("Risk", ColumnWidth::Fixed(196.0)),
     ]
 }
 
@@ -40,6 +40,11 @@ pub const ACCESS_ID: &str = "access-list";
 pub const FILTER_ID: &str = "access-filter";
 pub const NAME_ID: &str = "access-name";
 pub const RESOURCE_ID: &str = "access-resource";
+
+/// The width of the words that open the question, "Can it" or "Can I".
+const QUESTION_LABEL: f32 = 44.0;
+/// The width of the resource field of the question.
+const QUESTION_RESOURCE: f32 = 240.0;
 
 fn cells(line: &Line) -> Vec<Cell<'_>> {
     let (icon, kind) = match &line.kind {
@@ -234,13 +239,13 @@ impl App {
             }
             Kind::User => {
                 let placeholder = "user name, as the cluster knows it";
-                line =
-                    line.push(field(t, NAME_ID, placeholder, &model.user, 320, move |v| send(Event::Typed(v)), None));
+                let on = move |v| send(Event::Typed(v));
+                line = line.push(field(t, NAME_ID, placeholder, &model.user, 320, on, Some(send(Event::Named))));
             }
             Kind::Group => {
                 let placeholder = "group name, e.g. system:masters";
-                line =
-                    line.push(field(t, NAME_ID, placeholder, &model.group, 320, move |v| send(Event::Typed(v)), None));
+                let on = move |v| send(Event::Typed(v));
+                line = line.push(field(t, NAME_ID, placeholder, &model.group, 320, on, Some(send(Event::Named))));
             }
             Kind::Me => match model.snapshot.as_ref().map(|snapshot| &snapshot.me) {
                 Some(Ok(who)) => {
@@ -282,36 +287,49 @@ impl App {
         let check = &model.check;
         let ask = model.can_ask().then(|| send(Event::Ask));
         let asks = if model.kind() == Kind::Me { "Can I" } else { "Can it" };
-        row![
-            text(asks).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).wrapping(Wrapping::None),
+        // The label is as wide for "Can I" as for "Can it", so nothing
+        // moves when Me is chosen.
+        let label =
+            container(text(asks).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).wrapping(Wrapping::None))
+                .width(QUESTION_LABEL);
+        // Two halves that stay whole: a narrow view breaks the row
+        // before "in", never between a word and its control.
+        let what = row![
+            label,
             input::select(t, &VERBS[..], Some(check.verb), move |verb| send(Event::Verb(verb))),
             field(
                 t,
                 RESOURCE_ID,
-                "resource: pods, pods/exec, deployments.apps, or a path like /healthz",
+                "pods, pods/exec, deployments.apps, /healthz",
                 &check.resource,
-                Length::Fill,
+                QUESTION_RESOURCE,
                 move |v| send(Event::Resource(v)),
                 ask.clone(),
             ),
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center)
+        .height(CONTROL_HEIGHT);
+        let place = row![
             words(t, "in", T::TextSecondary),
             field(
                 t,
                 "access-check-namespace",
                 "the whole cluster",
                 &check.namespace,
-                170,
+                150,
                 move |v| send(Event::CheckNamespace(v)),
                 ask.clone(),
             ),
             words(t, "named", T::TextSecondary),
-            field(t, "access-check-name", "any", &check.name, 150, move |v| send(Event::CheckName(v)), ask.clone()),
+            field(t, "access-check-name", "any", &check.name, 120, move |v| send(Event::CheckName(v)), ask.clone()),
+            // The one accent control of the view.
             widget::text_button(t, "Check", Btn::Primary, ask),
         ]
         .spacing(SPACE_2)
         .align_y(Alignment::Center)
-        .height(CONTROL_HEIGHT)
-        .into()
+        .height(CONTROL_HEIGHT);
+        row![what, place].spacing(SPACE_2).align_y(Alignment::Center).wrap().vertical_spacing(SPACE_2).into()
     }
 
     /// The list, or what stands in for it.
@@ -370,7 +388,8 @@ impl App {
     /// Keys while the list has focus: Up, Down, Home and End move the
     /// selection, Right and Left open and close a line (Space does
     /// either), Enter goes to the role of the line, or to its binding
-    /// when it has no role, and the slash goes to the filter.
+    /// when it has no role, and opens or closes a line that groups
+    /// others; the slash goes to the filter.
     pub(crate) fn key_in_access(&mut self, key: &iced::keyboard::Key) -> Task<Message> {
         use iced::keyboard::Key;
         use iced::keyboard::key::Named;
@@ -448,9 +467,16 @@ fn access_answer<'a>(t: &'a plancia_ui::Theme, answer: &'a Answer) -> Element<'a
         }
         Err(reason) => notes.push(widget::sentence(reason.clone())),
     }
+    // Allowed and Denied are both plain answers: the mark carries the
+    // colour, the word is in the colour of text.
     let head = row![
-        plancia_ui::status::status(t, status, word),
-        text(said).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)),
+        row![
+            plancia_ui::status::mark(t, status),
+            text(word).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).wrapping(Wrapping::None),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        text(said).size(UI).color(t.color(T::Text)),
     ]
     .spacing(SPACE_3)
     .align_y(Alignment::Center);

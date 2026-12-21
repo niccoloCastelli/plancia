@@ -117,18 +117,30 @@ fn the_view_is_in_the_access_control_group_and_lists_what_a_service_account_may_
         ["Cluster-wide", "  ClusterRole gone", "Namespace shop", "  pods", "  pods/exec", "  secrets", "  services",]
     );
     shows(&app, &["Cluster-wide", "Namespace shop", "pods/exec", "get, list, watch, delete", "2 roles"]);
-    shows(&app, &["Reads secrets", "Pod exec"]);
+    shows(&app, &["Risky: reads secrets", "Risky: pod exec"]);
     assert_eq!(access(&app, id).lines[5].granted, "Role shop/operator through RoleBinding shop/web-operator");
     // The binding whose role is gone says so, and through what it comes.
-    shows(&app, &["ClusterRole gone", "Role not found", "through ClusterRoleBinding ghost", "2 flagged"]);
+    shows(&app, &["ClusterRole gone", "Role not found", "2 flagged"]);
+    assert_eq!(access(&app, id).lines[1].granted, "through ClusterRoleBinding ghost");
     let lines = &access(&app, id).lines;
-    assert_eq!(lines[5].mark, Some((Status::Warning, "Reads secrets".to_string())));
+    assert_eq!(lines[5].mark, Some((Status::Warning, "Risky: reads secrets".to_string())));
     assert_eq!(lines[1].mark, Some((Status::Warning, "Role not found".to_string())));
 
-    // A resource two roles grant opens into them, by the chevron.
+    // A resource two roles grant opens into them, by the chevron or by
+    // a press anywhere on its line; another press closes it. A line
+    // that groups others does nothing else.
     send(&runtime, &mut app, id, Event::Toggle(3));
     assert_eq!(labels(&app, id)[3..6], ["  pods", "    ClusterRole view", "    Role shop/operator"]);
-    shows(&app, &["through RoleBinding shop/web-view"]);
+    drive(&mut app, |ui| ui.click("pods").map(drop));
+    assert_eq!(labels(&app, id).len(), 7);
+    drive(&mut app, |ui| ui.click("Namespace shop").map(drop));
+    assert_eq!(labels(&app, id), ["Cluster-wide", "  ClusterRole gone", "Namespace shop"]);
+    assert_eq!(app.tab(id).unwrap().section, Section::Access);
+    assert!(app.tab(id).unwrap().browser.detail.is_none(), "no side panel for a line that groups");
+    drive(&mut app, |ui| ui.click("Namespace shop").map(drop));
+    drive(&mut app, |ui| ui.click("pods").map(drop));
+    assert_eq!(labels(&app, id)[3..6], ["  pods", "    ClusterRole view", "    Role shop/operator"]);
+    assert_eq!(access(&app, id).lines[4].granted, "through RoleBinding shop/web-view");
 
     // The filter shows what matches under its scope.
     send(&runtime, &mut app, id, Event::Filter("exec".into()));
@@ -164,6 +176,8 @@ fn the_view_is_in_the_access_control_group_and_lists_what_a_service_account_may_
     shows(&app, &["Whose access?"]);
     send(&runtime, &mut app, id, Event::Typed("jane".into()));
     shows(&app, &["Nothing is granted"]);
+    // Enter in the name field goes on to the question.
+    assert_eq!(app.tabs[0].access.update(Event::Named, None), crate::access::Effect::FocusQuestion);
     // Me: who the kubeconfig is to the cluster.
     send(&runtime, &mut app, id, Event::Kind(Kind::Me));
     shows(&app, &["tester", "in system:authenticated", "Can I", "Nothing is granted"]);
@@ -205,6 +219,11 @@ fn the_question_is_answered_by_the_api_server_also_on_a_read_only_cluster() {
     let sent = server.reviews().pop().unwrap();
     assert_eq!(sent["spec"]["user"], WEB);
     assert_eq!(sent["spec"]["resourceAttributes"], json!({"namespace": "shop", "resource": "pods", "verb": "get"}));
+
+    // Escape takes the answer off the screen.
+    let _ = app.update(Message::Dismiss);
+    assert!(access(&app, id).check.answer.is_none());
+    hides(&app, &["Allowed"]);
 
     // Denied: nothing allows it elsewhere.
     send(&runtime, &mut app, id, Event::CheckNamespace("other".into()));
@@ -393,7 +412,11 @@ fn the_access_view_renders_in_both_themes() {
         send(&runtime, &mut app, id, Event::Toggle(5));
         send(&runtime, &mut app, id, Event::Resource("pods".into()));
         send(&runtime, &mut app, id, Event::Ask);
-        shows(&app, &["cluster-admin", "Allowed"]);
+        // Both levels take the warning mark, and say which they are.
+        shows(&app, &["Dangerous: cluster-admin", "Risky: reads secrets", "Allowed"]);
+        let marks: Vec<Status> =
+            access(&app, id).lines.iter().filter_map(|line| line.mark.clone()).map(|m| m.0).collect();
+        assert!(marks.iter().all(|status| *status == Status::Warning), "{marks:?}");
         picture(&app, &format!("access-{theme}-service-account"));
         send(&runtime, &mut app, id, Event::CheckNamespace("other".into()));
         send(&runtime, &mut app, id, Event::Verb("delete"));
