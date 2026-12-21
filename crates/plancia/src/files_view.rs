@@ -9,7 +9,7 @@ use plancia_core::files::{self, Entry, EntryKind, Modified};
 use plancia_ui::space::*;
 use plancia_ui::style::{Banner, Btn};
 use plancia_ui::typography::*;
-use plancia_ui::{ColorToken as T, Icon, Theme, font, input, style, widget};
+use plancia_ui::{ColorToken as T, Icon, Theme, font, style, widget};
 
 use crate::app::{App, Message, TabId};
 use crate::dock::DockId;
@@ -24,6 +24,12 @@ pub fn list_id() -> iced::widget::Id {
 pub fn preview_id() -> iced::widget::Id {
     iced::widget::Id::new("dock-files-preview")
 }
+
+/// The widget id of the path field.
+pub const PATH_ID: &str = "dock-files-path";
+
+/// The most lines of copies that show at once; more scroll.
+const COPIES_SHOWN: f32 = 3.0;
 
 /// The widget id of the row of an entry, for tests.
 pub fn entry_id(name: &str) -> String {
@@ -96,6 +102,12 @@ impl App {
         read_only: bool,
         width: f32,
     ) -> Element<'a, Message> {
+        // The list has the keyboard while the dock has; its current row
+        // wears the ring once the keyboard is used.
+        let keyboard = Keyboard {
+            focused: self.shell.focus.is_current(crate::keys::DOCK),
+            ring: self.shows_ring(crate::keys::DOCK),
+        };
         let t = self.theme();
         let on = move |event| Message::Files(id, dock, event);
         let mut page = column![].spacing(SPACE_2).height(Length::Fill);
@@ -118,7 +130,7 @@ impl App {
                 if let Some(remark) = files.listing.as_ref().and_then(|listing| listing.remark.clone()) {
                     page = page.push(widget::banner(t, Banner::Info, remark, None));
                 }
-                page = page.push(listing(t, files, width - 2.0 * SPACE_4, on));
+                page = page.push(listing(t, files, width - 2.0 * SPACE_4, keyboard, on));
             }
         }
         if !files.transfers.is_empty() {
@@ -128,7 +140,14 @@ impl App {
     }
 }
 
-/// Up, the path, read again, and the copies that start here.
+/// Whether the list has the keyboard, and whether the keyboard is in use.
+#[derive(Debug, Clone, Copy)]
+struct Keyboard {
+    focused: bool,
+    ring: bool,
+}
+
+/// Up, the path, refresh, and the copies that start here.
 fn controls<'a>(
     t: &'a Theme,
     files: &'a Files,
@@ -138,17 +157,18 @@ fn controls<'a>(
     let listed = files.listing.is_some();
     let at_top = files.path() == "/";
     let up = widget::icon_button(t, Icon::CornerLeftUp, "Up one directory", (listed && !at_top).then(|| on(Event::Up)));
-    let path = input::text_field(
-        t,
-        "/path/in/the/container",
-        &files.typed,
-        move |typed| on(Event::Typed(typed)),
-        Some(on(Event::Go)),
-    );
+    let path = iced::widget::text_input("/path/in/the/container", &files.typed)
+        .id(PATH_ID)
+        .size(UI)
+        .padding(Padding::from([5.0, SPACE_2]))
+        .width(Length::Fill)
+        .style(style::text_field(t))
+        .on_input(move |typed| on(Event::Typed(typed)))
+        .on_submit(on(Event::Go));
     let refresh: Element<'a, Message> = if files.loading.is_some() {
         container(plancia_ui::spinner::spinner(ICON_MD, t.color(T::TextSecondary))).center(CONTROL_HEIGHT).into()
     } else {
-        widget::icon_button(t, Icon::Refresh, "Read this directory again", Some(on(Event::Refresh)))
+        widget::icon_button(t, Icon::Refresh, "Refresh", Some(on(Event::Refresh)))
     };
     let may_upload = listed && !read_only;
     let upload = |glyph: Icon, label: &'static str, folder: bool| {
@@ -200,6 +220,7 @@ fn listing<'a>(
     t: &'a Theme,
     files: &'a Files,
     width: f32,
+    keyboard: Keyboard,
     on: impl Fn(Event) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
     let Some(shown) = &files.listing else {
@@ -247,8 +268,10 @@ fn listing<'a>(
         let above = range.start as f32 * ROW_HEIGHT;
         let below = (entries.len() - range.end) as f32 * ROW_HEIGHT;
         let mut list = column![Space::new().height(above)];
-        for entry in &entries[range] {
-            list = list.push(entry_row(t, entry, detailed, with_mode, with_modified, on));
+        for at in range {
+            let state = style::RowState { selected: files.current == Some(at), focused: keyboard.focused };
+            let ring = keyboard.ring && files.current == Some(at);
+            list = list.push(entry_row(t, files, &entries[at], state, ring, detailed, with_mode, with_modified, on));
         }
         list = list.push(Space::new().height(below));
         scrollable(list.padding(Padding { right: SCROLLBAR_WIDTH, ..Padding::ZERO }))
@@ -256,16 +279,22 @@ fn listing<'a>(
             .direction(plancia_ui::scroll::vertical())
             .width(Length::Fill)
             .height(Length::Fill)
-            .on_scroll(move |viewport| on(Event::Scrolled(viewport.absolute_offset().y)))
+            .on_scroll(move |viewport| on(Event::Scrolled(viewport.absolute_offset().y, viewport.bounds().height)))
             .style(style::scroll(t))
             .into()
     });
     column![head, widget::divider_h(t), container(rows).height(Length::Fill)].height(Length::Fill).into()
 }
 
+/// One row: a button as wide as the list, so that the pointer over any
+/// part of it fills the whole row, with the buttons of the row inside.
+#[allow(clippy::too_many_arguments)]
 fn entry_row<'a>(
     t: &'a Theme,
+    files: &'a Files,
     entry: &'a Entry,
+    state: style::RowState,
+    ring: bool,
     detailed: bool,
     with_mode: bool,
     with_modified: bool,
@@ -280,20 +309,11 @@ fn entry_row<'a>(
     if let Some(remark) = remark(entry) {
         label = label.push(text(remark).size(UI).color(t.color(T::TextSecondary)).wrapping(Wrapping::None));
     }
-    // A press goes into a directory or a link, and looks at a file small
-    // enough to be looked at.
-    let opens = match entry.opens_as() {
-        EntryKind::Directory | EntryKind::Link => true,
-        EntryKind::File => Files::viewable(entry),
-        EntryKind::Other => false,
-    };
-    let name = button(container(label).center_y(Length::Fill).clip(true))
+    let name = container(label)
+        .id(entry_id(&entry.name))
         .width(Length::Fill)
-        .height(ROW_HEIGHT)
         .padding(Padding::from([0.0, SPACE_2]))
-        .style(style::row_button(t))
-        .on_press_maybe(opens.then(|| on(Event::Open(entry.name.clone()))));
-    let name = container(name).id(entry_id(&entry.name)).width(Length::Fill);
+        .clip(true);
     let mut line = row![name].align_y(Alignment::Center).height(ROW_HEIGHT);
     if detailed {
         line = line.push(cell(t, size(entry), SIZE_WIDTH, false));
@@ -304,10 +324,20 @@ fn entry_row<'a>(
     if with_modified {
         line = line.push(cell(t, modified(entry), MODIFIED_WIDTH, false));
     }
-    let view: Element<'a, Message> = if Files::viewable(entry) {
-        widget::icon_button(t, Icon::Eye, "Look at this file", Some(on(Event::View(entry.name.clone()))))
-    } else {
-        Space::new().width(CONTROL_HEIGHT).into()
+    // The eye of a file that cannot be looked at stays, disabled, and
+    // its tooltip says why and what to do instead.
+    let view: Element<'a, Message> = match (Files::is_file(entry), files.unviewable(entry)) {
+        (true, None) => {
+            widget::icon_button(t, Icon::Eye, "Look at this file", Some(on(Event::View(entry.name.clone()))))
+        }
+        // Not a button any more: the eye in the muted colour, under a
+        // tooltip that is the explanation.
+        (true, Some(why)) => plancia_ui::tip::tip(
+            t,
+            container(widget::icon(t, Icon::Eye, ICON_MD, T::TextMuted)).center(CONTROL_HEIGHT),
+            why,
+        ),
+        (false, _) => Space::new().width(CONTROL_HEIGHT).into(),
     };
     let download: Element<'a, Message> = if Files::downloadable(entry) {
         let directory = entry.opens_as() == EntryKind::Directory;
@@ -316,7 +346,18 @@ fn entry_row<'a>(
     } else {
         Space::new().width(CONTROL_HEIGHT).into()
     };
-    line.push(view).push(download).into()
+    let line = line.push(view).push(download);
+    // A press goes into a directory or a link, and looks at a file that
+    // can be looked at; on any other row it puts the keyboard there.
+    let fill = button(line)
+        .width(Length::Fill)
+        .height(ROW_HEIGHT)
+        .padding(0)
+        .style(style::table_row_in(t, state))
+        .on_press(on(Event::Open(entry.name.clone())));
+    let accent = container(Space::new()).width(2).height(ROW_HEIGHT).style(style::table_row_line(t, state));
+    let fill = plancia_ui::focus::ring_inside(t, fill, ring, RADIUS_SM);
+    iced::widget::stack![fill, accent].into()
 }
 
 /// A text file: where it is, what to do with it, and its text, which
@@ -367,7 +408,7 @@ fn transfers<'a>(
     transfers: &'a [Transfer],
     on: impl Fn(Event) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
-    let mut lines = column![widget::divider_h(t)].spacing(SPACE_1);
+    let mut lines = column![].spacing(SPACE_1);
     for transfer in transfers {
         let line: Element<'a, Message> = match &transfer.standing {
             Standing::Running => {
@@ -400,5 +441,11 @@ fn transfers<'a>(
         };
         lines = lines.push(line);
     }
-    lines.into()
+    // Three lines at most; more scroll.
+    let room = COPIES_SHOWN * (CONTROL_HEIGHT + SPACE_2) + (COPIES_SHOWN - 1.0) * SPACE_1;
+    let lines = scrollable(lines.padding(Padding { right: SCROLLBAR_WIDTH + SPACE_1, ..Padding::ZERO }))
+        .direction(plancia_ui::scroll::vertical())
+        .width(Length::Fill)
+        .style(style::scroll(t));
+    column![widget::divider_h(t), container(lines).max_height(room)].spacing(SPACE_1).into()
 }

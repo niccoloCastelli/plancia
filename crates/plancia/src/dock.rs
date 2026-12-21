@@ -273,7 +273,8 @@ impl Dock {
     /// shell, and a pod, of its own.
     pub fn open_node_shell(&mut self, context: &str, node: String) -> Effect {
         let terminal = Terminal::open_on_node(context, &node).map(Box::new);
-        self.push(node.clone(), Content::NodeShell { node, terminal });
+        // The name on the tab says whose shell it is.
+        self.push(format!("{node} (root)"), Content::NodeShell { node, terminal });
         self.arrive()
     }
 

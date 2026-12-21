@@ -279,7 +279,7 @@ dropped again after the design review.
 | A directory in the list, and a link to one | folder |
 | Everything else in the list: a file, a link to one, a device | file |
 | Up one directory | corner-left-up |
-| Read the directory again | refresh-cw |
+| Refresh the directory | refresh-cw |
 | Download (a row, the directory on screen, a running download) | download |
 | Upload files, a running upload | upload |
 | Upload folder, always beside its words | folder-up |

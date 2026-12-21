@@ -214,6 +214,83 @@ fn the_files_of_a_pod_open_in_the_dock_and_are_walked() {
 }
 
 #[test]
+fn the_keyboard_walks_the_files_while_the_dock_has_it() {
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key, Modifiers};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id, dock) = browsing(&runtime, &server);
+    let named = |app: &mut App, key: Named, modifiers: Modifiers| press_key(app, Key::Named(key), modifiers, false);
+    let none = Modifiers::empty();
+    assert!(app.shell.focus.is_current(crate::keys::DOCK), "the tab took the keyboard when it opened");
+    let height = app.dock.height();
+
+    // Down and Up move the current row, and do not resize the dock as
+    // they do over a log or a shell.
+    assert_eq!(files_of(&app, dock).current, None);
+    named(&mut app, Named::ArrowDown, none);
+    named(&mut app, Named::ArrowDown, none);
+    assert_eq!(files_of(&app, dock).current, Some(1));
+    named(&mut app, Named::ArrowUp, none);
+    assert_eq!(files_of(&app, dock).current, Some(0));
+    named(&mut app, Named::End, none);
+    assert_eq!(files_of(&app, dock).current, Some(5));
+    named(&mut app, Named::Home, none);
+    assert_eq!(app.dock.height(), height);
+    assert!(app.shows_ring(crate::keys::DOCK), "the keyboard is in use: the row wears the ring");
+
+    // Enter goes into the directory (here a link to one); Backspace and
+    // Alt+Up come back up, with the keyboard on the row that was left.
+    named(&mut app, Named::Enter, none);
+    assert_eq!(files_of(&app, dock).loading.as_deref(), Some("/etc/certs"));
+    let inside = Listing { path: "/etc/certs".into(), entries: vec![], detail: Detail::Full, remark: None };
+    send(&mut app, id, dock, Event::Listed(3, Ok(inside.clone())));
+    named(&mut app, Named::Backspace, none);
+    assert_eq!(files_of(&app, dock).loading.as_deref(), Some("/etc"));
+    send(&mut app, id, dock, Event::Listed(4, Ok(etc())));
+    assert_eq!(files_of(&app, dock).current, Some(0));
+    named(&mut app, Named::ArrowDown, none);
+    named(&mut app, Named::Enter, none);
+    send(&mut app, id, dock, Event::Listed(5, Ok(Listing { path: "/etc/ssl".into(), ..inside })));
+    named(&mut app, Named::ArrowUp, Modifiers::ALT);
+    assert_eq!(files_of(&app, dock).loading.as_deref(), Some("/etc"));
+    send(&mut app, id, dock, Event::Listed(6, Ok(etc())));
+    assert_eq!(files_of(&app, dock).current, Some(1));
+
+    // Enter on a file looks at it; Backspace is the way back to the list.
+    named(&mut app, Named::ArrowDown, none);
+    named(&mut app, Named::Enter, none);
+    assert_eq!(files_of(&app, dock).preview.as_ref().map(|preview| preview.path.as_str()), Some("/etc/hosts"));
+    named(&mut app, Named::Backspace, none);
+    assert!(files_of(&app, dock).preview.is_none() && files_of(&app, dock).loading.is_none());
+
+    // A key a text field took is the field's: nothing moves.
+    press_key(&mut app, Key::Named(Named::ArrowDown), none, true);
+    press_key(&mut app, Key::Named(Named::Backspace), none, true);
+    assert_eq!((files_of(&app, dock).current, files_of(&app, dock).loading.as_deref()), (Some(2), None));
+
+    // Ctrl+L is the path field's also from another field; Escape puts
+    // the path of the directory shown back.
+    press_key(&mut app, Key::Character("l".into()), Modifiers::CTRL, true);
+    send(&mut app, id, dock, Event::Typed("/var/lo".into()));
+    press_key(&mut app, Key::Named(Named::Escape), none, true);
+    assert_eq!(files_of(&app, dock).typed, "/etc");
+    assert!(has(&app, crate::files_view::PATH_ID));
+
+    // With another tab in front, or the keyboard elsewhere, the keys are
+    // not the files'.
+    let _ = app.update(Message::Browse(id, Action::Context(0)));
+    let _ = app.update(Message::Browse(id, Action::Run(Command::Logs)));
+    named(&mut app, Named::Home, none);
+    named(&mut app, Named::Enter, none);
+    assert_eq!((files_of(&app, dock).current, files_of(&app, dock).preview.is_none()), (Some(2), true));
+    let _ = app.update(Message::Dock(id, crate::dock::Event::Select(dock)));
+    app.shell.focus.pointer(crate::keys::TABLE);
+    named(&mut app, Named::Home, none);
+    assert_eq!(files_of(&app, dock).current, Some(2));
+}
+
+#[test]
 fn an_upload_asks_where_it_replaces_and_on_a_protected_cluster() {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
@@ -322,7 +399,7 @@ fn a_shell_on_a_node_asks_first_and_opens_in_the_dock() {
     run(&mut app, id, Command::NodeShell);
     let Some(Ask::NodeShell { ask: question, node }) = ask(&app) else { panic!("a question") };
     assert_eq!((node.as_str(), question.title.as_str()), ("node-00", "Open a shell on node node-00?"));
-    shows(&app, &["Open a shell on node node-00?", "Open the shell"]);
+    shows(&app, &["Open a shell on node node-00?", "Open root shell"]);
     hides(&app, &[PROTECTED_ASK]);
     assert!(app.tabs[0].dock.is_empty());
     answer(&mut app, id, AskEvent::Cancel);
@@ -330,7 +407,7 @@ fn a_shell_on_a_node_asks_first_and_opens_in_the_dock() {
 
     run(&mut app, id, Command::NodeShell);
     answer(&mut app, id, AskEvent::Confirm);
-    assert_eq!(dock_tabs(&app, id), ["node-00", "> node-00"]);
+    assert_eq!(dock_tabs(&app, id), ["node-00 (root)", "> node-00 (root)"]);
     let open = app.tabs[0].dock.active_tab().unwrap();
     assert!(open.is_shell() && matches!(&open.content, Content::NodeShell { node, .. } if node == "node-00"));
     // A test starts no process: the tab says so, with a way to try again.
@@ -463,7 +540,16 @@ fn the_files_tab_renders_in_both_themes() -> Result<(), Error> {
         picture(&app, &format!("files-{theme}-replace"));
         answer(&mut app, id, AskEvent::Cancel);
 
-        // The dock at its largest: every row and column.
+        // The dock at its largest: every row and column, a file too
+        // large to look at, and the keyboard on the second row.
+        let mut all = etc();
+        all.entries.push(entry("dump.sql", EntryKind::File, Some(48 << 20)));
+        send(&mut app, id, dock, Event::Refresh);
+        send(&mut app, id, dock, Event::Listed(3, Ok(all)));
+        for _ in 0..2 {
+            let down = iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown);
+            press_key(&mut app, down, Default::default(), false);
+        }
         let _ = app.update(Message::Dock(id, crate::dock::Event::Mode(plancia_ui::dock::Mode::Maximised)));
         picture(&app, &format!("files-{theme}-rows"));
         let _ = app.update(Message::Dock(id, crate::dock::Event::Mode(plancia_ui::dock::Mode::Open)));
@@ -471,11 +557,11 @@ fn the_files_tab_renders_in_both_themes() -> Result<(), Error> {
         send(&mut app, id, dock, Event::Open("ssl".into()));
         picture(&app, &format!("files-{theme}-reading"));
         let empty = Listing { path: "/etc/ssl".into(), entries: vec![], detail: Detail::Full, remark: None };
-        send(&mut app, id, dock, Event::Listed(3, Ok(empty)));
+        send(&mut app, id, dock, Event::Listed(4, Ok(empty)));
         picture(&app, &format!("files-{theme}-empty"));
 
         send(&mut app, id, dock, Event::Refresh);
-        send(&mut app, id, dock, Event::Listed(4, Err(FilesError::NoTools)));
+        send(&mut app, id, dock, Event::Listed(5, Err(FilesError::NoTools)));
         picture(&app, &format!("files-{theme}-no-tools"));
 
         open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");

@@ -632,6 +632,22 @@ impl App {
         chrome::modal(t, chrome::dialog(t, "Settings", 620.0, body, close.clone()), close)
     }
 
+    /// The files tab that is in front of the dock of the cluster on
+    /// screen, when the dock shows its content: the cluster and the tab.
+    fn files_on_screen(&self) -> Option<(crate::app::TabId, crate::dock::DockId)> {
+        let tab = self.active_tab()?;
+        let open = tab.dock.active_tab().filter(|_| tab.dock.shows_content())?;
+        open.files().map(|_| (tab.id, open.id))
+    }
+
+    /// Whether the path field of that tab holds something else than the
+    /// path of the directory it shows.
+    fn files_path_is_edited(&self) -> bool {
+        self.files_on_screen()
+            .and_then(|(id, dock)| self.tab(id)?.dock.tab(dock)?.files())
+            .is_some_and(|files| files.typed != files.path())
+    }
+
     /// Settings, Shell on a node: the image and the namespace of the pod
     /// the shell runs through. An empty field is the default, which
     /// shows as its placeholder.
@@ -1225,6 +1241,23 @@ impl App {
                 return self.run_from_keyboard(Message::Dock(tab.id, crate::dock::Event::Logs(open.id, event)));
             }
         }
+        // The files of a container in front of the dock: Ctrl+L goes to
+        // its path field from anywhere, and Escape while the dock has
+        // the keyboard puts the path of the directory shown back into
+        // the field. Both are the field's keys, so they also work while
+        // a field has the keyboard.
+        if let Some((id, dock)) = self.files_on_screen() {
+            let files = |event| Message::Files(id, dock, event);
+            match key.as_ref() {
+                Key::Character("l" | "L") if modifiers.command() && !modifiers.shift() && !modifiers.alt() => {
+                    return self.run_from_keyboard(files(crate::files::Event::EditPath));
+                }
+                Key::Named(Named::Escape) if self.shell.focus.is_current(DOCK) && self.files_path_is_edited() => {
+                    return self.update(files(crate::files::Event::RestorePath));
+                }
+                _ => {}
+            }
+        }
         // The pop-ups and the shortcuts of the resource view.
         if let Some(task) = self.key_in_browser(&key, modifiers, captured) {
             return task;
@@ -1536,7 +1569,7 @@ impl App {
                 self.key_in_forwards(key)
             }
             _ if region == TABLE || region == SIDE_PANEL => self.key_in_browser_region(region, key, modifiers),
-            _ if region == DOCK => self.key_in_dock(key),
+            _ if region == DOCK => self.key_in_dock(key, modifiers),
             _ => Task::none(),
         }
     }
@@ -1545,8 +1578,37 @@ impl App {
     /// and Right move between the tabs, Enter gives the keyboard to what
     /// the tab holds (the shell, or the search field of a log), Delete
     /// closes the tab, Up and Down move the top edge.
-    fn key_in_dock(&mut self, key: &Key) -> Task<Message> {
+    ///
+    /// With the files of a container in front the list has the keys a
+    /// table has: Up and Down, Page Up and Down, Home and End move the
+    /// current row, Enter opens it, Backspace or Alt+Up goes up one
+    /// directory (out of a file that is looked at, back to the list).
+    fn key_in_dock(&mut self, key: &Key, modifiers: Modifiers) -> Task<Message> {
         use crate::dock::Event;
+        if let Some((id, dock)) = self.files_on_screen() {
+            use crate::files::{Event as File, ListKey};
+            let looking = self.tab(id).and_then(|tab| tab.dock.tab(dock)).and_then(|open| open.files());
+            let looking = looking.is_some_and(|files| files.preview.is_some());
+            let event = match key.as_ref() {
+                Key::Named(Named::Backspace) if looking => Some(File::ClosePreview),
+                Key::Named(Named::ArrowUp) if modifiers.alt() && looking => Some(File::ClosePreview),
+                Key::Named(Named::Backspace) => Some(File::Up),
+                Key::Named(Named::ArrowUp) if modifiers.alt() => Some(File::Up),
+                Key::Named(Named::ArrowUp) => Some(File::Key(ListKey::Up)),
+                Key::Named(Named::ArrowDown) => Some(File::Key(ListKey::Down)),
+                Key::Named(Named::PageUp) => Some(File::Key(ListKey::PageUp)),
+                Key::Named(Named::PageDown) => Some(File::Key(ListKey::PageDown)),
+                Key::Named(Named::Home) => Some(File::Key(ListKey::Home)),
+                Key::Named(Named::End) => Some(File::Key(ListKey::End)),
+                Key::Named(Named::Enter) => Some(File::Key(ListKey::Enter)),
+                _ => None,
+            };
+            if let Some(event) = event {
+                // The row the keyboard is on shows its ring from now on.
+                self.shell.focus.used_keyboard();
+                return self.run_from_keyboard(Message::Files(id, dock, event));
+            }
+        }
         let Some(tab) = self.active_tab() else { return Task::none() };
         let (id, active) = (tab.id, tab.dock.active);
         let event = match key.as_ref() {

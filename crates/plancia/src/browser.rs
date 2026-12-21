@@ -2256,7 +2256,7 @@ impl Browser {
                        pod that Plancia starts on the node and deletes when the shell ends."
                 .to_string(),
             objects: vec![node.clone()],
-            action: "Open the shell".to_string(),
+            action: "Open root shell".to_string(),
             destructive: false,
         };
         self.ask = Some(Ask::NodeShell { ask, node });

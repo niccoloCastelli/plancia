@@ -216,7 +216,7 @@ cluster has Prometheus.
   Text can be selected and copied. More under [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
 - **Files** opens the files of a container of a pod: one directory at a
-  time, with Up, a path you can type, and Read again. A press on a
+  time, with Up, a path you can type, and Refresh. A press on a
   directory goes into it; a press on a small text file shows it. More
   under [Files of a container](#files-of-a-container).
 - **Shell on node** (the menu of a node's row, and its side panel) opens
@@ -262,6 +262,12 @@ distroless images are, cannot be browsed, and the tab says so.
 - **Upload files…** and **Upload folder…** copy from this computer into the
   directory on screen. A name that is already there is replaced, and
   Plancia asks first, naming it.
+- With the keyboard in the dock: Up and Down (Page Up, Page Down, Home,
+  End) move through the list, Enter goes into a directory or shows a
+  file, Backspace or Alt+Up goes up one directory, Ctrl+L goes to the
+  path field, and Escape there puts the current path back.
+- A file larger than 1 MiB, or one that is not text, is not shown: its
+  eye is greyed and says so. Download it instead.
 - A copy shows how far it is and can be cancelled; what had arrived by
   then stays. Closing the tab stops its copies.
 - What comes out of a container is unpacked with care: nothing is written

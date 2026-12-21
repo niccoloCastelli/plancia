@@ -871,7 +871,7 @@ impl App {
                 | crate::files::Event::Total(..)
                 | crate::files::Event::Progress(..)
                 | crate::files::Event::Finished(..)
-                | crate::files::Event::Scrolled(_)
+                | crate::files::Event::Scrolled(..)
                 | crate::files::Event::PreviewScrolled(_),
             )
             | Message::Automations(..)
@@ -2563,7 +2563,17 @@ impl App {
             Effect::ScrollPreview(y) if shown => {
                 operation::scroll_by(crate::files_view::preview_id(), AbsoluteOffset { x: 0.0, y })
             }
-            Effect::ScrollTop | Effect::ScrollPreview(_) => Task::none(),
+            Effect::ScrollTo(y) if shown => {
+                operation::scroll_to(crate::files_view::list_id(), AbsoluteOffset { x: None, y: Some(y) })
+            }
+            Effect::FocusPath if shown => {
+                self.focus_dock();
+                Task::batch([
+                    operation::focus(crate::files_view::PATH_ID),
+                    operation::select_all(crate::files_view::PATH_ID),
+                ])
+            }
+            Effect::ScrollTop | Effect::ScrollPreview(_) | Effect::ScrollTo(_) | Effect::FocusPath => Task::none(),
         }
     }
 

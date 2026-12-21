@@ -105,8 +105,9 @@ pub fn progress_fill(fraction: f32) -> f32 {
     if fraction.is_nan() { 1.0 } else { fraction.clamp(0.0, 1.0) }
 }
 
-/// A progress bar: a 4 px track with the part done in the accent
-/// colour. `fraction` goes from 0 to 1. For work whose whole is not
+/// A progress bar: a 4 px track in the border colour with the part
+/// done in `success`, the fill a gauge has for a value in its normal
+/// range. `fraction` goes from 0 to 1. For work whose whole is not
 /// known use the spinner instead.
 pub fn progress<'a, M: 'a>(theme: &'a Theme, fraction: f32) -> Element<'a, M> {
     let done = (progress_fill(fraction) * 1000.0).round() as u16;
@@ -121,7 +122,7 @@ pub fn progress<'a, M: 'a>(theme: &'a Theme, fraction: f32) -> Element<'a, M> {
     };
     let mut bar = row![].width(Length::Fill).height(PROGRESS_HEIGHT);
     if done > 0 {
-        bar = bar.push(part(T::Accent, done));
+        bar = bar.push(part(T::Success, done));
     }
     if done < 1000 {
         bar = bar.push(part(T::Border, 1000 - done));

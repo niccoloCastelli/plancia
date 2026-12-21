@@ -107,6 +107,19 @@ pub struct Preview {
     pub offset: f32,
 }
 
+/// A key for the list of entries, while the tab has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKey {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    /// Enter the directory of the current row, or look at its file.
+    Enter,
+}
+
 /// What the user does in the tab, and what comes back for it.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -135,8 +148,14 @@ pub enum Event {
     Cancel(u64),
     /// Take the line of an ended copy away.
     Dismiss(u64),
-    /// The list was scrolled to this offset.
-    Scrolled(f32),
+    /// The list was scrolled to this offset; its view is this tall.
+    Scrolled(f32, f32),
+    /// A key for the list.
+    Key(ListKey),
+    /// Give the keyboard to the path field.
+    EditPath,
+    /// Escape in the path field: back to the path of the directory shown.
+    RestorePath,
     // What comes back.
     Listed(u64, Result<Listing, FilesError>),
     Read(String, Result<files::Preview, FilesError>),
@@ -203,6 +222,10 @@ pub enum Effect {
     ScrollTop,
     /// Scroll the preview by this much.
     ScrollPreview(f32),
+    /// Scroll the list to this offset, to keep the current row in view.
+    ScrollTo(f32),
+    /// Give the keyboard to the path field, with its text selected.
+    FocusPath,
 }
 
 /// The files of one container.
@@ -221,8 +244,17 @@ pub struct Files {
     pub no_tools: bool,
     pub preview: Option<Preview>,
     pub transfers: Vec<Transfer>,
-    /// How far the list is scrolled.
+    /// How far the list is scrolled, and how tall its view was when
+    /// it last said.
     pub offset: f32,
+    viewport: f32,
+    /// The row the keyboard is on, by its place in the list.
+    pub current: Option<usize>,
+    /// The directory that was left by going up: its row is the current
+    /// one when the directory above arrives.
+    came_from: Option<String>,
+    /// The files of this directory that turned out not to be text.
+    not_text: std::collections::BTreeSet<String>,
     request: u64,
     next_transfer: u64,
 }
@@ -240,6 +272,11 @@ impl Files {
             preview: None,
             transfers: Vec::new(),
             offset: 0.0,
+            // Until the list says: a dock of the usual height.
+            viewport: 4.0 * ROW_HEIGHT,
+            current: None,
+            came_from: None,
+            not_text: Default::default(),
             request: 0,
             next_transfer: 0,
         };
@@ -256,15 +293,31 @@ impl Files {
         self.listing.as_ref()?.entries.iter().find(|entry| entry.name == name)
     }
 
-    /// Whether the View action is offered for an entry: a file, or a
-    /// link to one (or to what is not known), that is not too large to
-    /// look at. A link's own size is its target's length, not the file's.
-    pub fn viewable(entry: &Entry) -> bool {
-        match (entry.kind, entry.opens_as()) {
-            (EntryKind::File, _) => entry.size.is_none_or(|size| size <= VIEWABLE),
-            (EntryKind::Link, EntryKind::File | EntryKind::Link) => true,
-            _ => false,
+    /// Whether an entry is the kind that can be looked at: a file, or a
+    /// link to one (or to what is not known).
+    pub fn is_file(entry: &Entry) -> bool {
+        matches!(
+            (entry.kind, entry.opens_as()),
+            (EntryKind::File, _) | (EntryKind::Link, EntryKind::File | EntryKind::Link)
+        )
+    }
+
+    /// Why a file cannot be looked at here, with what to do instead:
+    /// `None` for one that can. A link's own size is its target's
+    /// length, not the file's, so only a file's size counts.
+    pub fn unviewable(&self, entry: &Entry) -> Option<&'static str> {
+        if self.not_text.contains(&entry.name) {
+            Some("Not a text file, so it cannot be shown here. Download it instead.")
+        } else if entry.kind == EntryKind::File && entry.size.is_some_and(|size| size > VIEWABLE) {
+            Some("Larger than 1 MiB, so it is not shown here. Download it instead.")
+        } else {
+            None
         }
+    }
+
+    /// Whether the View action works for an entry.
+    pub fn viewable(&self, entry: &Entry) -> bool {
+        Self::is_file(entry) && self.unviewable(entry).is_none()
     }
 
     /// Whether an entry can be copied to this computer.
@@ -310,23 +363,38 @@ impl Files {
                 self.go(if typed.is_empty() { "/" } else { &typed })
             }
             Event::Up => {
+                self.came_from = files::split(self.path()).map(|(_, name)| name);
                 let above = files::parent(self.path());
                 self.go(&above)
+            }
+            Event::Key(key) => self.key(key),
+            Event::EditPath => {
+                self.preview = None;
+                vec![Effect::FocusPath]
+            }
+            Event::RestorePath => {
+                self.typed = self.path().to_string();
+                Vec::new()
             }
             Event::Refresh => {
                 let path = self.path().to_string();
                 self.go(&path)
             }
-            Event::Open(name) => match self.entry(&name).map(|entry| (entry.opens_as(), Self::viewable(entry))) {
-                // A link whose end is not known may lead to a
-                // directory: the listing says.
-                Some((EntryKind::Directory | EntryKind::Link, _)) => {
-                    let path = files::join(self.path(), &name);
-                    self.go(&path)
+            Event::Open(name) => {
+                // The row that was pressed is the current one.
+                let at = self.listing.as_ref().and_then(|l| l.entries.iter().position(|entry| entry.name == name));
+                self.current = at.or(self.current);
+                match self.entry(&name).map(|entry| (entry.opens_as(), self.viewable(entry))) {
+                    // A link whose end is not known may lead to a
+                    // directory: the listing says.
+                    Some((EntryKind::Directory | EntryKind::Link, _)) => {
+                        let path = files::join(self.path(), &name);
+                        self.go(&path)
+                    }
+                    Some((EntryKind::File, true)) => self.update(Event::View(name)),
+                    _ => Vec::new(),
                 }
-                Some((EntryKind::File, true)) => self.update(Event::View(name)),
-                _ => Vec::new(),
-            },
+            }
             Event::View(name) => {
                 let path = files::join(self.path(), &name);
                 self.preview = Some(Preview { path: path.clone(), doc: None, cut: false, offset: 0.0 });
@@ -409,25 +477,36 @@ impl Files {
                 self.transfers.retain(|transfer| transfer.id != id || transfer.standing == Standing::Running);
                 Vec::new()
             }
-            Event::Scrolled(offset) => {
-                self.offset = offset;
+            Event::Scrolled(offset, viewport) => {
+                (self.offset, self.viewport) = (offset, viewport);
                 Vec::new()
             }
             Event::Listed(request, _) if request != self.request => Vec::new(),
             Event::Listed(_, Ok(listing)) => {
                 let moved = self.listing.as_ref().is_none_or(|shown| shown.path != listing.path);
                 self.typed.clone_from(&listing.path);
+                let rows = listing.entries.len();
+                // Coming up from a directory, the keyboard is on its row.
+                let left = self.came_from.take();
+                let back = left.and_then(|name| listing.entries.iter().position(|entry| entry.name == name));
                 self.listing = Some(listing);
                 (self.loading, self.problem, self.no_tools) = (None, None, false);
                 if moved {
+                    self.not_text.clear();
                     self.offset = 0.0;
-                    vec![Effect::ScrollTop]
+                    self.current = back;
+                    match back {
+                        Some(_) => self.reveal().into_iter().collect(),
+                        None => vec![Effect::ScrollTop],
+                    }
                 } else {
+                    self.current = self.current.filter(|at| *at < rows);
                     Vec::new()
                 }
             }
             Event::Listed(_, Err(error)) => {
                 self.loading = None;
+                self.came_from = None;
                 self.no_tools = error == FilesError::NoTools;
                 self.problem = Some(plancia_ui::widget::sentence(format!("{error}.")));
                 Vec::new()
@@ -444,7 +523,15 @@ impl Files {
                     }
                     Err(error) => {
                         self.preview = None;
-                        vec![Effect::Toast(Kind::Failure, plancia_ui::widget::sentence(format!("{error}.")))]
+                        // Remembered, so that its row says so from now on.
+                        let said = error.to_string();
+                        if said.ends_with("is not a text file")
+                            && let Some((dir, name)) = files::split(&path)
+                            && dir == self.path()
+                        {
+                            self.not_text.insert(name);
+                        }
+                        vec![Effect::Toast(Kind::Failure, plancia_ui::widget::sentence(format!("{said}.")))]
                     }
                 }
             }
@@ -488,6 +575,51 @@ impl Files {
             }
             Event::Finished(id, ended) => self.finished(id, ended),
         }
+    }
+
+    /// A key for the list: move the current row and keep it in view, or
+    /// open it.
+    fn key(&mut self, key: ListKey) -> Vec<Effect> {
+        if self.preview.is_some() {
+            return Vec::new();
+        }
+        let Some(rows) = self.listing.as_ref().map(|listing| listing.entries.len()).filter(|rows| *rows > 0) else {
+            return Vec::new();
+        };
+        let last = rows - 1;
+        let page = ((self.viewport / ROW_HEIGHT).floor() as usize).max(1);
+        let next = match (key, self.current) {
+            (ListKey::Enter, Some(at)) => {
+                let name = self.listing.as_ref().map(|listing| listing.entries[at].name.clone());
+                return name.map_or_else(Vec::new, |name| self.update(Event::Open(name)));
+            }
+            (ListKey::Enter, None) => return Vec::new(),
+            // The first key puts the keyboard on the first row, or the last.
+            (ListKey::Up | ListKey::PageUp | ListKey::End, None) => last,
+            (_, None) => 0,
+            (ListKey::Up, Some(at)) => at.saturating_sub(1),
+            (ListKey::Down, Some(at)) => (at + 1).min(last),
+            (ListKey::PageUp, Some(at)) => at.saturating_sub(page),
+            (ListKey::PageDown, Some(at)) => (at + page).min(last),
+            (ListKey::Home, Some(_)) => 0,
+            (ListKey::End, Some(_)) => last,
+        };
+        self.current = Some(next);
+        self.reveal().into_iter().collect()
+    }
+
+    /// The scroll that brings the current row into view, when it is not.
+    fn reveal(&mut self) -> Option<Effect> {
+        let top = self.current? as f32 * ROW_HEIGHT;
+        let to = if top < self.offset {
+            top
+        } else if top + ROW_HEIGHT > self.offset + self.viewport {
+            top + ROW_HEIGHT - self.viewport
+        } else {
+            return None;
+        };
+        self.offset = to.max(0.0);
+        Some(Effect::ScrollTo(self.offset))
     }
 
     /// A copy ended: say how, and read the directory again after an
@@ -635,10 +767,65 @@ mod tests {
             files.update(Event::Download(Some("certs".into()))),
             [Effect::PickSave { path: "/etc/certs".into(), name: "certs".into(), directory: true, size: None }]
         );
-        assert!(!Files::viewable(files.entry("certs").unwrap()) && Files::viewable(files.entry("mtab").unwrap()));
+        assert!(!files.viewable(files.entry("certs").unwrap()) && files.viewable(files.entry("mtab").unwrap()));
         // The top has nothing above it.
         let (mut top, _) = Files::open(place());
         assert_eq!(top.update(Event::Up), [Effect::List("/".into(), 2)]);
+    }
+
+    #[test]
+    fn the_keyboard_walks_the_list_and_keeps_its_row_in_view() {
+        let mut files = in_etc();
+        let key = |files: &mut Files, key| files.update(Event::Key(key));
+        assert_eq!(files.current, None);
+        assert_eq!(key(&mut files, ListKey::Enter), [], "no row has the keyboard yet");
+        // The first Down is the first row; Up from nothing is the last.
+        assert_eq!((key(&mut files, ListKey::Down), files.current), (vec![], Some(0)));
+        assert_eq!(key(&mut files, ListKey::Up), []);
+        assert_eq!(files.current, Some(0), "it stops at the ends");
+        // The list is four rows tall until it says otherwise: the fifth
+        // row is brought into view.
+        files.update(Event::Scrolled(0.0, 2.0 * ROW_HEIGHT));
+        key(&mut files, ListKey::Down);
+        assert_eq!(key(&mut files, ListKey::Down), [Effect::ScrollTo(ROW_HEIGHT)]);
+        assert_eq!((files.current, files.offset), (Some(2), ROW_HEIGHT));
+        assert_eq!(key(&mut files, ListKey::End), [Effect::ScrollTo(3.0 * ROW_HEIGHT)]);
+        assert_eq!(files.current, Some(4));
+        assert_eq!(key(&mut files, ListKey::PageUp), [Effect::ScrollTo(2.0 * ROW_HEIGHT)]);
+        assert_eq!(files.current, Some(2));
+        assert_eq!(key(&mut files, ListKey::Home), [Effect::ScrollTo(0.0)]);
+        // Enter goes into the directory under the keyboard; its list
+        // starts with no current row.
+        assert_eq!(key(&mut files, ListKey::Enter), [Effect::List("/etc/ssl".into(), 3)]);
+        files.update(Event::Listed(3, Ok(listing("/etc/ssl", vec![entry("a", EntryKind::File, Some(1))]))));
+        assert_eq!(files.current, None);
+        // Up one directory: the keyboard is on the row that was left.
+        assert_eq!(files.update(Event::Up), [Effect::List("/etc".into(), 4)]);
+        files.update(Event::Listed(4, Ok(etc())));
+        assert_eq!(files.current, Some(0));
+        // Enter on a file looks at it; keys then leave the list alone.
+        key(&mut files, ListKey::Down);
+        assert_eq!(key(&mut files, ListKey::Enter), [Effect::Read("/etc/hosts".into())]);
+        assert_eq!((key(&mut files, ListKey::Down), files.current), (vec![], Some(1)));
+        files.update(Event::ClosePreview);
+        // A press on a row puts the keyboard there.
+        files.update(Event::Open("null".into()));
+        assert_eq!(files.current, Some(4));
+        // The same directory read again keeps the row; a shorter list
+        // that no longer has it lets it go.
+        files.update(Event::Refresh);
+        files.update(Event::Listed(5, Ok(etc())));
+        assert_eq!(files.current, Some(4));
+        files.update(Event::Refresh);
+        files.update(Event::Listed(6, Ok(listing("/etc", vec![entry("only", EntryKind::File, None)]))));
+        assert_eq!(files.current, None);
+
+        // The path field: Ctrl+L takes the keyboard there, Escape puts
+        // the path of the directory shown back.
+        assert_eq!(files.update(Event::EditPath), [Effect::FocusPath]);
+        files.update(Event::Typed("/var/lo".into()));
+        files.update(Event::RestorePath);
+        assert_eq!(files.typed, "/etc");
     }
 
     #[test]
@@ -665,13 +852,24 @@ mod tests {
         assert!(files.preview.is_none());
 
         assert_eq!(files.update(Event::Open("huge.bin".into())), [], "too large to look at");
-        assert!(!Files::viewable(files.entry("huge.bin").unwrap()));
+        let huge = files.entry("huge.bin").unwrap();
+        assert!(!files.viewable(huge));
+        assert_eq!(files.unviewable(huge), Some("Larger than 1 MiB, so it is not shown here. Download it instead."));
         // What cannot be read closes the view and says why.
         files.update(Event::View("mtab".into()));
         let failed = files
             .update(Event::Read("/etc/mtab".into(), Err(FilesError::Failed("/etc/mtab is not a text file".into()))));
         assert_eq!(failed, [Effect::Toast(Kind::Failure, "/etc/mtab is not a text file.".into())]);
         assert!(files.preview.is_none());
+        // From then on its row says why, and a press on it does nothing.
+        let mtab = files.entry("mtab").unwrap();
+        assert_eq!(files.unviewable(mtab), Some("Not a text file, so it cannot be shown here. Download it instead."));
+        assert!(!files.viewable(mtab) && files.viewable(files.entry("hosts").unwrap()));
+        // In another directory the name is another file.
+        files.update(Event::Open("ssl".into()));
+        let other = listing("/etc/ssl", vec![entry("mtab", EntryKind::File, Some(3))]);
+        files.update(Event::Listed(3, Ok(other)));
+        assert!(files.viewable(files.entry("mtab").unwrap()));
     }
 
     #[test]
