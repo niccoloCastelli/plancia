@@ -202,9 +202,10 @@ A **saved view** is a list as you arranged it, under a name: the
 namespaces chosen, the filter, and the columns with their order, widths
 and sort.
 
-- The **Views** button in the header of a list, after the namespaces,
-  opens the saved views of that kind. **Save as new view…** keeps the list
-  as it is now.
+- The **Views** button in the header of a list, after the namespaces
+  (Ctrl+Shift+B), opens the saved views of that kind. **Save as new
+  view…** keeps the list as it is now; under a name the kind already has,
+  the button says **Replace view**.
 - Choosing a view arranges the list in one step. Every view of the
   cluster is also in the **Views** group of the left menu and in the
   command palette, and from there it first goes to its list.
@@ -224,10 +225,11 @@ button of the side panel; Unpin is in the same places.
 
 Pinned objects are listed in the **Pinned** group at the top of the left
 menu, for each cluster, with their namespace and how they stand. A press
-goes to the object's list and opens its side panel. An object that was
-deleted stays in the group, marked **missing**: pressing it offers to
-take the pin off, and it is found again if it comes back under the same
-name.
+goes to the object's list and opens its side panel; the right button (or
+the menu key) on a row has **Unpin**. The group lists eight and keeps the
+rest behind an "N more" row. An object that was deleted stays in the
+group, marked **missing**: pressing it asks whether to unpin it, and it
+is found again if it comes back under the same name.
 
 Pins are not favourites: the star marks a cluster, the pin one object.
 
@@ -434,6 +436,7 @@ Cmd, except Ctrl+Tab.
 | Ctrl+Shift+F | Fleet: every open cluster side by side |
 | Ctrl+B | Collapse or expand the left menu |
 | Ctrl+Shift+N | Namespace checklist |
+| Ctrl+Shift+B | Saved views of the list |
 | `/` or Ctrl+F | Filter the list |
 | Tab, Shift+Tab (F6, Shift+F6) | Next or previous part of the window |
 | Arrow keys | Move in what has the keyboard; Right and Left open and close a row |

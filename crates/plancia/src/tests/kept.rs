@@ -104,7 +104,13 @@ fn a_list_is_saved_as_a_view_applied_changed_renamed_shared_and_deleted() {
     // Save it: the menu's row opens the dialog, which wants a name.
     views(&mut app, id, Event::Menu(true));
     shows(&app, &[crate::browser::NO_VIEWS, crate::browser::SAVE_VIEW_AS]);
-    hides(&app, &[crate::browser::RENAME_VIEW, crate::browser::DELETE_VIEW]);
+    // What acts on the applied view is there, disabled: none is applied.
+    let enabled = |app: &App| -> Vec<String> {
+        let items = browser(app, id).view_menu_items(None);
+        items.iter().filter(|item| item.is_enabled()).filter_map(|item| item.label().map(str::to_string)).collect()
+    };
+    shows(&app, &[crate::browser::SAVE_VIEW, crate::browser::RENAME_VIEW, crate::browser::DELETE_VIEW]);
+    assert_eq!(enabled(&app), [crate::browser::SAVE_VIEW_AS]);
     choose_row(&mut app, id, ViewChoice::SaveAs);
     assert!(browser(&app, id).views_menu.is_none(), "the menu closed");
     shows(&app, &["Save view", "Available in every cluster"]);
@@ -121,6 +127,9 @@ fn a_list_is_saved_as_a_view_applied_changed_renamed_shared_and_deleted() {
     assert_eq!(browser(&app, id).applied, Some(here("Shop pods")));
     assert!(!modified(&app, id));
     assert_eq!(said(&app), ["Saved the view Shop pods"]);
+    // Applied and unchanged: all but Save changes.
+    assert!(!enabled(&app).contains(&crate::browser::SAVE_VIEW.to_string()));
+    assert!(enabled(&app).contains(&crate::browser::DELETE_VIEW.to_string()));
     // The header names it, and the left menu lists it in a group that
     // opened by itself.
     shows(&app, &["Shop pods", SAVED_VIEWS]);
@@ -134,6 +143,7 @@ fn a_list_is_saved_as_a_view_applied_changed_renamed_shared_and_deleted() {
     let _ = app.update(Message::Browse(id, Action::ResetColumns));
     assert!(modified(&app, id));
     shows(&app, &[MODIFIED]);
+    assert!(enabled(&app).contains(&crate::browser::SAVE_VIEW.to_string()));
     assert!(titles(&app, id).contains(&"IP".to_string()));
 
     // Applying puts all of it back in one step.
@@ -171,6 +181,16 @@ fn a_list_is_saved_as_a_view_applied_changed_renamed_shared_and_deleted() {
     assert_eq!(kept(&app, &server, "pods", "Shop pods").unwrap().filter, "pod-1");
     assert!(!modified(&app, id));
 
+    // Saving under a name the kind already has replaces that view, and
+    // the dialog says so on its button.
+    choose_row(&mut app, id, ViewChoice::SaveAs);
+    views(&mut app, id, Event::Name("Other".into()));
+    shows(&app, &["Save"]);
+    hides(&app, &["Replace view"]);
+    views(&mut app, id, Event::Name("Shop pods".into()));
+    shows(&app, &["Replace view", "A view of this kind has this name: saving replaces it."]);
+    views(&mut app, id, Event::Cancel);
+
     // Rename: not onto the name of another view of the kind.
     choose_row(&mut app, id, ViewChoice::SaveAs);
     views(&mut app, id, Event::Name("Other".into()));
@@ -199,7 +219,7 @@ fn a_list_is_saved_as_a_view_applied_changed_renamed_shared_and_deleted() {
 
     // Delete asks first, and Cancel keeps the view.
     choose_row(&mut app, id, ViewChoice::Delete);
-    shows(&app, &["Delete the view Second?"]);
+    shows(&app, &["Delete view Second?"]);
     views(&mut app, id, Event::Cancel);
     assert_eq!(app.settings.views.len(), 1);
     choose_row(&mut app, id, ViewChoice::Delete);
@@ -234,6 +254,7 @@ fn a_view_of_every_cluster_leaves_out_what_this_cluster_does_not_have() {
         ..view("Nodes", "nodes", &["ignored"])
     };
     settings.save_view(None, odd);
+    settings.set_sidebar_open(crate::views_view::VIEWS_KEY, true);
     let (mut app, id) = started(&runtime, &server, settings);
     open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
     let own_sort = list(&app, id).sort;
@@ -261,12 +282,22 @@ fn a_view_of_every_cluster_leaves_out_what_this_cluster_does_not_have() {
     );
     assert!(!modified(&app, id));
 
-    // A kind the cluster does not serve: nothing moves, and it says why.
+    // A kind the cluster does not serve: pressing the view does nothing
+    // and says nothing; its row is muted and its tooltip has the reason.
     choose(&mut app, id, &["shop"]);
+    let before = said(&app);
     views(&mut app, id, Event::Apply(global("gadgets.example.test", "Gadgets")));
     assert_eq!(list(&app, id).kind.kind, "Pod");
     assert_eq!(chosen(&app, id), ["shop"]);
-    assert!(said(&app).iter().any(|text| text.contains("does not serve gadgets.example.test")), "{:?}", said(&app));
+    assert_eq!(said(&app), before);
+    let nodes = app.sidebar_nodes(app.tab(id).unwrap());
+    let plancia_ui::nav::NavNode::Group(group) = &nodes[0] else { panic!("the Views group") };
+    let row = group.children.iter().find_map(|child| match child {
+        plancia_ui::nav::NavChild::Item(leaf) if leaf.label == "Gadgets" => Some(leaf),
+        _ => None,
+    });
+    let row = row.expect("the view's row");
+    assert!(row.dim && row.tip.as_deref().is_some_and(|tip| tip.contains("does not serve the kind")));
 
     // A kind without namespaces leaves the choice alone; a sort by a
     // column the list does not have, and columns it does not have, are
@@ -309,6 +340,17 @@ fn the_views_menu_is_used_with_the_keyboard() {
     assert_eq!(browser(&app, id).views_menu, None);
     assert_eq!(browser(&app, id).applied, Some(here("Second")));
     assert_eq!(browser(&app, id).filter, "pod-01");
+
+    // Ctrl+Shift+B opens the menu from the keyboard, and closes it.
+    let chord = |app: &mut App| {
+        let key = Key::Character("B".into());
+        let _ = app.update(Message::Shell(Msg::Key(key, Modifiers::CTRL | Modifiers::SHIFT, false)));
+    };
+    chord(&mut app);
+    assert_eq!(browser(&app, id).views_menu, Some(None));
+    chord(&mut app);
+    assert_eq!(browser(&app, id).views_menu, None);
+    assert_eq!(crate::keys::keys_of(crate::keys::Command::ViewsMenu).as_deref(), Some("Ctrl+Shift+B"));
 
     // Escape closes it and nothing else.
     views(&mut app, id, Event::Menu(true));
@@ -413,7 +455,7 @@ fn an_object_is_pinned_followed_opened_and_shown_as_missing_when_it_goes() {
     // Pressing it asks instead of going nowhere; the pin can be kept.
     let _ = app.update(Message::Pins(id, pins::Event::Open(pin_web())));
     assert_eq!(app.tab(id).unwrap().pins.ask, Some(pin_web()));
-    shows(&app, &["web is missing", "Keep the pin", "Unpin"]);
+    shows(&app, &["Unpin web?", "It no longer exists in shop.", "Keep the pin", "Unpin"]);
     key(&mut app, Named::Enter);
     assert_eq!(app.tab(id).unwrap().pins.ask, None, "focus starts on keeping it");
     assert_eq!(app.settings.pins_of(&source, fake_apiserver::CONTEXT), [pin_web()]);
@@ -492,11 +534,29 @@ fn pins_are_read_from_the_settings_and_work_on_a_read_only_cluster() {
     assert_eq!((detail.namespace.as_str(), detail.name.as_str()), ("shop", "shop"));
     assert!(app.release_pinned(id, "shop", "shop"));
 
+    // A row of the Pinned group has a menu of its own, by the right
+    // button or the menu key: Unpin, for any pin, missing or not.
+    let at = app.tab(id).unwrap().pins.entries.iter().position(|entry| entry.pin.same(&lost)).unwrap();
+    let _ = app.update(Message::Shell(Msg::GroupMenu(Some(crate::sidebar::Group::Pin(at)))));
+    shows(&app, &[UNPIN]);
+    key(&mut app, Named::ArrowDown);
+    key(&mut app, Named::Enter);
+    assert!(!app.settings.is_pinned(&source, fake_apiserver::CONTEXT, &lost), "the missing one, without a question");
+    assert_eq!(app.shell.group_menu, None);
+    assert_eq!(app.tab(id).unwrap().pins.ask, None);
+    // A cluster-scoped object that is gone says so of the cluster.
+    let _ = app.update(Message::Pins(id, pins::Event::Open(gadget.clone())));
+    shows(&app, &["Unpin one?", "This cluster no longer serves its kind."]);
+    let _ = app.update(Message::Pins(id, pins::Event::Keep));
+    // The tooltip of a row names it and how it stands, in words.
+    let words = app.tab(id).unwrap().pins.find(&helm).unwrap().words();
+    assert_eq!(words, "shop, Helm release, shop, deployed");
+
     // The collapsed left menu lists them in a menu beside its icon, and
     // the palette has them.
     let _ = app.update(Message::Shell(Msg::ToggleSidebar));
     let _ = app.update(Message::Shell(Msg::GroupMenu(Some(crate::sidebar::Group::Pinned))));
-    shows(&app, &["node-00", "no-such-map", MISSING]);
+    shows(&app, &["node-00", "one", MISSING]);
     let _ = app.update(Message::Shell(Msg::GroupMenu(None)));
     assert!(app.palette_entries().iter().any(|entry| entry.label == "node-00"));
 }
@@ -554,4 +614,50 @@ fn views_and_pins_render_in_both_themes() {
         picture(&app, &format!("kept-{theme}-missing"));
         let _ = app.update(Message::Pins(id, pins::Event::Keep));
     }
+}
+
+#[test]
+fn many_pins_wait_behind_one_row_and_a_long_view_name_is_cut() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let source = server.kubeconfig();
+    let mut settings = Settings::default();
+    for at in 0..11 {
+        settings.pin(
+            &source,
+            fake_apiserver::CONTEXT,
+            Pin::new("", "v1", "ConfigMap", Some("shop"), &format!("map-{at:02}")),
+        );
+    }
+    settings.set_sidebar_open(crate::views_view::PINNED_KEY, true);
+    let long = "Everything that restarts in the shop namespaces";
+    let view = SavedView { name: long.into(), kind: "pods".into(), ..SavedView::default() };
+    settings.save_view(Some((&source, fake_apiserver::CONTEXT)), view);
+    let (mut app, id) = started(&runtime, &server, settings);
+
+    // Eight rows and "3 more", which shows them all until the tab closes.
+    shows(&app, &["map-00", "map-07", "3 more"]);
+    hides(&app, &["map-08", "map-10"]);
+    // The keyboard's rows: the group, eight pins, then "3 more".
+    let tab = app.tab(id).unwrap();
+    assert_eq!((app.pin_at_row(tab, 0), app.pin_at_row(tab, 1), app.pin_at_row(tab, 8)), (None, Some(0), Some(7)));
+    assert_eq!(app.pin_at_row(tab, 9), None, "the row that shows the rest is no pin");
+    drive(&mut app, |ui| ui.click("3 more").map(drop));
+    assert!(app.tab(id).unwrap().pins.expanded);
+    shows(&app, &["map-08", "map-10"]);
+    hides(&app, &["3 more"]);
+    // The menu key on a pin's row opens its menu.
+    let _ = app.update(Message::Shell(Msg::Key(Key::Named(Named::Tab), Modifiers::default(), false)));
+    app.shell.nav_cursor = Some(2);
+    key(&mut app, Named::ArrowDown);
+    key(&mut app, Named::ContextMenu);
+    assert_eq!(app.shell.group_menu, Some(crate::sidebar::Group::Pin(2)));
+    key(&mut app, Named::Escape);
+
+    // The header shows the start of a long name; the whole is kept.
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    views(&mut app, id, Event::Apply(here(long)));
+    pump_live(&runtime, &mut app, id);
+    shows(&app, &["Everything that restart\u{2026}"]);
+    assert_eq!(browser(&app, id).applied_view().unwrap().0.name, long);
 }

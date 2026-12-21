@@ -322,14 +322,10 @@ impl App {
             self.say(Kind::Failure, format!("The view {} is not kept any more", view.name));
             return Task::none();
         };
-        let Some(kind) = kind_of(tab, &kept.kind) else {
-            let said = match tab.browser.catalog() {
-                Some(_) => format!("This cluster does not serve {}, the kind of the view {}", kept.kind, kept.name),
-                None => "The cluster has not said what it serves yet".to_string(),
-            };
-            self.say(Kind::Failure, said);
-            return Task::none();
-        };
+        // A view of a kind this cluster does not serve does nothing: its
+        // row of the left menu is muted and its tooltip says why. Nor
+        // does one pressed before the cluster said what it serves.
+        let Some(kind) = kind_of(tab, &kept.kind) else { return Task::none() };
         let existing = namespace_names(tab);
         let section = crate::pins::section_of(&kind);
         self.active = Active::Cluster(id);

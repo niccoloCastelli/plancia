@@ -72,18 +72,20 @@ impl Entry {
         self.watch.as_ref().map(|watch| &watch.kind).filter(|_| !self.pin.is_release())
     }
 
-    /// What the left menu says about the pin in a tooltip.
+    /// What the left menu says about the pin in a tooltip: its name,
+    /// its kind, where it is and how it stands, in words.
     pub fn words(&self) -> String {
         let what = if self.pin.is_release() { "Helm release" } else { self.pin.kind.as_str() };
-        let place = self.pin.place();
+        let mut words = vec![self.pin.name.clone(), what.to_string()];
+        words.extend(self.pin.namespace.clone());
         match &self.standing {
-            Standing::Unknown => format!("{what} {place}"),
-            Standing::Found(None) => format!("{what} {place}"),
-            Standing::Found(Some((_, word))) => format!("{what} {place}: {word}"),
-            Standing::Missing => format!("{what} {place} is not in the cluster any more"),
-            Standing::Unserved => format!("{what} {place}: this cluster does not serve the kind"),
-            Standing::Unreadable(why) => format!("{what} {place} could not be read: {why}"),
+            Standing::Unknown | Standing::Found(None) => {}
+            Standing::Found(Some((_, word))) => words.push(word.clone()),
+            Standing::Missing => words.push("not in the cluster any more".to_string()),
+            Standing::Unserved => words.push("this cluster does not serve the kind".to_string()),
+            Standing::Unreadable(why) => words.push(format!("could not be read: {why}")),
         }
+        words.join(", ")
     }
 
     fn settle(&mut self) {
@@ -126,6 +128,9 @@ pub struct Pins {
     /// The pin whose object is gone and that was pressed: the question
     /// whether to take it off.
     pub ask: Option<Pin>,
+    /// The Pinned group lists every pin, not only the first few: "N
+    /// more" was pressed. Kept while the tab is open.
+    pub expanded: bool,
 }
 
 impl Pins {
@@ -268,6 +273,8 @@ pub enum Event {
     Set(Vec<Pin>, bool),
     /// The question about a pin whose object is gone: leave it.
     Keep,
+    /// List every pin in the Pinned group, not only the first few.
+    ShowAll,
 }
 
 impl crate::app::App {
@@ -287,6 +294,10 @@ impl crate::app::App {
         match event {
             Event::Keep => {
                 tab.pins.ask = None;
+                Task::none()
+            }
+            Event::ShowAll => {
+                tab.pins.expanded = true;
                 Task::none()
             }
             Event::Set(pins, pinned) => {

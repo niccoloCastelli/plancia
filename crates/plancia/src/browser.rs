@@ -1624,23 +1624,22 @@ impl Browser {
             items.push(MenuItem::disabled(NO_VIEWS));
         }
         items.push(MenuItem::Separator);
+        // What acts on the applied view is always there, and disabled
+        // while no view is applied; Save changes also while the list is
+        // as the view says.
         let applied = self.applied_view().map(|(view, _)| view);
-        if applied.is_some() {
-            items.push(
-                match self.view_modified(existing) {
-                    true => MenuItem::action(SAVE_VIEW, ViewChoice::Update),
-                    false => MenuItem::disabled(SAVE_VIEW),
-                }
-                .with_icon(Some(Icon::Save)),
-            );
-        }
+        let when = |enabled: bool, label: &str, choice: ViewChoice| match enabled {
+            true => MenuItem::action(label, choice),
+            false => MenuItem::disabled(label),
+        };
+        let global = applied.as_ref().is_some_and(|view| view.global);
+        items.push(when(self.view_modified(existing), SAVE_VIEW, ViewChoice::Update).with_icon(Some(Icon::Save)));
         items.push(MenuItem::action(SAVE_VIEW_AS, ViewChoice::SaveAs).with_icon(Some(Icon::Plus)));
-        if let Some(applied) = applied {
-            items.push(MenuItem::action(RENAME_VIEW, ViewChoice::Rename).with_icon(Some(Icon::Pencil)));
-            items.push(MenuItem::checked(VIEW_EVERYWHERE, applied.global, ViewChoice::Global(!applied.global)));
-            items.push(MenuItem::Separator);
-            items.push(MenuItem::action(DELETE_VIEW, ViewChoice::Delete).with_icon(Some(Icon::Trash2)).destructive());
-        }
+        items.push(when(applied.is_some(), RENAME_VIEW, ViewChoice::Rename).with_icon(Some(Icon::Pencil)));
+        items.push(when(applied.is_some(), VIEW_EVERYWHERE, ViewChoice::Global(!global)).check(global));
+        items.push(MenuItem::Separator);
+        items
+            .push(when(applied.is_some(), DELETE_VIEW, ViewChoice::Delete).with_icon(Some(Icon::Trash2)).destructive());
         items
     }
 
@@ -2839,6 +2838,14 @@ impl Browser {
             self.picker.update(picker::Event::Open, &self.namespace_names, &mut self.namespaces);
             return Effect::FocusPicker;
         }
+        // Ctrl+Shift+B opens the saved views of the list, or closes them.
+        if modifiers.command() && modifiers.shift() && matches!(key.as_ref(), Key::Character("b" | "B")) {
+            let open = self.views_menu.is_none() && self.list.is_some();
+            self.close_popups();
+            self.views_menu = open.then_some(None);
+            self.focus_want = Some(FocusWant::Header);
+            return Effect::None;
+        }
         // The slash, or Ctrl+F, goes to the filter of the list.
         if !self.popup_open() && self.list.is_some() && is_filter_key(&key, modifiers) {
             self.focus_want = Some(FocusWant::Header);
@@ -2995,6 +3002,7 @@ impl Browser {
         let chord = modifiers.command() && modifiers.shift();
         match key.as_ref() {
             Key::Character("n" | "N") if chord => true,
+            Key::Character("b" | "B") if chord => self.list.is_some(),
             Key::Character("[" | "{" | "]" | "}") if chord => {
                 self.detail.as_ref().is_some_and(|detail| detail.tab == DetailTab::Yaml)
             }

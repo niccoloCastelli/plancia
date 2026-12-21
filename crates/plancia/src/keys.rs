@@ -52,6 +52,8 @@ pub enum Command {
     PreviousDockTab,
     /// Reserved: the namespace checklist belongs to the resource views.
     NamespaceChecklist,
+    /// Reserved: the saved views of the list belong to the resource views.
+    ViewsMenu,
     /// Open the command palette, or close it.
     Palette,
     /// Reserved: the filter field belongs to the resource views.
@@ -111,6 +113,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut(Command::ZoomOut, "Ctrl+-", "Zoom out: everything smaller (also Ctrl with the wheel)"),
     shortcut(Command::ZoomReset, "Ctrl+0", "Reset the zoom to 100%"),
     reserved(Command::NamespaceChecklist, "Ctrl+Shift+N", "Open the namespace checklist"),
+    reserved(Command::ViewsMenu, "Ctrl+Shift+B", "Open the saved views of the list"),
     shortcut(Command::Settings, "Ctrl+,", "Open Settings"),
     shortcut(
         Command::Palette,
@@ -200,6 +203,7 @@ pub fn command_of(key: &Key, modifiers: Modifiers) -> Option<Command> {
         Key::Named(Named::PageUp) if primary => Some(Command::PreviousDockTab),
         Key::Character(c) if primary => match c {
             "b" | "B" if !modifiers.shift() => Some(Command::ToggleSidebar),
+            "b" | "B" => Some(Command::ViewsMenu),
             "n" | "N" if modifiers.shift() => Some(Command::NamespaceChecklist),
             "[" | "{" if modifiers.shift() => Some(Command::FoldYaml),
             "]" | "}" if modifiers.shift() => Some(Command::UnfoldYaml),
@@ -247,6 +251,7 @@ mod tests {
         assert_eq!(press("-", ctrl), Some(Command::ZoomOut));
         assert_eq!(press("b", ctrl), Some(Command::ToggleSidebar));
         assert_eq!(press("N", ctrl | Modifiers::SHIFT), Some(Command::NamespaceChecklist));
+        assert_eq!(press("B", ctrl | Modifiers::SHIFT), Some(Command::ViewsMenu));
         assert_eq!(press(",", ctrl), Some(Command::Settings));
         assert_eq!(press("q", ctrl), Some(Command::Quit));
         assert_eq!(press("k", ctrl), Some(Command::Palette));
@@ -291,6 +296,8 @@ mod tests {
             assert!(!shortcut.keys.is_empty() && !shortcut.label.is_empty());
         }
         assert!(is_reserved(Command::NamespaceChecklist));
+        assert!(is_reserved(Command::ViewsMenu));
+        assert_eq!(keys_of(Command::ViewsMenu).as_deref(), Some("Ctrl+Shift+B"));
         assert!(!is_reserved(Command::Palette));
         assert!(is_reserved(Command::FocusFilter));
         assert!(!is_reserved(Command::Fleet));

@@ -34,6 +34,13 @@ pub const VIEWS_KEY: &str = "views";
 pub const PINNED: &str = "Pinned";
 pub const SAVED_VIEWS: &str = "Views";
 
+/// The most letters of a view's name the views control shows.
+pub const VIEW_NAME_LETTERS: usize = 24;
+/// The side of the dot that says "modified" on the compact control.
+const MODIFIED_DOT: f32 = 6.0;
+/// The most pinned objects the Pinned group lists before "N more".
+pub const PINS_SHOWN: usize = 8;
+
 /// What a pin whose object is gone says where its namespace would be.
 pub const MISSING: &str = "missing";
 
@@ -79,16 +86,26 @@ impl App {
         }
     }
 
+    /// The name of a view as the control shows it: whole, or its first
+    /// letters and an ellipsis. The tooltip has the whole name.
+    fn shown_name(name: &str) -> String {
+        match name.chars().count() > VIEW_NAME_LETTERS {
+            true => format!("{}\u{2026}", name.chars().take(VIEW_NAME_LETTERS - 1).collect::<String>().trim_end()),
+            false => name.to_string(),
+        }
+    }
+
     /// The width the views control takes in the view header. `compact`
     /// is the control without its words, for a narrow page.
     pub(crate) fn views_control_width(&self, tab: &ClusterTab, compact: bool) -> f32 {
         let (name, modified) = self.views_words(tab);
         let mut width = 2.0 * SPACE_2 + ICON_SM + 6.0 + ICON_SM;
         if !compact {
-            width += 6.0 + plancia_ui::measure::width(&name, UI, font::UI);
+            width += 6.0 + plancia_ui::measure::width(&Self::shown_name(&name), UI, font::UI);
         }
         if modified {
-            width += 6.0 + if compact { STATUS_DOT } else { plancia_ui::measure::width(MODIFIED, UI_SMALL, font::UI) };
+            width +=
+                6.0 + if compact { MODIFIED_DOT } else { plancia_ui::measure::width(MODIFIED, UI_SMALL, font::UI) };
         }
         width
     }
@@ -111,14 +128,24 @@ impl App {
         };
         if !compact {
             let token = if applied { T::Text } else { T::TextSecondary };
-            content = content.push(text(name).size(UI).color(t.color(token)).wrapping(Wrapping::None));
+            let shown = Self::shown_name(&name);
+            content = content.push(text(shown).size(UI).color(t.color(token)).wrapping(Wrapping::None));
         }
         if modified {
-            content = content.push(if compact {
-                plancia_ui::status::mark(t, plancia_ui::Status::Warning)
+            let mark: Element<'a, Message> = if compact {
+                // A neutral dot: a list that parted from its view is no
+                // problem.
+                let dot = iced::widget::container(Space::new()).width(MODIFIED_DOT).height(MODIFIED_DOT);
+                dot.style(move |_| iced::widget::container::Style {
+                    background: Some(t.color(T::TextSecondary).into()),
+                    border: iced::border::rounded(MODIFIED_DOT / 2.0),
+                    ..Default::default()
+                })
+                .into()
             } else {
                 text(MODIFIED).size(UI_SMALL).color(t.color(T::TextSecondary)).wrapping(Wrapping::None).into()
-            });
+            };
+            content = content.push(mark);
         }
         content = content.push(widget::icon(t, Icon::ChevronDown, ICON_SM, T::TextSecondary));
         let open = tab.browser.views_menu.is_some();
@@ -126,7 +153,8 @@ impl App {
             .padding(Padding::from([SPACE_1, SPACE_2]))
             .style(style::btn(t, if open { Btn::Secondary } else { Btn::Ghost }))
             .on_press(Message::Views(tab.id, Event::Menu(!open)));
-        plancia_ui::tip::tip(t, control, tip)
+        let keys = crate::keys::keys_of(crate::keys::Command::ViewsMenu);
+        plancia_ui::tip::tip_with_keys(t, control, tip, keys.as_deref())
     }
 
     /// The menu of the views control, as rows that send messages.
@@ -150,7 +178,7 @@ impl App {
 
     /// The entry of the left menu for a pinned object: the icon of its
     /// kind, its name, its namespace, and how it stands.
-    fn pin_leaf(&self, tab: &ClusterTab, entry: &pins::Entry) -> NavLeaf<Message> {
+    fn pin_leaf(&self, tab: &ClusterTab, at: usize, entry: &pins::Entry) -> NavLeaf<Message> {
         let open = Message::Pins(tab.id, pins::Event::Open(entry.pin.clone()));
         let missing = entry.standing.is_missing();
         let status = match &entry.standing {
@@ -163,6 +191,23 @@ impl App {
             .with_status(status)
             .dimmed(missing)
             .with_tip(entry.words())
+            // The right button opens the row's own menu: Unpin.
+            .with_menu(Message::Shell(Msg::GroupMenu(Some(crate::sidebar::Group::Pin(at)))))
+    }
+
+    /// How many pinned objects the Pinned group lists: all of them, or
+    /// the first eight until "N more" is pressed.
+    fn pins_listed(tab: &ClusterTab) -> usize {
+        let all = tab.pins.entries.len();
+        if tab.pins.expanded || all <= PINS_SHOWN { all } else { PINS_SHOWN }
+    }
+
+    /// The pinned object whose row of the left menu the keyboard is on,
+    /// by its position among the pins: the Pinned group is the first of
+    /// the menu, and its rows follow its own.
+    pub(crate) fn pin_at_row(&self, tab: &ClusterTab, row: usize) -> Option<usize> {
+        let open = !tab.pins.entries.is_empty() && self.settings.is_sidebar_open(PINNED_KEY);
+        row.checked_sub(1).filter(|at| open && *at < Self::pins_listed(tab))
     }
 
     /// The entry of the left menu for a saved view: the icon of its
@@ -209,7 +254,23 @@ impl App {
         if !tab.pins.entries.is_empty() {
             let open = self.settings.is_sidebar_open(PINNED_KEY);
             let children = match open {
-                true => tab.pins.entries.iter().map(|entry| NavChild::Item(self.pin_leaf(tab, entry))).collect(),
+                true => {
+                    let listed = Self::pins_listed(tab);
+                    let mut rows: Vec<NavChild<Message>> = tab.pins.entries[..listed]
+                        .iter()
+                        .enumerate()
+                        .map(|(at, entry)| NavChild::Item(self.pin_leaf(tab, at, entry)))
+                        .collect();
+                    // The rest wait behind one row.
+                    let more = tab.pins.entries.len() - listed;
+                    if more > 0 {
+                        let all = Message::Pins(tab.id, pins::Event::ShowAll);
+                        let row = NavLeaf::new(format!("{more} more"), None, false, all)
+                            .with_tip(format!("Show all {} pinned resources", tab.pins.entries.len()));
+                        rows.push(NavChild::Item(row));
+                    }
+                    rows
+                }
                 false => Vec::new(),
             };
             let group = NavGroup {
@@ -277,6 +338,18 @@ impl App {
                 }
                 items
             }
+            // The menu of one pinned object's row.
+            Group::Pin(at) => match tab.pins.entries.get(at) {
+                Some(entry) => {
+                    let unpin = Message::Pins(tab.id, pins::Event::Set(vec![entry.pin.clone()], false));
+                    vec![
+                        MenuItem::disabled(entry.pin.name.clone()),
+                        MenuItem::Separator,
+                        MenuItem::action(crate::browser::UNPIN, unpin).with_icon(Some(Icon::PinOff)),
+                    ]
+                }
+                None => Vec::new(),
+            },
             Group::Section(_) => Vec::new(),
         }
     }
@@ -327,7 +400,8 @@ impl App {
                     vec![
                         widget::muted(t, kept),
                         form::fields([name_field.view(t), form::Field::bare(everywhere).help(t, help).view(t)]),
-                        buttons("Save", Btn::Primary, named),
+                        // Under a name that is taken the button says what it does.
+                        buttons(if taken { "Replace view" } else { "Save" }, Btn::Primary, named),
                     ],
                 )
             }
@@ -349,7 +423,7 @@ impl App {
                     false => "The list stays as it is: only the saved view goes.",
                 };
                 (
-                    format!("Delete the view {}?", view.name),
+                    format!("Delete view {}?", view.name),
                     vec![
                         text(said).size(UI).color(t.color(T::TextSecondary)).into(),
                         buttons("Delete view", Btn::Danger, true),
@@ -368,18 +442,10 @@ impl App {
         let id = tab.id;
         let pin = tab.pins.ask.as_ref()?;
         let entry = tab.pins.find(pin)?;
-        let what = if pin.is_release() { "Helm release" } else { pin.kind.as_str() };
-        let said = match entry.standing {
-            Standing::Unserved => format!(
-                "{what} {} is pinned, and this cluster does not serve that kind now. The pin stays until you \
-                 take it off: the kind may be installed again.",
-                pin.place()
-            ),
-            _ => format!(
-                "{what} {} is pinned, and this cluster has nothing of that name now. The pin stays until you \
-                 take it off: it may be made again under the same name.",
-                pin.place()
-            ),
+        let said = match (&entry.standing, &pin.namespace) {
+            (Standing::Unserved, _) => "This cluster no longer serves its kind.".to_string(),
+            (_, Some(namespace)) => format!("It no longer exists in {namespace}."),
+            (_, None) => "It no longer exists in this cluster.".to_string(),
         };
         let keep = Message::Pins(id, pins::Event::Keep);
         let unpin = Message::Pins(id, pins::Event::Set(vec![pin.clone()], false));
@@ -393,7 +459,7 @@ impl App {
             .spacing(SPACE_2),
         ]
         .spacing(SPACE_4);
-        let title = format!("{} is missing", pin.name);
+        let title = format!("Unpin {}?", pin.name);
         Some(chrome::modal(t, chrome::dialog(t, title, 460.0, body, keep.clone()), keep))
     }
 

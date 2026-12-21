@@ -28,17 +28,9 @@ pub enum Group {
     /// The saved views of the cluster.
     Views,
     Section(Section),
-}
-
-impl Group {
-    /// The name of the group in the settings' list of open groups.
-    pub fn key(self) -> &'static str {
-        match self {
-            Group::Pinned => crate::views_view::PINNED_KEY,
-            Group::Views => crate::views_view::VIEWS_KEY,
-            Group::Section(section) => section.key(),
-        }
-    }
+    /// Not a group: the row of the pinned object at this position of the
+    /// Pinned group, whose own menu opens with the right button.
+    Pin(usize),
 }
 
 impl From<Section> for Group {
@@ -111,6 +103,7 @@ impl App {
             .width(self.sidebar_width())
             .cursor(cursor)
             .on_handle(self.shell.dragging, |event| Message::Shell(crate::shell::Msg::SidebarHandle(event)))
+            .on_scroll(|offset| Message::Shell(crate::shell::Msg::NavScrolled(offset)))
             .on_group_menu({
                 let groups = self.sidebar_groups(tab);
                 move |index| Message::Shell(crate::shell::Msg::GroupMenu(groups.get(index).copied()))

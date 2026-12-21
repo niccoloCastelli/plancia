@@ -450,8 +450,18 @@ impl App {
             let groups = self.active_tab().map(|tab| self.sidebar_groups(tab)).unwrap_or_default();
             let index = groups.iter().position(|shown| *shown == group).unwrap_or_default();
             let items = self.group_menu_items(group);
-            let x = CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH;
-            let y = TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index);
+            let (x, y) = match group {
+                // Under the row of the pin: the Pinned group is the first
+                // of the left menu, so its rows follow its own.
+                Group::Pin(at) => (
+                    CLUSTER_BAR_WIDTH + BORDER_WIDTH + SPACE_2 + nav::CHILD_INDENT,
+                    TITLE_BAR + BORDER_WIDTH + nav::row_bottom(at + 1) - self.shell.nav_scroll,
+                ),
+                _ => (
+                    CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH,
+                    TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index),
+                ),
+            };
             let at = menu::place(
                 Point::new(x, y),
                 iced::Size::new(MENU_WIDTH, menu::height(&items)),
@@ -717,8 +727,11 @@ pub enum Msg {
     SidebarDragEnd,
     /// Collapse or expand the left menu.
     ToggleSidebar,
-    /// Open the menu of a group of the collapsed left menu, or close it.
+    /// Open the menu of a group of the collapsed left menu, or of a row
+    /// of the Pinned group, or close it.
     GroupMenu(Option<Group>),
+    /// The left menu is scrolled this far from its top.
+    NavScrolled(f32),
     /// Open or close a group inside a group of the left menu, by its key
     /// in the settings (`sidebar::subgroup_key`).
     ToggleSubgroup(String),
@@ -756,6 +769,8 @@ pub struct State {
     pub toasts: plancia_ui::toast::Toasts,
     /// How far the tiles of the cluster bar are scrolled.
     pub cluster_scroll: f32,
+    /// How far the left menu is scrolled.
+    pub nav_scroll: f32,
     /// The button of the open dialog that has focus, left to right.
     /// `None` until a key is used: focus is then on Cancel or Close.
     pub dialog_button: Option<usize>,
@@ -806,6 +821,7 @@ impl Default for State {
             cluster_dialog: None,
             toasts: Default::default(),
             cluster_scroll: 0.0,
+            nav_scroll: 0.0,
             dialog_button: None,
             dialog_of: None,
             from_keyboard: false,
@@ -897,7 +913,7 @@ impl App {
             .menu
             .map(|index| format!("bar:{index}"))
             .or_else(|| self.rail_menu.as_ref().map(|context| format!("cluster:{context}")))
-            .or_else(|| self.shell.group_menu.map(|group| format!("group:{}", group.key())));
+            .or_else(|| self.shell.group_menu.map(|group| format!("group:{group:?}")));
         if menu != self.shell.menu_of {
             self.shell.menu_of = menu;
             self.shell.menu_row = None;
@@ -1073,6 +1089,10 @@ impl App {
             }
             Msg::GroupMenu(section) => {
                 self.shell.group_menu = section;
+                Task::none()
+            }
+            Msg::NavScrolled(offset) => {
+                self.shell.nav_scroll = offset;
                 Task::none()
             }
             Msg::ToggleSubgroup(key) => {
@@ -1311,6 +1331,7 @@ impl App {
             Command::Settings
             | Command::Quit
             | Command::NamespaceChecklist
+            | Command::ViewsMenu
             | Command::FocusFilter
             | Command::FoldYaml
             | Command::UnfoldYaml
@@ -1512,6 +1533,17 @@ impl App {
             Key::Named(Named::ArrowLeft) => NavKey::Left,
             Key::Named(Named::ArrowRight) => NavKey::Right,
             Key::Named(Named::Enter) => NavKey::Enter,
+            // The menu key opens the menu of a pinned object's row.
+            Key::Named(Named::ContextMenu) => {
+                let pin = self.active_tab().and_then(|tab| self.pin_at_row(tab, self.shell.nav_cursor?));
+                return match pin {
+                    Some(at) => {
+                        self.shell.focus.used_keyboard();
+                        self.run_from_keyboard(Message::Shell(Msg::GroupMenu(Some(Group::Pin(at)))))
+                    }
+                    None => Task::none(),
+                };
+            }
             _ => return Task::none(),
         };
         let Some(tab) = self.active_tab() else { return Task::none() };

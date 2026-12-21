@@ -174,14 +174,27 @@ fn list_title(tab: &ClusterTab, list: &List) -> String {
 }
 
 /// What the view header says of the namespaces the list is limited to:
-/// the one chosen, or how many. Nothing for all of them, or for a kind
-/// that has none.
-fn namespaces_label(tab: &ClusterTab, list: &List) -> Option<String> {
+/// the one chosen, or how many; where the header is `tight`, only the
+/// number. Nothing for all of them, or for a kind that has none.
+fn namespaces_label(tab: &ClusterTab, list: &List, tight: bool) -> Option<String> {
     let chosen = &tab.browser.namespaces;
     (list.kind.namespaced && !chosen.is_empty()).then(|| match chosen.len() {
+        count if tight => count.to_string(),
         1 => chosen.iter().next().cloned().unwrap_or_default(),
         count => format!("{count} namespaces"),
     })
+}
+
+/// How the view header fits its page ([`App::header_fit`]).
+struct HeaderFit {
+    /// The namespaces show as a number.
+    tight: bool,
+    /// The views control shows without its words.
+    compact: bool,
+    /// The width of what stands before the views control.
+    lead: f32,
+    /// What is left for the filter field.
+    room: f32,
 }
 
 /// The columns whose text is an address, a version or an image.
@@ -381,12 +394,13 @@ impl App {
         let t = self.theme();
         let id = tab.id;
         let name = list_title(tab, list);
-        let mut taken = self.header_lead(tab, list);
+        let fit = self.header_fit(tab, list, width);
         let mut left = row![widget::title(t, name)].spacing(SPACE_3).align_y(Alignment::Center);
 
-        // The namespaces the view is limited to, as a way to change them.
+        // The namespaces the view is limited to, as a way to change them:
+        // on the narrowest page, how many they are.
         let chosen = &tab.browser.namespaces;
-        if let Some(label) = namespaces_label(tab, list) {
+        if let Some(label) = namespaces_label(tab, list, fit.tight) {
             let mut content = row![].spacing(6).align_y(Alignment::Center);
             if let Some(glyph) = Icon::by_name("square-dashed") {
                 content = content.push(widget::icon(t, glyph, ICON_SM, T::TextSecondary));
@@ -415,15 +429,11 @@ impl App {
         } else {
             format!("{} of {}", list.rows_shown(), list.total())
         };
-        // The two icon buttons after the field, and on the Pods list the
-        // button before it.
-        let mut buttons = 2.0 * (SPACE_2 + ICON_BUTTON);
         let mut right = row![].spacing(SPACE_2).align_y(Alignment::Center);
         if list.kind.is("", "Pod") {
             // One press for the pods that were OOM-killed, another to see all.
             let on = tab.browser.filter.trim().eq_ignore_ascii_case(crate::browser::OOM_FILTER);
             let next = if on { String::new() } else { crate::browser::OOM_FILTER.to_string() };
-            buttons += SPACE_2 + 2.0 * SPACE_3 + plancia_ui::measure::width("OOM-killed", UI, font::UI_MEDIUM);
             right = right.push(widget::text_button(
                 t,
                 "OOM-killed",
@@ -431,18 +441,14 @@ impl App {
                 Some(Message::SetFilter(id, next)),
             ));
         }
-        // The saved views of the kind, after the namespaces: with its
-        // words where the filter field keeps its least width beside it.
-        let compact =
-            width - taken - buttons - 2.0 * SPACE_3 - self.views_control_width(tab, false) < HEADER_FILTER_MIN;
-        taken += SPACE_3 + self.views_control_width(tab, compact);
-        left = left.push(self.views_control(tab, compact));
+        // The saved views of the kind, after the namespaces.
+        left = left.push(self.views_control(tab, fit.compact));
         // What is left for the filter field after the title, the
         // namespaces, the views and the buttons; the count shows only
         // when the field has its whole width and there is still room.
-        let room = width - taken - buttons - SPACE_3;
+        let room = fit.room;
         // With the views control at its smallest the field gives way too.
-        let least = if compact { HEADER_FILTER_FLOOR } else { HEADER_FILTER_MIN };
+        let least = if fit.compact { HEADER_FILTER_FLOOR } else { HEADER_FILTER_MIN };
         let field = room.clamp(least, HEADER_FILTER_WIDTH);
         let hint = (field >= HEADER_FILTER_MIN).then_some("/");
         let search = input::filter(t, "Filter this list", &tab.browser.filter, Some(FILTER_ID), hint, move |value| {
@@ -469,15 +475,35 @@ impl App {
         row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center).height(Length::Fill).into()
     }
 
-    /// The width of what stands before the views control in the view
-    /// header: the title and the namespaces. The menu of the control
-    /// hangs at this distance from the left edge of the list.
-    fn header_lead(&self, tab: &ClusterTab, list: &List) -> f32 {
+    /// How the view header is laid out on a page `width` pixels wide.
+    /// It gives way in steps as the page narrows: the views control
+    /// loses its words, then the filter field shrinks to its floor, and
+    /// on the narrowest page the namespaces show as a number.
+    fn header_fit(&self, tab: &ClusterTab, list: &List, width: f32) -> HeaderFit {
         let title = plancia_ui::measure::width(&list_title(tab, list), TITLE, font::UI_SEMIBOLD);
-        let namespaces = namespaces_label(tab, list).map_or(0.0, |label| {
-            SPACE_3 + 2.0 * SPACE_2 + ICON_SM + 6.0 + plancia_ui::measure::width(&label, UI, font::UI)
-        });
-        title + namespaces
+        let chip = |label: Option<String>| {
+            label.map_or(0.0, |label| {
+                SPACE_3 + 2.0 * SPACE_2 + ICON_SM + 6.0 + plancia_ui::measure::width(&label, UI, font::UI)
+            })
+        };
+        // The two icon buttons after the field, and on the Pods list the
+        // button before it.
+        let mut buttons = 2.0 * (SPACE_2 + CONTROL_HEIGHT);
+        if list.kind.is("", "Pod") {
+            buttons += SPACE_2 + 2.0 * SPACE_3 + plancia_ui::measure::width("OOM-killed", UI, font::UI_MEDIUM);
+        }
+        let room = |lead: f32, compact: bool| {
+            width - lead - SPACE_3 - self.views_control_width(tab, compact) - buttons - SPACE_3
+        };
+        let wide = title + chip(namespaces_label(tab, list, false));
+        if room(wide, false) >= HEADER_FILTER_MIN {
+            return HeaderFit { tight: false, compact: false, lead: wide, room: room(wide, false) };
+        }
+        if room(wide, true) >= HEADER_FILTER_FLOOR {
+            return HeaderFit { tight: false, compact: true, lead: wide, room: room(wide, true) };
+        }
+        let narrow = title + chip(namespaces_label(tab, list, true));
+        HeaderFit { tight: true, compact: true, lead: narrow, room: room(narrow, true) }
     }
 
     fn list_area<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
@@ -666,8 +692,9 @@ impl App {
             Some(highlighted) => {
                 let items = self.views_menu_items(tab);
                 let close = Message::Views(id, crate::views::Event::Menu(false));
-                let lead = self.header_lead(tab, list) + SPACE_3;
                 let layer = responsive(move |area| {
+                    // Under the control, wherever this width puts it.
+                    let lead = self.header_fit(tab, list, area.width).lead + SPACE_3;
                     let at = iced::Point::new(lead.min((area.width - MENU_WIDTH).max(0.0)), 0.0);
                     menu::at(at, menu::menu(t, items.clone(), highlighted), close.clone())
                 });

@@ -42,6 +42,9 @@ pub struct NavLeaf<M> {
     /// What the tooltip of the row says. Without it a row has a tooltip
     /// only when its label was cut: the whole label.
     pub tip: Option<String>,
+    /// Sent when the row is pressed with the right button: the
+    /// application shows the row's menu.
+    pub on_menu: Option<M>,
 }
 
 impl<M> NavLeaf<M> {
@@ -56,7 +59,15 @@ impl<M> NavLeaf<M> {
             status: None,
             dim: false,
             tip: None,
+            on_menu: None,
         }
+    }
+
+    /// The same entry with a menu of its own, asked for with the right
+    /// button.
+    pub fn with_menu(mut self, on_menu: M) -> Self {
+        self.on_menu = Some(on_menu);
+        self
     }
 
     /// The same entry with a few words after its label.
@@ -147,6 +158,18 @@ fn row_style(
     selected: bool,
     group: bool,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
+    leaf_style(theme, selected, group, false)
+}
+
+/// [`row_style`] for an entry that may be `dim`: its label is
+/// `text-muted` at rest and `text-secondary` on the hover fill, where
+/// `text-muted` is not allowed.
+fn leaf_style(
+    theme: &Theme,
+    selected: bool,
+    group: bool,
+    dim: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let bg = if selected {
@@ -158,7 +181,12 @@ fn row_style(
         };
         button::Style {
             background: bg.map(Background::Color),
-            text_color: theme.color(if selected || hovered || group { T::Text } else { T::TextSecondary }),
+            text_color: theme.color(match (dim, selected || hovered || group) {
+                (true, true) => T::TextSecondary,
+                (true, false) => T::TextMuted,
+                (false, true) => T::Text,
+                (false, false) => T::TextSecondary,
+            }),
             border: border::rounded(RADIUS_MD),
             shadow: Shadow::default(),
             snap: true,
@@ -226,19 +254,15 @@ fn leaf<'a, M: Clone + 'a>(
     let mut content = row![].spacing(NAV_GAP).align_y(Alignment::Center);
     if let Some(glyph) = item.icon {
         // The colour of the label at rest.
-        let token = match (item.dim, item.selected) {
-            (true, _) => T::TextMuted,
-            (false, true) => T::Text,
-            (false, false) => T::TextSecondary,
-        };
+        // A dim entry keeps it: `text-muted` is not for a hover fill.
+        let token = if item.selected && !item.dim { T::Text } else { T::TextSecondary };
         content = content.push(widget::icon(theme, glyph, ICON_MD, token));
     } else if keep_slot {
         content = content.push(Space::new().width(ICON_MD));
     }
-    let mut name = text(label).size(UI).font(weight).wrapping(Wrapping::None);
-    if item.dim {
-        name = name.color(theme.color(T::TextMuted));
-    }
+    // The label takes the colour of the row's style: a dim one is muted
+    // at rest and secondary under the pointer.
+    let name = text(label).size(UI).font(weight).wrapping(Wrapping::None);
     content = content.push(container(name).width(Length::Fill).clip(true));
     if let Some((detail, _)) = detail {
         content =
@@ -260,9 +284,14 @@ fn leaf<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .height(NAV_ITEM_HEIGHT)
     .padding(0)
-    .style(row_style(theme, item.selected, false))
+    .style(leaf_style(theme, item.selected, false, item.dim))
     .on_press(item.on_press);
-    named(theme, focus::ring_inside(theme, row, ring, RADIUS_MD), whole)
+    let row = focus::ring_inside(theme, row, ring, RADIUS_MD);
+    let row: Element<'a, M> = match item.on_menu {
+        Some(on_menu) => mouse_area(row).on_right_press(on_menu).into(),
+        None => row,
+    };
+    named(theme, row, whole)
 }
 
 /// A row of the accordion as the keyboard sees it.
@@ -470,6 +499,7 @@ pub struct Sidebar<'a, M> {
     dragging: bool,
     on_handle: Option<Box<dyn Fn(HandleEvent) -> M + 'a>>,
     on_group_menu: Option<Box<dyn Fn(usize) -> M + 'a>>,
+    on_scroll: Option<Box<dyn Fn(f32) -> M + 'a>>,
     width: Option<f32>,
 }
 
@@ -484,6 +514,7 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
             dragging: false,
             on_handle: None,
             on_group_menu: None,
+            on_scroll: None,
             width: None,
         }
     }
@@ -530,6 +561,13 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
         self
     }
 
+    /// Report how far the expanded list is scrolled, in pixels from its
+    /// top, so the application can place the menu of a row beside it.
+    pub fn on_scroll(mut self, on_scroll: impl Fn(f32) -> M + 'a) -> Self {
+        self.on_scroll = Some(Box::new(on_scroll));
+        self
+    }
+
     pub fn view(self) -> Element<'a, M> {
         let theme = self.theme;
         // With a resize handle, the list ends before it: the scrollbar and
@@ -538,7 +576,8 @@ impl<'a, M: Clone + 'a> Sidebar<'a, M> {
         let list = if self.collapsed {
             collapsed_list(theme, self.nodes, self.on_group_menu, lane > 0.0)
         } else {
-            let list = expanded_list(theme, self.nodes, self.cursor, self.width.map(|width| width - lane));
+            let width = self.width.map(|width| width - lane);
+            let list = expanded_list(theme, self.nodes, self.cursor, width, self.on_scroll);
             container(list).padding(Padding { right: lane, ..Padding::ZERO }).into()
         };
         let body: Element<'a, M> = match self.footer {
@@ -661,6 +700,7 @@ fn expanded_list<'a, M: Clone + 'a>(
     nodes: Vec<NavNode<M>>,
     cursor: Option<usize>,
     width: Option<f32>,
+    on_scroll: Option<Box<dyn Fn(f32) -> M + 'a>>,
 ) -> Element<'a, M> {
     // Where some entries of a level have icons, the others keep the slot.
     let top_icons = nodes.iter().any(|node| match node {
@@ -731,8 +771,22 @@ fn expanded_list<'a, M: Clone + 'a>(
     }
     // Room under the last row, so it can scroll clear of the window edge.
     list = list.push(Space::new().height(SPACE_2));
-    scrollable(list).height(Length::Fill).direction(crate::scroll::vertical()).style(style::scroll(theme)).into()
+    let list = scrollable(list).height(Length::Fill).direction(crate::scroll::vertical()).style(style::scroll(theme));
+    match on_scroll {
+        Some(on_scroll) => list.on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y)).into(),
+        None => list.into(),
+    }
 }
+
+/// The vertical position, from the top of an expanded sidebar that is
+/// not scrolled, of the bottom of the row at `index` among the rows the
+/// keyboard can be on: where the menu of that row hangs.
+pub fn row_bottom(index: usize) -> f32 {
+    SPACE_2 + (index as f32 + 1.0) * NAV_ITEM_HEIGHT + index as f32 * NAV_ROW_GAP
+}
+
+/// The indent of an entry inside a group, for placing its menu.
+pub const CHILD_INDENT: f32 = NAV_INDENT_CHILD;
 
 /// The vertical position, from the top of a collapsed sidebar, of the icon
 /// of the node at `index`: where to put the menu of a group.
