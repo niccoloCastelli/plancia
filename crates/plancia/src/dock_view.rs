@@ -164,38 +164,47 @@ impl App {
         }
         // While its menu is open the terminal takes no keys: the arrows
         // and Enter are the menu's.
-        let menu = self.tabs.iter().find(|tab| tab.id == id).and_then(|tab| {
-            let menu = tab.dock.menu.as_ref().filter(|menu| menu.tab == dock)?;
-            Some((menu.at, menu.highlighted, tab.dock.shell_menu_items()))
-        });
+        let menu_open = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .is_some_and(|tab| tab.dock.menu.as_ref().is_some_and(|menu| menu.tab == dock));
         let body: Element<'a, Message> = match terminal {
-            Some(terminal) => iced_term::TerminalView::show_with(&terminal.term, menu.is_some())
-                .map(move |event| Message::Term(id, event)),
+            Some(terminal) => {
+                iced_term::TerminalView::show_with(&terminal.term, menu_open).map(move |event| Message::Term(id, event))
+            }
             None => widget::muted(t, "The terminal could not be started."),
         };
-        // The menu opens where the pointer was, kept inside the terminal.
-        let body: Element<'a, Message> = match menu {
-            Some((at, highlighted, items)) => {
-                let items: Vec<MenuItem<Message>> = items
-                    .into_iter()
-                    .map(|item| item.with_message(|command| Message::Dock(id, Event::Shell(dock, command))))
-                    .collect();
-                let close = Message::Dock(id, Event::CloseShellMenu);
-                let layer = responsive(move |area| {
-                    let size = iced::Size::new(MENU_WIDTH, menu::height(&items));
-                    let place = menu::place(at, size, area);
-                    menu::at(place, menu::menu(t, items.clone(), highlighted), close.clone())
-                });
-                // The layer has the whole room of the terminal, whatever is in it.
-                stack![container(body).width(Length::Fill).height(Length::Fill), layer].into()
-            }
-            None => body,
-        };
+        let body = self.under_text_menu(id, dock, body);
         column![head, container(body).height(Length::Fill).width(Length::Fill)]
             .spacing(SPACE_2)
             .padding(Padding { top: SPACE_2, bottom: SPACE_3, left: SPACE_4, right: SPACE_4 })
             .height(Length::Fill)
             .into()
+    }
+
+    /// `body`, the terminal of a shell or the lines of a log, with the
+    /// context menu of its tab over it while that is open: where the
+    /// pointer was, kept inside the body.
+    fn under_text_menu<'a>(&'a self, id: TabId, dock: DockId, body: Element<'a, Message>) -> Element<'a, Message> {
+        let t = self.theme();
+        let menu = self.tabs.iter().find(|tab| tab.id == id).and_then(|tab| {
+            let menu = tab.dock.menu.as_ref().filter(|menu| menu.tab == dock)?;
+            Some((menu.at, menu.highlighted, tab.dock.menu_items()))
+        });
+        let Some((at, highlighted, items)) = menu else { return body };
+        let items: Vec<MenuItem<Message>> = items
+            .into_iter()
+            .map(|item| item.with_message(|command| Message::Dock(id, Event::Run(dock, command))))
+            .collect();
+        let close = Message::Dock(id, Event::CloseMenu);
+        let layer = responsive(move |area| {
+            let size = iced::Size::new(MENU_WIDTH, menu::height(&items));
+            let place = menu::place(at, size, area);
+            menu::at(place, menu::menu(t, items.clone(), highlighted), close.clone())
+        });
+        // The layer has the whole room of the body, whatever is in it.
+        stack![container(body).width(Length::Fill).height(Length::Fill), layer].into()
     }
 
     /// A log: its controls, what is wrong if something is, the lines with
@@ -224,8 +233,11 @@ impl App {
                 reach: logs.reach(),
                 scrolling: logs.scrolling,
                 on_scrolling: Box::new(move |speed| log(Log::Edge(speed))),
+                // The right button: the menu of the log, at the pointer.
+                on_context: Some(Box::new(move |at| Message::Dock(id, Event::Menu(dock, at, false)))),
             }),
         );
+        let view = self.under_text_menu(id, dock, view);
         let lines: Element<'a, Message> = match logs.panel {
             Some(panel) => row![view, self.log_panel(id, dock, logs, panel)].spacing(SPACE_2).into(),
             None => view,

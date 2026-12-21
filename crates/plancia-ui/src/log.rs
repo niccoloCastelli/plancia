@@ -161,6 +161,10 @@ pub struct Selecting<'a, M> {
     /// the view should now scroll this fast. The application scrolls on
     /// a timer of its own, so the view moves while the pointer is still.
     pub on_scrolling: Box<dyn Fn((i8, i8)) -> M + 'a>,
+    /// The right button was pressed in the view, at this point counted
+    /// from its corner: the place for a context menu. The selection
+    /// stays as it is.
+    pub on_context: Option<Box<dyn Fn(Point) -> M + 'a>>,
 }
 
 /// The edge of the view where a drag starts to scroll it, and how far
@@ -259,7 +263,17 @@ pub fn log_view<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let line = std::rc::Rc::new(line);
     let (range, dragging, on_pick, edge) = match selecting {
-        Some(Selecting { range, dragging, on_pick, on_release, sideways, reach, scrolling, on_scrolling }) => {
+        Some(Selecting {
+            range,
+            dragging,
+            on_pick,
+            on_release,
+            sideways,
+            reach,
+            scrolling,
+            on_scrolling,
+            on_context,
+        }) => {
             let on_pick: OnPick<'a, M> = std::rc::Rc::new(on_pick);
             // The place in the text under a point of the view, for the
             // pointer at or past an edge, where no line hears it. Lines
@@ -275,8 +289,17 @@ pub fn log_view<'a, M: Clone + 'a>(
                     Some(Pick { line: at, offset, kind: PickKind::Extend })
                 }) as AtPoint<'a>
             });
-            let edge =
-                Edge { dragging, wrap, reach, scrolling, on_release, on_scrolling, on_pick: on_pick.clone(), at_point };
+            let edge = Edge {
+                dragging,
+                wrap,
+                reach,
+                scrolling,
+                on_release,
+                on_scrolling,
+                on_pick: on_pick.clone(),
+                at_point,
+                on_context,
+            };
             (Some(range), dragging, Some(on_pick), Some(edge))
         }
         None => (None, false, None, None),
@@ -570,6 +593,7 @@ struct Edge<'a, M> {
     on_scrolling: Box<dyn Fn((i8, i8)) -> M + 'a>,
     on_pick: OnPick<'a, M>,
     at_point: Option<AtPoint<'a>>,
+    on_context: Option<Box<dyn Fn(Point) -> M + 'a>>,
 }
 
 impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Released<'_, M> {
@@ -638,6 +662,15 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Released<'_, M> {
             && (edge.dragging || cursor.is_over(bounds))
         {
             shell.publish(edge.on_release.clone());
+        }
+        // The right button asks for the context menu where it was pressed.
+        if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)))
+            && let Some(on_context) = &edge.on_context
+            && let Some(position) = cursor.position_over(bounds)
+        {
+            shell.publish(on_context(Point::new(position.x - bounds.x, position.y - bounds.y)));
+            shell.capture_event();
+            return;
         }
         let Some(position) = cursor.position().filter(|_| edge.dragging) else { return };
         // At an edge or past it the view scrolls: faster the further out.

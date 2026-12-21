@@ -1464,7 +1464,7 @@ impl App {
                 if let iced_term::Event::ContextMenu(terminal, at) = &event {
                     let shell = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.dock.shell_of(*terminal));
                     return match shell {
-                        Some(dock) => self.update_dock(id, crate::dock::Event::ShellMenu(dock, *at, false)),
+                        Some(dock) => self.update_dock(id, crate::dock::Event::Menu(dock, *at, false)),
                         None => Task::none(),
                     };
                 }

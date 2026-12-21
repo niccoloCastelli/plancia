@@ -70,26 +70,28 @@ impl Terminal {
     }
 }
 
-/// A row of the context menu of a shell.
+/// A row of the context menu of a shell or of a log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShellCommand {
+pub enum TextCommand {
     /// Put the selected text on the clipboard.
     Copy,
     /// Write what the clipboard holds to the shell.
     Paste,
-    /// Select everything the terminal holds, what scrolled away too.
+    /// Select everything the terminal holds, what scrolled away too;
+    /// in a log, every line that shows.
     SelectAll,
     /// Empty the screen and what scrolled away; the line of the prompt
     /// stays, as the first line.
     Clear,
 }
 
-/// The context menu of a shell while it is open.
+/// The context menu of a shell or of a log while it is open.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ShellMenu {
-    /// The tab of the shell.
+pub struct TextMenu {
+    /// The tab of the shell or the log.
     pub tab: DockId,
-    /// Where it opened, counted from the corner of the terminal.
+    /// Where it opened, counted from the corner of the terminal or of
+    /// the lines of the log.
     pub at: iced::Point,
     /// The row the keyboard is on in the menu.
     pub highlighted: Option<usize>,
@@ -106,21 +108,48 @@ pub fn paste_keys() -> &'static str {
 
 /// The rows of the context menu of a shell, in their fixed order. Copy
 /// needs a selection; a shell that ended takes no paste.
-pub fn shell_menu_items(selected: bool, running: bool) -> Vec<plancia_ui::menu::MenuItem<ShellCommand>> {
+pub fn shell_menu_items(selected: bool, running: bool) -> Vec<plancia_ui::menu::MenuItem<TextCommand>> {
     use plancia_ui::Icon;
     use plancia_ui::menu::MenuItem;
-    let row = |label: &str, command: ShellCommand, enabled: bool| match enabled {
+    let row = |label: &str, command: TextCommand, enabled: bool| match enabled {
         true => MenuItem::action(label, command),
         false => MenuItem::disabled(label),
     };
     vec![
-        row("Copy", ShellCommand::Copy, selected).with_icon(Some(Icon::Copy)).with_shortcut(Some(copy_keys())),
-        row("Paste", ShellCommand::Paste, running)
+        row("Copy", TextCommand::Copy, selected).with_icon(Some(Icon::Copy)).with_shortcut(Some(copy_keys())),
+        row("Paste", TextCommand::Paste, running)
             .with_icon(Icon::by_name("clipboard-paste"))
             .with_shortcut(Some(paste_keys())),
-        MenuItem::action("Select all", ShellCommand::SelectAll).with_icon(Icon::by_name("text-select")),
+        MenuItem::action("Select all", TextCommand::SelectAll).with_icon(Icon::by_name("text-select")),
         MenuItem::Separator,
-        MenuItem::action("Clear", ShellCommand::Clear).with_icon(Icon::by_name("eraser")),
+        MenuItem::action("Clear", TextCommand::Clear).with_icon(Icon::by_name("eraser")),
+    ]
+}
+
+/// The keys that copy what is selected in a log and select all of it,
+/// as its menu shows them.
+pub fn log_copy_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+C" }
+}
+
+pub fn log_select_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+A" } else { "Ctrl+A" }
+}
+
+/// The rows of the context menu of a log, in their fixed order. Copy
+/// needs a selection; a log without lines has nothing to select.
+pub fn log_menu_items(selected: bool, lines: bool) -> Vec<plancia_ui::menu::MenuItem<TextCommand>> {
+    use plancia_ui::Icon;
+    use plancia_ui::menu::MenuItem;
+    let row = |label: &str, command: TextCommand, enabled: bool| match enabled {
+        true => MenuItem::action(label, command),
+        false => MenuItem::disabled(label),
+    };
+    vec![
+        row("Copy", TextCommand::Copy, selected).with_icon(Some(Icon::Copy)).with_shortcut(Some(log_copy_keys())),
+        row("Select all", TextCommand::SelectAll, lines)
+            .with_icon(Icon::by_name("text-select"))
+            .with_shortcut(Some(log_select_keys())),
     ]
 }
 
@@ -201,16 +230,17 @@ pub enum Event {
     Reopen(DockId),
     /// The left button was pressed somewhere in the dock.
     Pressed,
-    /// Open the context menu of the shell of a tab at this point, counted
-    /// from the corner of its terminal; `true` when a key asked for it,
-    /// which puts the keyboard on the first row.
-    ShellMenu(DockId, iced::Point, bool),
-    /// Close the context menu of a shell.
-    CloseShellMenu,
-    /// A key while the context menu of a shell is open.
-    ShellMenuKey(plancia_ui::menu::MenuKey),
-    /// A row of the context menu of a shell was chosen.
-    Shell(DockId, ShellCommand),
+    /// Open the context menu of the shell or the log of a tab at this
+    /// point, counted from the corner of its terminal or its lines;
+    /// `true` when a key asked for it, which puts the keyboard on the
+    /// first row that can be run.
+    Menu(DockId, iced::Point, bool),
+    /// Close the context menu of a shell or a log.
+    CloseMenu,
+    /// A key while that menu is open.
+    MenuKey(plancia_ui::menu::MenuKey),
+    /// A row of that menu was chosen.
+    Run(DockId, TextCommand),
     /// The clipboard was read for a paste into the shell of a tab.
     Pasted(DockId, Option<String>),
 }
@@ -249,8 +279,8 @@ pub struct Dock {
     /// The tab on screen; one is, whenever there are tabs.
     pub active: Option<DockId>,
     pub mode: Mode,
-    /// The context menu of a shell, while it is open.
-    pub menu: Option<ShellMenu>,
+    /// The context menu of a shell or a log, while it is open.
+    pub menu: Option<TextMenu>,
     next: DockId,
 }
 
@@ -449,23 +479,31 @@ impl Dock {
         // the dock. (The edge also reports the pointer passing over it,
         // and a press is heard before the row of the menu it is on runs;
         // the layer of the menu closes it on a press anywhere else.)
-        if !matches!(event, Event::ShellMenu(..) | Event::ShellMenuKey(_) | Event::Edge(_) | Event::Pressed) {
+        if !matches!(event, Event::Menu(..) | Event::MenuKey(_) | Event::Edge(_) | Event::Pressed) {
             self.menu = None;
         }
         match event {
-            Event::ShellMenu(id, at, by_key) => {
-                if self.active == Some(id) && self.shows_content() && self.tab(id).is_some_and(Tab::is_shell) {
-                    self.menu = Some(ShellMenu { tab: id, at, highlighted: by_key.then_some(0) });
+            Event::Menu(id, at, by_key) => {
+                let has_menu = |tab: &Tab| tab.is_shell() || tab.logs().is_some();
+                if self.active == Some(id) && self.shows_content() && self.tab(id).is_some_and(has_menu) {
+                    self.menu = Some(TextMenu { tab: id, at, highlighted: None });
+                    // A key puts the keyboard on the first row that runs.
+                    if by_key {
+                        let first = self.menu_items().iter().position(|item| item.is_enabled());
+                        if let Some(menu) = &mut self.menu {
+                            menu.highlighted = first;
+                        }
+                    }
                 }
                 Effect::None
             }
-            Event::CloseShellMenu => Effect::None,
-            Event::ShellMenuKey(key) => {
+            Event::CloseMenu => Effect::None,
+            Event::MenuKey(key) => {
                 use plancia_ui::menu::{MenuOutcome, handle_key};
                 let Some((id, mut highlighted)) = self.menu.as_ref().map(|menu| (menu.tab, menu.highlighted)) else {
                     return Effect::None;
                 };
-                let outcome = handle_key(&mut highlighted, &self.shell_menu_items(), key);
+                let outcome = handle_key(&mut highlighted, &self.menu_items(), key);
                 if let Some(menu) = &mut self.menu {
                     menu.highlighted = highlighted;
                 }
@@ -477,11 +515,11 @@ impl Dock {
                     }
                     MenuOutcome::Run(command) => {
                         self.menu = None;
-                        self.shell_command(id, command)
+                        self.run(id, command)
                     }
                 }
             }
-            Event::Shell(id, command) => self.shell_command(id, command),
+            Event::Run(id, command) => self.run(id, command),
             Event::Pasted(id, text) => {
                 // Nothing on the clipboard, or no text: nothing is typed.
                 if let Some(text) = text.filter(|text| !text.is_empty()) {
@@ -568,32 +606,48 @@ impl Dock {
         }
     }
 
-    /// The rows of the context menu of the shell it is open on.
-    pub fn shell_menu_items(&self) -> Vec<plancia_ui::menu::MenuItem<ShellCommand>> {
-        let terminal = self.menu.as_ref().and_then(|menu| self.tab(menu.tab)).and_then(Tab::terminal);
+    /// The rows of the context menu of the shell or the log it is open on.
+    pub fn menu_items(&self) -> Vec<plancia_ui::menu::MenuItem<TextCommand>> {
+        let tab = self.menu.as_ref().and_then(|menu| self.tab(menu.tab));
+        if let Some(logs) = tab.and_then(Tab::logs) {
+            return log_menu_items(logs.selected_text().is_some(), logs.len() > 0);
+        }
+        let terminal = tab.and_then(Tab::terminal);
         let selected = terminal.is_some_and(|terminal| terminal.term.has_selection());
         let running = terminal.is_some_and(|terminal| !terminal.ended);
         shell_menu_items(selected, running)
     }
 
-    /// Do what a row of the context menu of a shell says.
-    fn shell_command(&mut self, id: DockId, command: ShellCommand) -> Effect {
+    /// Do what a row of the context menu of a shell or a log says.
+    fn run(&mut self, id: DockId, command: TextCommand) -> Effect {
+        // A log: the same as its keys do. It takes no paste and is not
+        // cleared.
+        if let Some(Content::Logs(logs)) = self.tab_mut(id).map(|tab| &mut tab.content) {
+            return match command {
+                TextCommand::Copy => logs.selected_text().map_or(Effect::None, Effect::Copy),
+                TextCommand::SelectAll => {
+                    logs.update(logs::Event::SelectAll);
+                    Effect::None
+                }
+                TextCommand::Paste | TextCommand::Clear => Effect::None,
+            };
+        }
         match command {
-            ShellCommand::Copy => {
+            TextCommand::Copy => {
                 let text = self.tab(id).and_then(Tab::terminal).and_then(|terminal| terminal.term.selection_text());
                 text.map_or(Effect::None, Effect::Copy)
             }
             // The clipboard is the app's to read: the text comes back
             // as `Event::Pasted`.
-            ShellCommand::Paste => match self.tab(id).and_then(Tab::terminal) {
+            TextCommand::Paste => match self.tab(id).and_then(Tab::terminal) {
                 Some(terminal) if !terminal.ended => Effect::ReadClipboard(id),
                 _ => Effect::None,
             },
-            ShellCommand::SelectAll => {
+            TextCommand::SelectAll => {
                 self.tell_shell(id, iced_term::BackendCommand::SelectAll);
                 Effect::None
             }
-            ShellCommand::Clear => {
+            TextCommand::Clear => {
                 self.tell_shell(id, iced_term::BackendCommand::Clear);
                 Effect::None
             }

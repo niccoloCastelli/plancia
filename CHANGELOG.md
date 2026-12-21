@@ -14,6 +14,9 @@
   and tabs do not complete names; elsewhere each line ends as the Enter
   key ends it. Before, line ends were sent as line feeds.
 - Ctrl+Shift+C with nothing selected leaves the clipboard as it is.
+- A log has a menu on the right button too: Copy, for the text that is
+  selected, and Select all. The selection stays when the menu opens, and
+  the menu key opens it as well.
 
 ## 1.2.2
 

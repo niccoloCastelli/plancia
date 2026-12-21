@@ -1281,8 +1281,8 @@ impl App {
                 }
             };
         }
-        // The menu of a shell takes the keys the same way; the terminal
-        // under it takes none while it is open.
+        // The menu of a shell or of a log takes the keys the same way;
+        // the terminal under it takes none while it is open.
         if let Some(id) = self.active_tab().filter(|tab| tab.dock.menu.is_some()).map(|tab| tab.id) {
             let menu_key = match key.as_ref() {
                 Key::Named(Named::ArrowUp) => MenuKey::Up,
@@ -1297,7 +1297,7 @@ impl App {
                 },
                 _ => return Task::none(),
             };
-            return self.run_from_keyboard(Message::Dock(id, crate::dock::Event::ShellMenuKey(menu_key)));
+            return self.run_from_keyboard(Message::Dock(id, crate::dock::Event::MenuKey(menu_key)));
         }
         // 2. A dialog keeps the keys to itself.
         if let Some(task) = self.key_in_dialog(&key, captured) {
@@ -1751,9 +1751,13 @@ impl App {
         let Some(tab) = self.active_tab() else { return Task::none() };
         let (id, active) = (tab.id, tab.dock.active);
         let event = match key.as_ref() {
-            // The menu key opens the menu of the shell on screen, at its corner.
-            Key::Named(Named::ContextMenu) => match active.filter(|_| tab.dock.shell_on_screen()) {
-                Some(open) => Event::ShellMenu(open, iced::Point::new(SPACE_4, SPACE_4), true),
+            // The menu key opens the menu of the shell or the log on
+            // screen, at its corner.
+            Key::Named(Named::ContextMenu) => match active.filter(|_| {
+                tab.dock.shell_on_screen()
+                    || (tab.dock.shows_content() && tab.dock.active_tab().is_some_and(|open| open.logs().is_some()))
+            }) {
+                Some(open) => Event::Menu(open, iced::Point::new(SPACE_4, SPACE_4), true),
                 None => return Task::none(),
             },
             Key::Named(Named::ArrowRight) => return self.run_command(Command::NextDockTab),

@@ -318,7 +318,9 @@ limited to, or `default` when that is not exactly one.
 
 - **Logs** of anything with containers: a pod, or every pod of a workload.
   Follow, search, the previous run of a container, one container or all.
-  Text can be selected and copied. More under [The log viewer](#the-log-viewer).
+  Text can be selected and copied, with Ctrl+C and Ctrl+A or from the
+  menu of a right click (Copy, Select all). More under
+  [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
   Select text with the pointer (a double click takes a word, a triple
   click a line) and copy it with Ctrl+Shift+C; Ctrl+Shift+V pastes. A

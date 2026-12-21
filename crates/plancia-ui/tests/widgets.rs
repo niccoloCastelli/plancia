@@ -189,8 +189,38 @@ fn small_log<'a>(
             reach: None,
             scrolling: (0, 0),
             on_scrolling: Box::new(|_| log::Pick { line: usize::MAX, offset: 2, kind: PickKind::Press }),
+            // A right press is told as a pick no pointer makes either:
+            // 1000 and how far down the view it was.
+            on_context: Some(Box::new(|at| log::Pick {
+                line: usize::MAX,
+                offset: 1000 + at.y as usize,
+                kind: PickKind::Press,
+            })),
         }),
     )
+}
+
+#[test]
+fn a_right_press_in_a_log_asks_for_its_menu_and_keeps_the_selection() {
+    use plancia_ui::log::Pick;
+    let right = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+    let lifted = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right));
+    let nothing = [None, None, None, None];
+
+    // Over the lines: where it was, counted from the corner of the view;
+    // no place in the text is picked, so what is selected stays.
+    let mut ui = simulator(small_log(&nothing, false, false));
+    ui.point_at(iced::Point::new(120.0, 40.0));
+    let _ = ui.simulate([right(), lifted()]);
+    let told: Vec<Pick> = ui.into_messages().collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0].line, told[0].offset), (usize::MAX, 1040));
+
+    // Under the last line too: the view is the log, not only its text.
+    let mut ui = simulator(small_log(&nothing, false, false));
+    ui.point_at(iced::Point::new(120.0, 300.0));
+    let _ = ui.simulate([right(), lifted()]);
+    assert_eq!(ui.into_messages().map(|pick| pick.offset).collect::<Vec<_>>(), [1300]);
 }
 
 /// What a log with long lines tells while text is selected in it.
@@ -226,6 +256,7 @@ fn long_log<'a>(at: (f32, f32), scrolling: (i8, i8), reach: Option<(usize, usize
             reach,
             scrolling,
             on_scrolling: Box::new(Told::Scrolling),
+            on_context: None,
         }),
     )
 }
@@ -1522,6 +1553,7 @@ fn marks_and_grounds_change_how_a_line_looks_not_what_it_is() -> Result<(), Erro
                 reach: None,
                 scrolling: (0, 0),
                 on_scrolling: Box::new(|_| Pick { line: usize::MAX, offset: 2, kind: PickKind::Press }),
+                on_context: None,
             }),
         )
     };

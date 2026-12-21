@@ -339,6 +339,9 @@ Select all and Clear. `copy` is Copy; `clipboard-paste`, `text-select` and
 `trash-2`: Clear empties what the terminal shows and remembers and deletes
 nothing in the cluster.
 
+A right-click in a log opens Copy and Select all, with the same `copy`
+and `text-select`.
+
 ### Access (1.2.0)
 
 The Access entry of the Access Control group and of the command palette,
