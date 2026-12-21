@@ -212,6 +212,7 @@ impl App {
         Table::new(t, columns, model.len(), move |position| {
             let Some(entry) = model.entry(position) else { return Vec::new() };
             let name = Cell::Tree(TreeCell {
+                flag: None,
                 icon: Icon::by_name("workflow"),
                 kind: Cow::Borrowed("Automation"),
                 label: Cow::Owned(entry.name()),

@@ -88,6 +88,7 @@ impl App {
                 );
             }
             view_entries(tab, &mut entries);
+            kept_entries(tab, &mut entries);
         }
         // The clusters, by the names they go by in the app.
         for context in self.rail_contexts() {
@@ -219,6 +220,31 @@ fn view_entries(tab: &ClusterTab, entries: &mut Vec<Entry<Message>>) {
                 );
             }
         }
+    }
+}
+
+/// What the user kept in the cluster: its saved views and its pinned
+/// objects, as the left menu lists them.
+fn kept_entries(tab: &ClusterTab, entries: &mut Vec<Entry<Message>>) {
+    for (global, view) in &tab.browser.views {
+        let reference = crate::browser::ViewRef { global: *global, kind: view.kind.clone(), name: view.name.clone() };
+        entries.push(
+            Entry::of_kind(
+                view.name.clone(),
+                "Saved view",
+                Message::Views(tab.id, crate::views::Event::Apply(reference)),
+            )
+            .about(crate::views::kind_words(tab, view))
+            .with_icon(crate::icons::views()),
+        );
+    }
+    for entry in &tab.pins.entries {
+        let open = Message::Pins(tab.id, crate::pins::Event::Open(entry.pin.clone()));
+        entries.push(
+            Entry::of_kind(entry.pin.name.clone(), "Pinned", open)
+                .about(entry.pin.namespace.clone().unwrap_or_default())
+                .with_icon(Some(Icon::Pin)),
+        );
     }
 }
 

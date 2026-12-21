@@ -3,8 +3,9 @@
 //! Three things, all read from the relation graph ([`crate::relation`]):
 //! the owners of the object, upward; what it leads to, as a tree would
 //! show under it; and what leads to it, for the few kinds where that is
-//! what people look for (the Services in front of a pod, the Ingresses in
-//! front of a Service, the autoscaler of a workload).
+//! what people look for (the Services in front of a pod, the
+//! autoscaler of a workload). What stands in front of a Service is said
+//! by [`crate::traffic`], with the hosts and paths that lead to it.
 //!
 //! What an object names (a pod its ConfigMaps, Secrets and node) is known
 //! from the object alone. Everything else is found among objects of other
@@ -55,17 +56,11 @@ const MAX_OWNERS: usize = 4;
 /// the flag the object is a workload and what selects pods is matched
 /// against the labels its pod template gives them.
 fn leading_to(kind: &ResourceKind) -> &'static [(&'static str, &'static str, bool)] {
-    const GATEWAY: &str = "gateway.networking.k8s.io";
     match (kind.group.as_str(), kind.kind.as_str()) {
         ("", "Pod") => &[("", "Service", false)],
-        ("", "Service") => &[
-            ("networking.k8s.io", "Ingress", false),
-            (GATEWAY, "HTTPRoute", false),
-            (GATEWAY, "GRPCRoute", false),
-            (GATEWAY, "TCPRoute", false),
-            (GATEWAY, "TLSRoute", false),
-            (GATEWAY, "UDPRoute", false),
-        ],
+        // The Ingresses and routes in front of a Service are its own
+        // section of the panel, with their hosts and paths
+        // ([`crate::traffic::reached_by`]).
         // The Certificate that writes a Secret.
         ("", "Secret") => &[(crate::certs::GROUP, "Certificate", false)],
         ("apps", "Deployment" | "StatefulSet") => &[
@@ -354,12 +349,13 @@ mod tests {
     }
 
     #[test]
-    fn a_service_finds_its_pods_and_what_stands_in_front_of_it() {
+    fn a_service_finds_its_pods_and_leaves_what_is_in_front_of_it_to_traffic() {
         let catalog = catalog();
         let kind = catalog.find("", "Service").unwrap();
         let wanted: Vec<String> = needs(kind, &catalog).iter().map(|kind| kind.kind.clone()).collect();
-        // The cluster of the test serves no EndpointSlices or routes.
-        assert_eq!(wanted, ["Pod", "Ingress"]);
+        // The cluster of the test serves no EndpointSlices; who sends to
+        // the Service is not looked for here.
+        assert_eq!(wanted, ["Pod"]);
         let other = object(json!({"metadata": {"name": "api-a", "namespace": "shop", "labels": {"app": "api"}}}));
         let ingress = |name: &str, backend: &str| {
             object(json!({"metadata": {"name": name, "namespace": "shop"},
@@ -369,10 +365,7 @@ mod tests {
             &catalog,
             &[("pods", vec![web_pod(), other]), ("ingresses", vec![ingress("site", "web"), ingress("admin", "api")])],
         );
-        assert_eq!(
-            said(&related(kind, &service("web", "shop", "web"), &catalog, &held)),
-            ["Pod: Pod/shop/web-a", "Ingress: Ingress/shop/site"]
-        );
+        assert_eq!(said(&related(kind, &service("web", "shop", "web"), &catalog, &held)), ["Pod: Pod/shop/web-a"]);
         // The same name in another namespace is another Service.
         assert!(related(kind, &service("web", "other", "web"), &catalog, &held).is_empty());
     }

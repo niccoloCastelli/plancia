@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Saved views: a list as it was arranged (namespaces, filter, columns
+  with their order, widths and sort) is kept under a name from the Views
+  button of its header and applied in one step, from there, from the
+  Views group of the left menu or from the command palette. The button
+  says when the list no longer matches the view; Save changes updates
+  it. A view belongs to its cluster or, with In every cluster, to all of
+  them; namespaces a cluster does not have are left out there.
+- Pinned resources: Pin, in the menu of a row and in the side panel (of
+  a Helm release too), keeps one object in the Pinned group of the left
+  menu, with its namespace and how it stands. A press opens it. An
+  object that is gone stays, marked missing, until the pin is taken off.
 - Create resource (Cluster menu, the + of a list's header, the command
   palette, Ctrl+N): a YAML editor that starts from a template. There are
   starter templates for the common kinds, filled with the namespace of
@@ -27,6 +38,23 @@
   with the reason. Check access on a service account, or on a pod for
   the account it runs as, opens the view on it. It only reads and asks,
   so it works on a read-only cluster.
+- Traffic paths, a new view under Network: every Ingress and Gateway API
+  route of the chosen namespaces opens into the Services its rules send
+  to, with host, path and port, and each Service into the pods behind
+  it. A route says which Gateway and listener it is attached to, also
+  when it reaches them through a ListenerSet, and a host with TLS
+  declared reads `https://`.
+- The view flags what stops traffic, on the line and on the closed entry
+  point above it: a Service that does not exist, a port the Service does
+  not have, a Service with no endpoints or with none ready, a selector
+  that matches no pods, a backend in another namespace that no
+  ReferenceGrant allows. Only problems keeps the lines with something
+  wrong. The view only reads.
+- The list of Services has an Endpoints column that warns of a Service
+  without endpoints, or with none ready.
+- The side panel of a Service says which Ingresses and routes reach it,
+  with host and path (Reached by, in place of the Ingresses and routes
+  of its Related section); that of an Ingress or a route shows its path.
 
 ## 1.1.0
 

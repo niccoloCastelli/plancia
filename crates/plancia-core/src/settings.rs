@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::forward::SavedForward;
 use crate::logs::pattern::{Highlight, SavedSearch};
 use crate::prometheus::Login;
+use crate::views::{Pin, SavedView};
 
 /// Light, dark, or whatever the desktop uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -105,6 +106,25 @@ pub struct ClusterForwards {
     pub context: String,
     #[serde(default)]
     pub forwards: Vec<SavedForward>,
+}
+
+/// The saved views of one cluster, in the order they were saved. The
+/// views of every cluster are in [`Settings::views`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterViews {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    #[serde(default)]
+    pub views: Vec<SavedView>,
+}
+
+/// The objects pinned in one cluster, in the order they were pinned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterPins {
+    pub kubeconfig: PathBuf,
+    pub context: String,
+    #[serde(default)]
+    pub pins: Vec<Pin>,
 }
 
 /// How careful Plancia is with a cluster: the clusters the user marked
@@ -343,6 +363,15 @@ pub struct Settings {
     /// of every cluster.
     #[serde(rename = "log-searches", skip_serializing_if = "Vec::is_empty")]
     pub log_searches: Vec<SavedSearch>,
+    /// The saved views that every cluster has.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<SavedView>,
+    /// The saved views of each cluster that has some of its own.
+    #[serde(rename = "cluster-views", skip_serializing_if = "Vec::is_empty")]
+    pub cluster_views: Vec<ClusterViews>,
+    /// The objects pinned in each cluster that has some.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<ClusterPins>,
 }
 
 impl Default for Settings {
@@ -370,6 +399,9 @@ impl Default for Settings {
             columns: BTreeMap::new(),
             log_highlights: Vec::new(),
             log_searches: Vec::new(),
+            views: Vec::new(),
+            cluster_views: Vec::new(),
+            pins: Vec::new(),
         }
     }
 }
@@ -698,6 +730,156 @@ impl Settings {
         let before = self.log_searches.len();
         self.log_searches.retain(|kept| kept.name != name);
         self.log_searches.len() != before
+    }
+
+    /// The saved views a cluster has: its own first, then the ones of
+    /// every cluster, each in the order they were saved. `true` marks a
+    /// view of every cluster.
+    pub fn views_of(&self, kubeconfig: &Path, context: &str) -> Vec<(bool, &SavedView)> {
+        let own = self.cluster_views.iter().filter(|c| c.kubeconfig == kubeconfig && c.context == context);
+        own.flat_map(|c| &c.views).map(|view| (false, view)).chain(self.views.iter().map(|view| (true, view))).collect()
+    }
+
+    /// The views of `cluster`, or of every cluster when there is none.
+    fn views_in(&self, cluster: Option<(&Path, &str)>) -> &[SavedView] {
+        match cluster {
+            None => &self.views,
+            Some((kubeconfig, context)) => self
+                .cluster_views
+                .iter()
+                .find(|c| c.kubeconfig == kubeconfig && c.context == context)
+                .map(|c| c.views.as_slice())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn views_in_mut(&mut self, cluster: Option<(&Path, &str)>) -> &mut Vec<SavedView> {
+        let Some((kubeconfig, context)) = cluster else { return &mut self.views };
+        let at = self.cluster_views.iter().position(|c| c.kubeconfig == kubeconfig && c.context == context);
+        let at = at.unwrap_or_else(|| {
+            self.cluster_views.push(ClusterViews {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                views: Vec::new(),
+            });
+            self.cluster_views.len() - 1
+        });
+        &mut self.cluster_views[at].views
+    }
+
+    /// A cluster that has no view of its own left has no entry.
+    fn drop_empty_views(&mut self) {
+        self.cluster_views.retain(|c| !c.views.is_empty());
+    }
+
+    /// The view of `kind` called `name` among those of `cluster`, or
+    /// among those of every cluster when there is none.
+    pub fn view(&self, cluster: Option<(&Path, &str)>, kind: &str, name: &str) -> Option<&SavedView> {
+        self.views_in(cluster).iter().find(|view| view.kind == kind && view.name == name)
+    }
+
+    /// Keep a view for `cluster`, or for every cluster when there is
+    /// none. A view of the same kind and name there is replaced where it
+    /// is; a new one goes last. A view without a name is not kept.
+    /// Returns `false` if nothing changed.
+    pub fn save_view(&mut self, cluster: Option<(&Path, &str)>, view: SavedView) -> bool {
+        let Some(name) = crate::views::view_name(&view.name) else { return false };
+        let view = SavedView { name, ..view };
+        let views = self.views_in_mut(cluster);
+        let changed = match views.iter_mut().find(|kept| kept.kind == view.kind && kept.name == view.name) {
+            Some(kept) if *kept == view => false,
+            Some(kept) => {
+                *kept = view;
+                true
+            }
+            None => {
+                views.push(view);
+                true
+            }
+        };
+        self.drop_empty_views();
+        changed
+    }
+
+    /// Forget a view. Returns `false` if there was none.
+    pub fn remove_view(&mut self, cluster: Option<(&Path, &str)>, kind: &str, name: &str) -> bool {
+        if self.view(cluster, kind, name).is_none() {
+            return false;
+        }
+        self.views_in_mut(cluster).retain(|view| !(view.kind == kind && view.name == name));
+        self.drop_empty_views();
+        true
+    }
+
+    /// Call a view something else. Returns `false` if there is no such
+    /// view, the new name is none, or another view of the kind has it.
+    pub fn rename_view(&mut self, cluster: Option<(&Path, &str)>, kind: &str, name: &str, to: &str) -> bool {
+        let Some(to) = crate::views::view_name(to) else { return false };
+        if to == name || self.view(cluster, kind, &to).is_some() {
+            return false;
+        }
+        match self.views_in_mut(cluster).iter_mut().find(|view| view.kind == kind && view.name == name) {
+            Some(view) => {
+                view.name = to;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Make a view of a cluster a view of every cluster (`global`), or
+    /// a view of every cluster one of this cluster alone. Returns `false`
+    /// if there is no such view, or where it would go already has one
+    /// of its kind and name.
+    pub fn move_view(&mut self, kubeconfig: &Path, context: &str, kind: &str, name: &str, global: bool) -> bool {
+        let cluster = Some((kubeconfig, context));
+        let (from, to) = if global { (cluster, None) } else { (None, cluster) };
+        if self.view(to, kind, name).is_some() {
+            return false;
+        }
+        let Some(view) = self.view(from, kind, name).cloned() else { return false };
+        self.views_in_mut(from).retain(|kept| !(kept.kind == kind && kept.name == name));
+        self.views_in_mut(to).push(view);
+        self.drop_empty_views();
+        true
+    }
+
+    /// The objects pinned in a cluster, in the order they were pinned.
+    pub fn pins_of(&self, kubeconfig: &Path, context: &str) -> &[Pin] {
+        let found = self.pins.iter().find(|p| p.kubeconfig == kubeconfig && p.context == context);
+        found.map(|p| p.pins.as_slice()).unwrap_or_default()
+    }
+
+    pub fn is_pinned(&self, kubeconfig: &Path, context: &str, pin: &Pin) -> bool {
+        self.pins_of(kubeconfig, context).iter().any(|kept| kept.same(pin))
+    }
+
+    /// Pin an object in a cluster. Returns `false` if it was pinned.
+    pub fn pin(&mut self, kubeconfig: &Path, context: &str, pin: Pin) -> bool {
+        if self.is_pinned(kubeconfig, context, &pin) {
+            return false;
+        }
+        match self.pins.iter_mut().find(|p| p.kubeconfig == kubeconfig && p.context == context) {
+            Some(kept) => kept.pins.push(pin),
+            None => self.pins.push(ClusterPins {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                pins: vec![pin],
+            }),
+        }
+        true
+    }
+
+    /// Take the pin off an object. Returns `false` if it had none.
+    pub fn unpin(&mut self, kubeconfig: &Path, context: &str, pin: &Pin) -> bool {
+        if !self.is_pinned(kubeconfig, context, pin) {
+            return false;
+        }
+        for kept in self.pins.iter_mut().filter(|p| p.kubeconfig == kubeconfig && p.context == context) {
+            kept.pins.retain(|kept| !kept.same(pin));
+        }
+        self.pins.retain(|p| !p.pins.is_empty());
+        true
     }
 
     /// Where a cluster stands in the arranged order, if it was arranged.

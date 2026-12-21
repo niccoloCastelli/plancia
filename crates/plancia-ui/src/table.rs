@@ -145,6 +145,10 @@ pub struct TreeCell<'a> {
     /// A count that must not be missed, on the soft danger ground with
     /// the OOM mark: `OOM` on a pod, `2 OOM` on what holds it.
     pub badge: Option<Cow<'a, str>>,
+    /// What is wrong with the row or under it, in a few words, in a
+    /// badge like the OOM one with the mark of an error: `No endpoints`
+    /// on a Service, and how many of them on what sends to it.
+    pub flag: Option<Cow<'a, str>>,
     /// The row's status, when no column of the table shows it: its mark
     /// and word follow the name.
     pub status: Option<(Status, Cow<'a, str>)>,
@@ -163,7 +167,7 @@ pub const TREE_INDENT: f32 = SPACE_5;
 /// the icon and the badge, with their gaps.
 fn tree_chrome(tree: &TreeCell<'_>) -> f32 {
     let icon = if tree.icon.is_some() && !tree.note { ICON_MD + NAV_GAP } else { 0.0 };
-    let badge = tree.badge.as_ref().map_or(0.0, |badge| badge_width(badge) + NAV_GAP);
+    let badge = tree.badge.iter().chain(&tree.flag).map(|badge| badge_width(badge) + NAV_GAP).sum::<f32>();
     let status = tree
         .status
         .as_ref()
@@ -1186,7 +1190,7 @@ fn cell_view<'a, M: Clone + 'a>(
         }
         Cell::Tree(tree) => {
             let room = (width - tree_chrome(&tree)).max(0.0);
-            let TreeCell { depth, toggle: open, icon, kind, label, badge, status: trailing, note, aside } = tree;
+            let TreeCell { depth, toggle: open, icon, kind, label, badge, flag, status: trailing, note, aside } = tree;
             let chevron: Element<'a, M> = match open {
                 Some(open) => {
                     let glyph = if open { Icon::ChevronDown } else { Icon::ChevronRight };
@@ -1221,8 +1225,10 @@ fn cell_view<'a, M: Clone + 'a>(
             if let Some((state, word)) = trailing {
                 line = line.push(Space::new().width(SPACE_3)).push(status::status(theme, state, word));
             }
-            if let Some(badge) = badge {
-                let mark = widget::icon(theme, Icon::OomKilled, ICON_XS, T::DangerText);
+            // The OOM count first, then what else is wrong.
+            let badges = [(badge, Icon::OomKilled), (flag, Icon::CircleAlert)];
+            for (badge, glyph) in badges.into_iter().filter_map(|(badge, glyph)| Some((badge?, glyph))) {
+                let mark = widget::icon(theme, glyph, ICON_XS, T::DangerText);
                 let word = text(badge).size(UI_SMALL).font(font::UI_MEDIUM).color(theme.color(T::DangerText));
                 let badge =
                     container(row![mark, word.wrapping(Wrapping::None)].spacing(SPACE_1).align_y(Alignment::Center))

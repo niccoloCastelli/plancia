@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (129): the icons of the design system's set, all from the
+Lucide (132): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -159,6 +159,8 @@ Every name in the mapping below is bundled.
 | More actions | ellipsis |
 | Favourite | star |
 | Pin | pin |
+| Unpin | pin-off |
+| Saved view, saved search | bookmark |
 | Open externally | external-link |
 | Show | eye |
 | Hide | eye-off |
@@ -284,6 +286,22 @@ removes a highlight or a saved search, `plus` adds a highlight, `x` closes
 the column and takes a filter off, `chevron-right` and `chevron-down` open
 and close the values of a field.
 
+### Traffic paths
+
+| Use | Icon |
+|---|---|
+| Traffic paths view | spline |
+
+`spline` (Lucide, added to the design system for this view) is two points
+joined by one curve: a single path from where traffic enters to where it
+lands. It stands for the Traffic paths view only: its entry in the
+Network group, the command palette and its empty states. It stays apart
+from `split`, the fork of a route, from `route`, which is Endpoints, and
+from `waypoints`, a Service. The lines of the tree keep the icons of
+their kinds: `door-open` an Ingress, `split` a route, `waypoints` a
+Service, `pod` a pod. A flag on a line (a broken backend, the roll-up on
+a closed entry point) uses `circle-alert`, the icon of an error message.
+
 ### Port forwards
 
 The Port forwards entry of the Network group and its empty state use
@@ -312,9 +330,18 @@ No use in the app is without an icon in the set: the stand-ins the
 integrations started with, and the earlier ones (`minimize-2`, the
 hand-drawn `clusters` and outline star), are gone.
 
-Asked of the design system, not drawn here: `bookmark` for saved searches
-and `highlighter` for highlights, should the controls of a log become
-icons. Until then both are the words Searches and Highlights.
+Saved views use `bookmark` (the Views group of the left menu, the views
+control of the view header, the views of the command palette) and pins use
+`pin` (Pin, the Pinned group) and `pin-off` (Unpin, in the row menu and
+the side panels); `bookmark` and `pin-off` were added to the set for
+them. In the views menu `save` is Save changes and `plus` Save as new
+view: a bookmark is the thing saved, `save` the action. No row or group
+of buttons shows two of star, pin, bookmark and save.
+
+Asked of the design system, not drawn here: `highlighter` for highlights,
+should the controls of a log become icons (`bookmark`, now bundled, is
+the one for saved searches). Until then both are the words Searches and
+Highlights.
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

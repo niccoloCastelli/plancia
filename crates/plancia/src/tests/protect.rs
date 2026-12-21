@@ -391,9 +391,10 @@ fn a_read_only_cluster_offers_no_change_and_refuses_what_is_tried() {
     browse(&runtime, &mut app, id, Action::Context(1));
     let items = app.tab(id).unwrap().browser.context_items();
     let enabled: Vec<&str> = items.iter().filter(|item| item.is_enabled()).filter_map(|item| item.label()).collect();
-    assert_eq!(enabled, ["Copy name", "Copy as kubectl command", "Logs"]);
+    // Pinning changes nothing in the cluster.
+    assert_eq!(enabled, ["Copy name", "Copy as kubectl command", "Pin", "Logs"]);
     assert_eq!(
-        menu_labels(&app, id)[4..],
+        menu_labels(&app, id)[5..],
         ["Scale\u{2026}", "Restart", "Pause rollout", "-", "Delete", "-", crate::protect::READ_ONLY_ROW]
     );
 

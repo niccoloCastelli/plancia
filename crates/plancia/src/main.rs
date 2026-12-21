@@ -32,6 +32,7 @@ mod keys;
 mod overview;
 mod overview_view;
 mod palette;
+mod pins;
 mod pods;
 mod protect;
 mod runner;
@@ -41,8 +42,12 @@ mod shell;
 mod sidebar;
 mod startup;
 mod trace;
+mod traffic;
+mod traffic_view;
 mod tray;
 mod view;
+mod views;
+mod views_view;
 mod watch;
 
 #[cfg(test)]

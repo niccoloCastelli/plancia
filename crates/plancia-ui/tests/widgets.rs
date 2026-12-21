@@ -1156,6 +1156,7 @@ fn a_tree_row_reports_its_chevron_apart_from_the_row() -> Result<(), Error> {
         };
         vec![
             Cell::Tree(TreeCell {
+                flag: None,
                 depth,
                 toggle,
                 icon: Some(plancia_ui::Icon::Deployment),

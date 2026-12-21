@@ -147,6 +147,12 @@ pub struct ClusterTab {
     /// The port-forwards of the cluster, saved and running, for as long
     /// as the tab is open. They stop when it is disconnected or closed.
     pub forwards: crate::forwards::Forwards,
+    /// The objects pinned in the cluster and how each stands, for as
+    /// long as the tab is open.
+    pub pins: crate::pins::Pins,
+    /// The dialog of a saved view that is open: its name, or whether to
+    /// delete it.
+    pub view_ask: Option<crate::views::Ask>,
     /// The Access view: who is asked about and what was read for it, for
     /// as long as the tab is open and connected.
     pub access: crate::access::Access,
@@ -156,6 +162,8 @@ pub struct ClusterTab {
     /// What was asked for while the values of a Secret were being edited
     /// with unsaved changes: it goes ahead if they are discarded.
     after_discard: Option<Box<Message>>,
+    /// The paths of the Traffic paths view, while it is on screen.
+    pub traffic: Option<crate::traffic::Traffic>,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// What every change to the cluster asks first: shut while the
@@ -317,9 +325,16 @@ pub enum Message {
     /// Something the user did with a port-forward, or one that started,
     /// could not, or changed.
     Forwards(TabId, crate::forwards::Event),
+    /// The saved views of a cluster: the menu of the view header, the
+    /// dialogs, and applying one.
+    Views(TabId, crate::views::Event),
+    /// The pinned objects of a cluster.
+    Pins(TabId, crate::pins::Event),
     /// Something the user did in the Access view, or what the cluster
     /// answered to it.
     Access(TabId, crate::access::Event),
+    /// Something the user did in the Traffic paths view.
+    Traffic(TabId, crate::traffic::Event),
     /// The events about the object in the side panel.
     EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
@@ -769,6 +784,9 @@ impl App {
             if let Some(overview) = &mut tab.overview {
                 overview.show_namespaces(&tab.browser.namespaces, now);
             }
+            if let Some(traffic) = &mut tab.traffic {
+                traffic.show_namespaces(&tab.browser.namespaces);
+            }
             // The Argo CD section that was kept to follow what it asked
             // for goes once that ended and was read.
             if tab.section != Section::ArgoCd && tab.argo.as_ref().is_some_and(|argo| !argo.is_busy()) {
@@ -1061,6 +1079,10 @@ impl App {
                 trace::mark("API discovered");
                 let effect = match result {
                     Ok(catalog) => {
+                        // The pinned objects are followed from now on.
+                        if let Some(store) = &tab.browser.store {
+                            tab.pins.connected(store, &catalog);
+                        }
                         tab.browser.api = Api::Loaded(catalog);
                         tab.browser.enter(tab.section)
                     }
@@ -1135,8 +1157,12 @@ impl App {
                 if let Some(helm) = &mut tab.helm {
                     helm.apply(&updates, &tab.browser.namespaces);
                 }
+                tab.pins.apply(&updates);
                 if let Some(argo) = &mut tab.argo {
                     argo.apply(&updates, self.now);
+                }
+                if let Some(traffic) = &mut tab.traffic {
+                    traffic.apply(&updates);
                 }
                 if let Some(member) = self.fleet.as_mut().and_then(|fleet| fleet.members.get_mut(&id))
                     && member.connection == connection
@@ -1420,7 +1446,20 @@ impl App {
                 Task::none()
             }
             Message::Forwards(id, event) => self.update_forwards(id, event),
+            Message::Views(id, event) => self.update_views(id, event),
+            Message::Pins(id, event) => self.update_pins(id, event),
             Message::Access(id, event) => self.update_access(id, event),
+            Message::Traffic(id, event) => {
+                let Some(traffic) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.traffic.as_mut()) else {
+                    return Task::none();
+                };
+                // A line that stands for an object opens it, in the list
+                // of its kind with its side panel.
+                match traffic.update(event) {
+                    Some((group, kind, key)) => self.update(Message::OpenObject(id, group, kind, key)),
+                    None => Task::none(),
+                }
+            }
             Message::EventsLoaded(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.events_loaded(&kind, &key, result.map_err(|err| err.to_string()));
@@ -1782,6 +1821,9 @@ impl App {
             browser.namespaces = self.settings.namespaces_of(&entry.source, &context).iter().cloned().collect();
             forwards = crate::forwards::Forwards::open(self.settings.forwards_of(&entry.source, &context));
         }
+        browser.views = self.kept_views(&context);
+        browser.pins = self.kept_pins(&context);
+        let pins = crate::pins::Pins::open(&browser.pins);
         browser.layouts = self
             .settings
             .columns
@@ -1807,7 +1849,10 @@ impl App {
             automations,
             dock: crate::dock::Dock::default(),
             forwards,
+            pins,
+            view_ask: None,
             access: crate::access::Access::default(),
+            traffic: None,
             prometheus: Prometheus::Unknown,
             gate,
             create: None,
@@ -1826,7 +1871,7 @@ impl App {
 
     /// Write the namespace choice and the column layouts of a tab to the
     /// settings file, if the tab changed them.
-    fn keep_view(&mut self, id: TabId) -> Task<Message> {
+    pub(crate) fn keep_view(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         if !std::mem::take(&mut tab.browser.unsaved) {
             return Task::none();
@@ -1843,7 +1888,7 @@ impl App {
     }
 
     /// Make sure the sidebar group of `section` is open, if it is a group.
-    fn open_group(&mut self, section: Section) -> Task<Message> {
+    pub(crate) fn open_group(&mut self, section: Section) -> Task<Message> {
         if section.is_group() && self.settings.set_sidebar_open(section.key(), true) {
             self.save_settings()
         } else {
@@ -1872,7 +1917,7 @@ impl App {
     }
 
     /// Write the settings file on a blocking thread.
-    fn save_settings(&mut self) -> Task<Message> {
+    pub(crate) fn save_settings(&mut self) -> Task<Message> {
         self.settings.theme = self.appearance;
         let Some(path) = self.settings_path.clone() else { return Task::none() };
         let settings = self.settings.clone();
@@ -1960,11 +2005,13 @@ impl App {
         tab.discovery = None;
         tab.browser.disconnect();
         tab.forwards.disconnected();
+        tab.pins.disconnected();
         tab.access.disconnected();
         tab.dock.reconnect();
         tab.overview = None;
         tab.helm = None;
         tab.argo = None;
+        tab.traffic = None;
         self.catalog.set_state(&tab.context, ConnectionState::Connecting);
 
         let (catalog, context, options, request) =
@@ -2038,7 +2085,7 @@ impl App {
         }
     }
 
-    fn sync_overview(&mut self, id: TabId) -> Task<Message> {
+    pub(crate) fn sync_overview(&mut self, id: TabId) -> Task<Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
         // The Helm section watches Helm's Secrets while it shows.
         match (tab.section, &tab.browser.store, &tab.browser.api) {
@@ -2063,6 +2110,15 @@ impl App {
                     tab.argo = None;
                 }
             }
+        }
+        // The Traffic paths view watches the entry points and what is
+        // behind them while it shows.
+        match (tab.section, &tab.browser.store, &tab.browser.api) {
+            (Section::TrafficPaths, Some(store), Api::Loaded(catalog)) if tab.traffic.is_none() => {
+                tab.traffic = Some(crate::traffic::Traffic::open(store, catalog, &tab.browser.namespaces));
+            }
+            (Section::TrafficPaths, ..) => {}
+            _ => tab.traffic = None,
         }
         match (tab.section, &tab.browser.store, &tab.browser.api) {
             (Section::Cluster, Some(store), Api::Loaded(catalog)) if tab.overview.is_none() => {
@@ -2273,7 +2329,7 @@ impl App {
     /// Start what a change to a tab's browser asks for, and read the
     /// events of the object in its side panel when they are due, and its
     /// history when the cluster has a Prometheus.
-    fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
+    pub(crate) fn run(&mut self, id: TabId, effect: Effect) -> Task<Message> {
         let now = self.now;
         let range = self.usage_range;
         let login = match self.tabs.iter().find(|t| t.id == id) {
@@ -2605,6 +2661,11 @@ impl App {
             Effect::ScrollTable(y) => {
                 return operation::scroll_to(table_id(), AbsoluteOffset { x: None, y: Some(y) });
             }
+            Effect::Pin(targets, pinned) => {
+                let pins = targets.iter().map(|target| crate::pins::pin_of(&target.kind, &target.key)).collect();
+                return self.update_pins(id, crate::pins::Event::Set(pins, pinned));
+            }
+            Effect::View(choice) => return self.update_views(id, crate::views::Event::Choose(choice)),
             other => other,
         };
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
@@ -2621,6 +2682,8 @@ impl App {
             | Effect::Editor(_)
             | Effect::OpenLogs(..)
             | Effect::OpenShell(..)
+            | Effect::Pin(..)
+            | Effect::View(_)
             | Effect::FocusFilter => Task::none(),
             Effect::CheckAccess(namespace, name) => {
                 let subject = plancia_core::access::Subject::ServiceAccount { namespace, name };

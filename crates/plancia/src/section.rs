@@ -29,10 +29,14 @@ pub enum Section {
     /// port-forwards it has no entry of its own: it shows inside the
     /// Access Control group, after its kinds.
     Access,
+    /// How traffic reaches pods: every Ingress and route with the
+    /// Services and pods behind it. Like the port-forwards it is an
+    /// entry of the Network group, not a kind.
+    TrafficPaths,
 }
 
 impl Section {
-    pub const ALL: [Section; 19] = [
+    pub const ALL: [Section; 20] = [
         Section::Cluster,
         Section::Nodes,
         Section::Workloads,
@@ -52,6 +56,7 @@ impl Section {
         Section::Automations,
         Section::PortForwards,
         Section::Access,
+        Section::TrafficPaths,
     ];
 
     pub fn label(self) -> &'static str {
@@ -75,6 +80,7 @@ impl Section {
             Section::Automations => "Automations",
             Section::PortForwards => "Port forwards",
             Section::Access => "Access",
+            Section::TrafficPaths => "Traffic paths",
         }
     }
 
@@ -82,7 +88,7 @@ impl Section {
     /// that is an entry of another one's group.
     pub fn inside(self) -> Option<Section> {
         match self {
-            Section::PortForwards => Some(Section::Network),
+            Section::PortForwards | Section::TrafficPaths => Some(Section::Network),
             Section::Access => Some(Section::AccessControl),
             _ => None,
         }
@@ -92,7 +98,7 @@ impl Section {
     /// kinds.
     pub fn extras(self) -> &'static [Section] {
         match self {
-            Section::Network => &[Section::PortForwards],
+            Section::Network => &[Section::PortForwards, Section::TrafficPaths],
             Section::AccessControl => &[Section::Access],
             _ => &[],
         }
@@ -120,6 +126,7 @@ impl Section {
             Section::Automations => "automations",
             Section::PortForwards => "port-forwards",
             Section::Access => "access",
+            Section::TrafficPaths => "traffic-paths",
         }
     }
 
@@ -180,6 +187,7 @@ impl Section {
                     | Section::Automations
                     | Section::PortForwards
                     | Section::Access
+                    | Section::TrafficPaths
             )
     }
 
