@@ -113,6 +113,7 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
     let Some(look) = list.line_look(position) else { return Cell::Text(label) };
     if let Some(note) = look.note {
         return Cell::Tree(TreeCell {
+            flag: None,
             depth: look.depth as u8,
             label: Cow::Borrowed(note),
             note: true,
@@ -137,6 +138,7 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
         count => Some(Cow::Owned(format!("{count} OOM"))),
     };
     Cell::Tree(TreeCell {
+        flag: None,
         depth: look.depth as u8,
         toggle: look.toggle,
         icon,
@@ -773,6 +775,22 @@ impl App {
             // What has containers has logs, and a pod has a shell: both
             // open as tabs of the dock under the page.
             (None, DetailTab::Summary) => {
+                // A service account, or a pod that runs as one: what it
+                // may do is one press away, in the Access view.
+                if let Some((_, account)) = &panel.account {
+                    let check = widget::labelled_button(
+                        t,
+                        crate::icons::named(crate::icons::action::CHECK_ACCESS),
+                        "Check access",
+                        Btn::Ghost,
+                        Some(Message::Browse(id, Action::CheckAccess)),
+                    );
+                    let said = match panel.kind.is("", "Pod") {
+                        true => format!("What the pod's service account, {account}, may do"),
+                        false => "What this service account may do".to_string(),
+                    };
+                    bar = bar.push(plancia_ui::tip::tip(t, check, said));
+                }
                 if !panel.log_sources.is_empty() {
                     bar = bar.push(widget::labelled_button(
                         t,
@@ -992,6 +1010,12 @@ impl App {
         ];
         // What the kind has to say about the object, right after its
         // properties: one section for each group of facts.
+        // Who sends to a Service, what an Ingress or a route sends to:
+        // after what the kind says of itself, before the labels.
+        if let Some(traffic) = &panel.traffic {
+            let (title, body) = self.detail_traffic(id, traffic, room);
+            sections.insert(1, detail::section(t, title, body));
+        }
         for (at, group) in panel.facts.iter().enumerate() {
             sections.insert(1 + at, detail::section(t, &group.title, self.detail_facts(id, group, room)));
         }

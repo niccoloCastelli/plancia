@@ -348,7 +348,7 @@ impl List {
         let mut extras: Vec<Vec<Query>> = vec![Vec::new(); self.slots.len()];
         let listed = Demand { list: true, names: BTreeSet::new(), all: false };
         for (relation, child) in self.slots[0].relations.iter().zip(&self.slots[0].children) {
-            if let (true, Some(child)) = (relation.eager, child) {
+            if let (true, Some(child)) = (relation.eager || relation.listed, child) {
                 self.demand(&mut wants, *child, &listed);
             }
         }
@@ -533,10 +533,15 @@ impl List {
         // A list of pods has nothing under its rows to roll up: what a
         // pod says of itself is read when it arrives.
         let (column, problems_in) = (self.view.rollup_column(), self.view.problems_in);
-        if column.is_none() && problems_in.is_none() {
+        let endpoints = self.view.endpoints_column();
+        if column.is_none() && problems_in.is_none() && endpoints.is_none() {
             return;
         }
         for at in 0..self.rows.len() {
+            if let Some(column) = endpoints {
+                let cell = self.endpoints_cell(&self.rows[at].object);
+                self.rows[at].cells[column] = cell;
+            }
             let rollup = self.rollup(0, &self.rows[at].object);
             // A workload's own status gives way to a problem of its pods.
             let status = problems_in.map(|column| {
@@ -551,6 +556,22 @@ impl List {
                 row.cells[column] = status;
             }
         }
+    }
+
+    /// What the Endpoints column says of a Service of the list: how many
+    /// of its endpoints are ready, read from its EndpointSlices, which are
+    /// watched with the list. Empty until they are all read, so that no
+    /// Service is flagged for a slice that is still on its way.
+    fn endpoints_cell(&self, service: &DynamicObject) -> CellValue {
+        let parent = &self.slots[0];
+        let listed = parent.relations.iter().zip(&parent.children).zip(&parent.indexes).find(|((r, _), _)| r.listed);
+        let Some(((relation, Some(child)), Some(index))) = listed else { return CellValue::Empty };
+        if self.slots[*child].status() != WatchStatus::Live {
+            return CellValue::Empty;
+        }
+        let keys = index.children(relation, service);
+        let slices = keys.iter().filter_map(|key| self.slots[*child].objects.get(key)).map(|slice| &**slice);
+        plancia_core::traffic::service_endpoints(service, slices)
     }
 
     /// The object of a slot with this key.

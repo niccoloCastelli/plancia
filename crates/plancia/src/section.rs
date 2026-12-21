@@ -25,10 +25,18 @@ pub enum Section {
     /// The port-forwards of the cluster. It is not an entry of its own in
     /// the left menu: it shows inside the Network group, after its kinds.
     PortForwards,
+    /// What a service account, a user or a group may do. Like the
+    /// port-forwards it has no entry of its own: it shows inside the
+    /// Access Control group, after its kinds.
+    Access,
+    /// How traffic reaches pods: every Ingress and route with the
+    /// Services and pods behind it. Like the port-forwards it is an
+    /// entry of the Network group, not a kind.
+    TrafficPaths,
 }
 
 impl Section {
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 20] = [
         Section::Cluster,
         Section::Nodes,
         Section::Workloads,
@@ -47,6 +55,8 @@ impl Section {
         Section::CustomResources,
         Section::Automations,
         Section::PortForwards,
+        Section::Access,
+        Section::TrafficPaths,
     ];
 
     pub fn label(self) -> &'static str {
@@ -69,20 +79,27 @@ impl Section {
             Section::CustomResources => "Custom Resources",
             Section::Automations => "Automations",
             Section::PortForwards => "Port forwards",
+            Section::Access => "Access",
+            Section::TrafficPaths => "Traffic paths",
         }
     }
 
     /// The group of the left menu the section shows in, for a section
     /// that is an entry of another one's group.
     pub fn inside(self) -> Option<Section> {
-        (self == Section::PortForwards).then_some(Section::Network)
+        match self {
+            Section::PortForwards | Section::TrafficPaths => Some(Section::Network),
+            Section::Access => Some(Section::AccessControl),
+            _ => None,
+        }
     }
 
     /// The sections that show as entries of this one's group, after its
     /// kinds.
     pub fn extras(self) -> &'static [Section] {
         match self {
-            Section::Network => &[Section::PortForwards],
+            Section::Network => &[Section::PortForwards, Section::TrafficPaths],
+            Section::AccessControl => &[Section::Access],
             _ => &[],
         }
     }
@@ -108,6 +125,8 @@ impl Section {
             Section::CustomResources => "custom-resources",
             Section::Automations => "automations",
             Section::PortForwards => "port-forwards",
+            Section::Access => "access",
+            Section::TrafficPaths => "traffic-paths",
         }
     }
 
@@ -162,7 +181,13 @@ impl Section {
         self.planned().is_none()
             && !matches!(
                 self,
-                Section::Cluster | Section::Helm | Section::ArgoCd | Section::Automations | Section::PortForwards
+                Section::Cluster
+                    | Section::Helm
+                    | Section::ArgoCd
+                    | Section::Automations
+                    | Section::PortForwards
+                    | Section::Access
+                    | Section::TrafficPaths
             )
     }
 

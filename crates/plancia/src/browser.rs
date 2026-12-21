@@ -157,6 +157,10 @@ pub struct Detail {
     /// The container a shell opens in: the selected one, or the pod's
     /// first that is not an init container. `None` for what is not a pod.
     pub shell_in: Option<String>,
+    /// The service account the Access view can be asked about, as
+    /// `(namespace, name)`: the object itself, or the one a pod runs as
+    /// once the whole pod was read.
+    pub account: Option<(String, String)>,
     /// The containers whose logs can be read: none for an object without
     /// pods, which then has no Logs action.
     pub log_sources: Vec<logs::Source>,
@@ -187,6 +191,9 @@ pub struct Detail {
     pub pods: Option<crate::pods::PodComb>,
     /// What the object owns, names and is used by.
     pub related: Related,
+    /// What traffic has to do with the object: who sends to a Service,
+    /// what an Ingress or a route sends to. `None` for other kinds.
+    pub traffic: Option<crate::traffic::Panel>,
     /// What the kind of the object has to say about it, in groups: when
     /// a certificate ends, what an autoscaler measures.
     pub facts: Vec<plancia_core::facts::Group>,
@@ -240,6 +247,7 @@ impl Detail {
             deleted: false,
             edit: None,
             shell_in: None,
+            account: None,
             ports: Vec::new(),
             log_sources: Vec::new(),
             container: None,
@@ -255,6 +263,7 @@ impl Detail {
             secret: None,
             pods: None,
             related: Related::default(),
+            traffic: None,
             facts: Vec::new(),
         }
     }
@@ -273,9 +282,19 @@ impl Detail {
         self.summarise(kind, object, now);
         self.facts = plancia_core::facts::facts(kind, object, now);
         self.related.show(object);
+        if let Some(traffic) = &mut self.traffic {
+            traffic.show(object);
+        }
         self.yaml.set_source(&yaml::to_yaml(object));
         if kind.is("", "Pod") {
             self.ports = plancia_core::forward::container_ports(object);
+            // The list keeps a part of a pod only: the account is known
+            // when the whole pod arrives.
+            let account = object.data.pointer("/spec/serviceAccountName").and_then(serde_json::Value::as_str);
+            self.account = self.key.namespace.clone().zip(account.map(str::to_string));
+        }
+        if kind.is("", "ServiceAccount") {
+            self.account = self.key.namespace.clone().map(|namespace| (namespace, self.key.name.clone()));
         }
         if kind.is("", "Service") {
             self.ports = plancia_core::forward::service_ports(object);
@@ -374,7 +393,13 @@ pub struct Row {
 /// or failing that the roll-up of its pods.
 pub fn row_status(view: &ListView, cells: &[CellValue]) -> Option<(Level, String)> {
     let rollup = view.rollup_column();
+    // What a Service's endpoints say counts when it is a warning; while
+    // they are fine the roll-up of its pods says more.
+    let endpoints = view.endpoints_column();
     let status = |(index, cell): (usize, &CellValue)| match cell {
+        CellValue::Status { level, .. } if Some(index) == endpoints && level.severity() < Level::Warning.severity() => {
+            None
+        }
         CellValue::Status { label, level } if Some(index) != rollup => Some((*level, label.clone())),
         _ => None,
     };
@@ -598,6 +623,10 @@ fn table_columns(view: &ListView, layout: &ColumnLayout, tree: bool) -> Vec<(usi
                 (None, _) if matches!(column.source, plancia_core::view::Source::Rollup) => {
                     ColumnWidth::Fixed(rollup_column())
                 }
+                // Room for "No manual endpoints".
+                (None, _) if matches!(column.source, plancia_core::view::Source::Endpoints) => {
+                    ColumnWidth::Fixed(status_column(true))
+                }
                 (None, Size::Medium) => ColumnWidth::Fill(2),
                 (None, Size::Large) => ColumnWidth::Fill(3),
                 // The name gets the most of what the fixed columns leave.
@@ -717,7 +746,7 @@ impl List {
             Some(&at) => {
                 // The roll-up is not read from the object: it stays until
                 // the next one is made.
-                if let Some(column) = self.view.rollup_column() {
+                for column in self.view.rollup_column().into_iter().chain(self.view.endpoints_column()) {
                     row.cells[column] = std::mem::replace(&mut self.rows[at].cells[column], CellValue::Empty);
                 }
                 if self.view.rollup_column().is_some() {
@@ -1085,6 +1114,8 @@ pub enum Command {
     Logs,
     /// Open a shell in the selected pod or container in a tab of the dock.
     Shell,
+    /// Show what the selected service account may do, in the Access view.
+    CheckAccess,
     /// Ask for a number of replicas, then scale.
     Scale,
     /// Run the automation at this position of the tab's automations on
@@ -1192,6 +1223,9 @@ pub enum Effect {
     /// Forward a local port to this port of the pod or Service; the
     /// text is the name the port was declared with.
     Forward(plancia_core::forward::Target, u16, String),
+    /// Show what this service account, by namespace and name, may do,
+    /// in the Access view.
+    CheckAccess(String, String),
     /// Open a tab of the dock with this name on the logs of these containers.
     OpenLogs(String, Vec<logs::Source>),
     /// Open a tab of the dock with this name on a shell in this container
@@ -1274,6 +1308,9 @@ pub enum Action {
     CopyYaml,
     /// The YAML editor of the side panel.
     Edit(EditEvent),
+    /// Show what the service account in the side panel, or the one its
+    /// pod runs as, may do: go to the Access view.
+    CheckAccess,
     /// Open the logs of the object in the side panel in the dock.
     OpenLogs,
     /// Open a shell in the pod of the side panel in the dock.
@@ -1739,6 +1776,10 @@ impl Browser {
                     None => Effect::None,
                 }
             }
+            Action::CheckAccess => match self.detail.as_ref().and_then(|detail| detail.account.clone()) {
+                Some((namespace, name)) => Effect::CheckAccess(namespace, name),
+                None => Effect::None,
+            },
             Action::OpenLogs => match self.detail.as_ref().and_then(Detail::logs_tab) {
                 Some((title, sources)) => Effect::OpenLogs(title, sources),
                 None => Effect::None,
@@ -2004,6 +2045,10 @@ impl Browser {
         let mut detail = Detail::new(line.kind.clone(), line.key.clone(), tab);
         if let (Some(store), Api::Loaded(catalog)) = (&self.store, &self.api) {
             detail.related = Related::open(store, catalog, line.kind, line.key.namespace.as_deref());
+            if crate::traffic::Panel::applies(line.kind) {
+                let namespace = line.key.namespace.as_deref();
+                detail.traffic = Some(crate::traffic::Panel::open(store, catalog, line.kind, namespace));
+            }
         }
         detail.partial = list.is_partial(line.kind);
         detail.log_sources = list.log_sources(&line);
@@ -2019,6 +2064,9 @@ impl Browser {
             // Show what the list knows while the whole object is read.
             detail.summarise(line.kind, line.object, now);
             detail.related.show(line.object);
+            if let Some(traffic) = &mut detail.traffic {
+                traffic.show(line.object);
+            }
             Effect::Fetch(line.kind.clone(), line.key.clone())
         } else {
             detail.show(line.object, now);
@@ -2169,6 +2217,12 @@ impl Browser {
         let is_pod = self.list.as_ref().is_some_and(|list| list.only_selected().is_some_and(|l| l.kind.is("", "Pod")));
         if is_pod && has_logs {
             items.push(MenuItem::action("Shell", Command::Shell).with_icon(Icon::by_name("terminal")));
+        }
+        if let [only] = targets.as_slice()
+            && only.kind.is("", "ServiceAccount")
+        {
+            let icon = Icon::by_name(crate::icons::action::CHECK_ACCESS);
+            items.push(MenuItem::action("Check access", Command::CheckAccess).with_icon(icon));
         }
         if let [only] = targets.as_slice()
             && Operation::Scale(0).applies_to(&only.kind)
@@ -2761,6 +2815,13 @@ impl Browser {
                 let title = crate::dock::title(&line.key.name, line.container.filter(|_| pod), containers);
                 Effect::OpenLogs(title, sources)
             }
+            Command::CheckAccess => {
+                let account = list.only_selected().filter(|line| line.kind.is("", "ServiceAccount"));
+                match account.and_then(|line| line.key.namespace.clone().map(|ns| (ns, line.key.name.clone()))) {
+                    Some((namespace, name)) => Effect::CheckAccess(namespace, name),
+                    None => Effect::None,
+                }
+            }
             Command::Shell => {
                 let Some(line) = list.only_selected().filter(|line| line.kind.is("", "Pod")) else {
                     return Effect::None;
@@ -3171,6 +3232,9 @@ impl Browser {
             // What the Related section of the side panel is made from.
             if let Some(detail) = &mut self.detail {
                 detail.related.apply(update);
+                if let Some(traffic) = &mut detail.traffic {
+                    traffic.apply(std::slice::from_ref(update));
+                }
             }
             if !list.apply(update) {
                 continue;

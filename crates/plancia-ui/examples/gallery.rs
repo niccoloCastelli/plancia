@@ -996,6 +996,7 @@ impl Gallery {
             // How a line under a row stands follows its name; a row has
             // the Status column for it.
             let name = Cell::Tree(TreeCell {
+                flag: None,
                 depth,
                 toggle: tree_opens(index).then(|| self.tree_open.contains(&index)),
                 icon: line.icon.filter(|_| depth > 0),
