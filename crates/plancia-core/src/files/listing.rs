@@ -58,6 +58,9 @@ pub struct Entry {
     /// directory, a file or something special. `None` for what is not a
     /// link, and for a link that leads nowhere that can be reached.
     pub leads_to: Option<EntryKind>,
+    /// A link that was followed and led nowhere: there is nothing to
+    /// look at or to copy.
+    pub broken: bool,
 }
 
 impl Entry {
@@ -219,7 +222,8 @@ fn parse_line(line: &str) -> Option<Entry> {
         (EntryKind::Link, Some((name, target))) => (name, Some(target.to_string())),
         _ => (name, None),
     };
-    Some(Entry { name: name.to_string(), kind, size, mode: mode[..10].to_string(), modified, target, leads_to: None })
+    let (name, mode) = (name.to_string(), mode[..10].to_string());
+    Some(Entry { name, kind, size, mode, modified, target, leads_to: None, broken: false })
 }
 
 /// Say what the links among `entries` lead to, from the same directory
@@ -234,6 +238,7 @@ pub fn resolve_links(entries: &mut [Entry], followed: &str) {
             .find(|other| other.name == entry.name)
             .map(|other| other.kind)
             .filter(|kind| *kind != EntryKind::Link);
+        entry.broken = entry.leads_to.is_none();
     }
 }
 
@@ -275,6 +280,7 @@ pub fn parse_names(output: &str) -> Vec<Entry> {
                 modified: Modified::Unknown,
                 target: None,
                 leads_to: None,
+                broken: false,
             })
         })
         .collect()
@@ -396,6 +402,8 @@ mod tests {
                 ("plain", None, EntryKind::File),
             ]
         );
+        let broken: Vec<&str> = entries.iter().filter(|entry| entry.broken).map(|entry| entry.name.as_str()).collect();
+        assert_eq!(broken, ["gone", "lost"]);
         // The link keeps its own size and target.
         assert_eq!((entries[1].size, entries[1].target.as_deref()), (Some(9), Some("certs/all")));
     }

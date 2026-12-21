@@ -296,10 +296,11 @@ impl Files {
     /// Whether an entry is the kind that can be looked at: a file, or a
     /// link to one (or to what is not known).
     pub fn is_file(entry: &Entry) -> bool {
-        matches!(
-            (entry.kind, entry.opens_as()),
-            (EntryKind::File, _) | (EntryKind::Link, EntryKind::File | EntryKind::Link)
-        )
+        !entry.broken
+            && matches!(
+                (entry.kind, entry.opens_as()),
+                (EntryKind::File, _) | (EntryKind::Link, EntryKind::File | EntryKind::Link)
+            )
     }
 
     /// Why a file cannot be looked at here, with what to do instead:
@@ -322,7 +323,7 @@ impl Files {
 
     /// Whether an entry can be copied to this computer.
     pub fn downloadable(entry: &Entry) -> bool {
-        entry.kind != EntryKind::Other
+        entry.opens_as() != EntryKind::Other && !entry.broken
     }
 
     fn go(&mut self, path: &str) -> Vec<Effect> {
@@ -387,6 +388,8 @@ impl Files {
                 match self.entry(&name).map(|entry| (entry.opens_as(), self.viewable(entry))) {
                     // A link whose end is not known may lead to a
                     // directory: the listing says.
+                    // A link that leads nowhere has nothing to open.
+                    Some((EntryKind::Link, _)) if self.entry(&name).is_some_and(|entry| entry.broken) => Vec::new(),
                     Some((EntryKind::Directory | EntryKind::Link, _)) => {
                         let path = files::join(self.path(), &name);
                         self.go(&path)
@@ -694,7 +697,7 @@ mod tests {
 
     fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
         let (mode, modified) = (String::new(), Modified::Unknown);
-        Entry { name: name.into(), kind, size, mode, modified, target: None, leads_to: None }
+        Entry { name: name.into(), kind, size, mode, modified, target: None, leads_to: None, broken: false }
     }
 
     fn listing(path: &str, entries: Vec<Entry>) -> Listing {
@@ -768,6 +771,14 @@ mod tests {
             [Effect::PickSave { path: "/etc/certs".into(), name: "certs".into(), directory: true, size: None }]
         );
         assert!(!files.viewable(files.entry("certs").unwrap()) && files.viewable(files.entry("mtab").unwrap()));
+        // A link that leads nowhere is not opened, looked at or copied.
+        let mut dead = entry("dead", EntryKind::Link, Some(4));
+        dead.broken = true;
+        files.update(Event::Listed(8, Ok(listing("/etc/certs", vec![dead]))));
+        assert_eq!(files.update(Event::Open("dead".into())), []);
+        assert_eq!(files.update(Event::Download(Some("dead".into()))), []);
+        let dead = files.entry("dead").unwrap();
+        assert!(!Files::is_file(dead) && !Files::downloadable(dead) && !files.viewable(dead));
         // The top has nothing above it.
         let (mut top, _) = Files::open(place());
         assert_eq!(top.update(Event::Up), [Effect::List("/".into(), 2)]);
