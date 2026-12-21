@@ -153,6 +153,12 @@ pub struct ClusterTab {
     /// The dialog of a saved view that is open: its name, or whether to
     /// delete it.
     pub view_ask: Option<crate::views::Ask>,
+    /// The dialog that creates resources from a template or a file,
+    /// while it is open.
+    pub create: Option<crate::create::Create>,
+    /// What was asked for while the values of a Secret were being edited
+    /// with unsaved changes: it goes ahead if they are discarded.
+    after_discard: Option<Box<Message>>,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// What every change to the cluster asks first: shut while the
@@ -185,7 +191,8 @@ impl ClusterTab {
     pub fn name_wanted(&self) -> Option<&str> {
         let guarded = self.browser.guarded()
             || self.helm.as_ref().is_some_and(crate::helm::Helm::guarded)
-            || self.argo.as_ref().is_some_and(crate::argo::Argo::guarded);
+            || self.argo.as_ref().is_some_and(crate::argo::Argo::guarded)
+            || self.create.as_ref().is_some_and(crate::create::Create::guarded);
         self.browser.protect.name.as_deref().filter(|_| guarded)
     }
 
@@ -252,6 +259,16 @@ pub enum Message {
     SchemaLoaded(TabId, u64, ResourceKind, ObjKey, Option<Arc<plancia_core::Schema>>),
     /// What the server said to edited YAML: a dry run (`true`) or an apply.
     Applied(TabId, u64, ResourceKind, ObjKey, bool, Result<Arc<DynamicObject>, SessionError>),
+    /// The Secret in the side panel, read whole to edit its values.
+    SecretLoaded(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
+    /// What the server said to the edited values of a Secret.
+    SecretSaved(TabId, u64, ResourceKind, ObjKey, Result<Arc<DynamicObject>, SessionError>),
+    /// Open the dialog that creates resources, for the cluster on screen.
+    OpenCreate,
+    /// Something done in that dialog, or what came back for it.
+    Create(TabId, crate::create::Event),
+    /// A file was dropped on the window.
+    FileDropped(PathBuf),
     /// Lines from the log streams of a tab of the dock, of this generation.
     LogItems(TabId, u64, crate::dock::DockId, u64, Vec<crate::browser::logs::Item>),
     /// The dock of a cluster: its tabs, its edge, the logs in it.
@@ -608,6 +625,9 @@ impl App {
                     _ => None,
                 }
             }
+            // A YAML or JSON file dropped on the window opens in the
+            // dialog that creates resources.
+            iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
             _ => None,
         }));
         if self.custom_title_bar {
@@ -736,6 +756,12 @@ impl App {
         if self.confirm_withheld(&message) {
             return Task::none();
         }
+        // Unsaved changes to a Secret's values are asked about before
+        // anything takes the side panel off the Secret.
+        let message = match self.keep_secret_edit(message) {
+            Ok(message) => message,
+            Err(task) => return task,
+        };
         let task = self.handle(message);
         let task = match self.sync_protection() {
             Some(focus) => Task::batch([task, focus]),
@@ -782,10 +808,57 @@ impl App {
             Message::Browse(id, Action::Ask(AskEvent::Confirm))
             | Message::Helm(id, crate::helm::Event::Confirm)
             | Message::Argo(id, crate::argo::Event::Confirm)
-            | Message::Automations(id, crate::automations::Event::Confirm) => *id,
+            | Message::Automations(id, crate::automations::Event::Confirm)
+            | Message::Create(id, crate::create::Event::Confirm) => *id,
             _ => return false,
         };
         self.tab(id).is_some_and(ClusterTab::name_missing)
+    }
+
+    /// Stand between a message and the edit of a Secret's values it
+    /// would end: selecting another object, closing the panel, going to
+    /// another view. With unsaved changes the message waits for the
+    /// answer to a question (`Err`: nothing more to do now); without, the
+    /// edit simply ends and the message goes on. The answer Discard
+    /// drops the changes and lets what waited go ahead.
+    fn keep_secret_edit(&mut self, message: Message) -> Result<Message, Task<Message>> {
+        use crate::browser::{Ask, AskEvent};
+        let id = match &message {
+            Message::Browse(id, Action::Ask(AskEvent::Confirm)) => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) else { return Ok(message) };
+                if !matches!(tab.browser.ask, Some(Ask::DiscardSecret { .. })) {
+                    return Ok(message);
+                }
+                tab.browser.ask = None;
+                tab.browser.drop_secret_edit();
+                return Err(match tab.after_discard.take() {
+                    Some(waited) => self.update(*waited),
+                    None => Task::none(),
+                });
+            }
+            Message::SelectRow(id, _)
+            | Message::CloseDetail(id)
+            | Message::OpenKind(id, ..)
+            | Message::SelectSection(id, _)
+            | Message::Reveal(id, ..)
+            | Message::OpenObject(id, ..) => *id,
+            _ => return Ok(message),
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Ok(message) };
+        match tab.browser.secret_unsaved().map(str::to_string) {
+            Some(name) => {
+                tab.browser.ask = Some(Ask::DiscardSecret { name });
+                tab.after_discard = Some(Box::new(message));
+                Err(Task::none())
+            }
+            None => {
+                // Nothing to lose: the edit ends and the panel is free.
+                if tab.browser.secret_editing() {
+                    tab.browser.drop_secret_edit();
+                }
+                Ok(message)
+            }
+        }
     }
 
     /// Keep every open cluster as careful as the settings say: its pages
@@ -804,6 +877,9 @@ impl App {
                     // questions, and the shells of the dock.
                     tab.browser.ask = None;
                     tab.automations.ask = None;
+                    if let Some(create) = &mut tab.create {
+                        create.ask = None;
+                    }
                     if let Some(helm) = &mut tab.helm {
                         helm.ask = None;
                     }
@@ -826,8 +902,16 @@ impl App {
             if let Some(helm) = tab.helm.as_mut().filter(|helm| helm.protect != protect) {
                 helm.protect.clone_from(&protect);
             }
+            if let Some(create) = tab.create.as_mut().filter(|create| create.protect != protect) {
+                create.protect.clone_from(&protect);
+            }
             if let Some(argo) = tab.argo.as_mut().filter(|argo| argo.protect != protect) {
                 argo.protect.clone_from(&protect);
+            }
+            // What waited for the answer about a Secret's changes goes
+            // with the question.
+            if !matches!(tab.browser.ask, Some(crate::browser::Ask::DiscardSecret { .. })) {
+                tab.after_discard = None;
             }
             let naming = tab.name_wanted().is_some();
             if !naming {
@@ -886,6 +970,9 @@ impl App {
             | Message::EditLoaded(..)
             | Message::SchemaLoaded(..)
             | Message::Applied(..)
+            | Message::SecretLoaded(..)
+            | Message::SecretSaved(..)
+            | Message::Create(_, crate::create::Event::Sent(..) | crate::create::Event::Read(..))
             | Message::CatalogLoaded(_)
             | Message::SettingsSaved(_)
             | Message::WindowResized
@@ -1354,6 +1441,23 @@ impl App {
                 let effect = tab.browser.applied(&kind, &key, dry_run, result.map_err(|err| err.to_string()), self.now);
                 self.run(id, effect)
             }
+            Message::SecretLoaded(id, connection, kind, key, result) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                tab.browser.secret_loaded(&kind, &key, result.map_err(|err| err.to_string()));
+                Task::none()
+            }
+            Message::SecretSaved(id, connection, kind, key, result) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
+                    return Task::none();
+                };
+                tab.browser.secret_saved(&kind, &key, result, self.now);
+                Task::none()
+            }
+            Message::OpenCreate => self.open_create(),
+            Message::FileDropped(path) => self.file_dropped(path),
+            Message::Create(id, event) => self.update_create(id, event),
             Message::Operated(id, connection, operation, outcomes) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.operated(operation, &outcomes, self.now);
@@ -1627,6 +1731,11 @@ impl App {
         }
         self.window_open = false;
         trace::mark("window closed, staying in the tray");
+        // What a Secret showed is hidden again: the window comes back
+        // whenever, to whoever.
+        for tab in &mut self.tabs {
+            tab.browser.hide_secret_values();
+        }
         // Nothing floats over a window that is not there.
         self.menu = None;
         self.rail_menu = None;
@@ -1695,6 +1804,8 @@ impl App {
             view_ask: None,
             prometheus: Prometheus::Unknown,
             gate,
+            create: None,
+            after_discard: None,
             typed: String::new(),
             naming: false,
             history_asked: 0,
@@ -2399,6 +2510,7 @@ impl App {
             Effect::FocusPicker => return operation::focus(picker::SEARCH_ID),
             Effect::FocusFilter => return operation::focus(crate::browser_view::FILTER_ID),
             Effect::FocusEditor => return operation::focus(plancia_ui::code::EDITOR_ID),
+            Effect::Focus(widget) => return operation::focus(widget),
             Effect::Editor(effect) => {
                 let editor = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.browser.editor());
                 return editor.map_or_else(Task::none, |editor| editor.task(effect));
@@ -2448,12 +2560,30 @@ impl App {
             | Effect::FocusPicker
             | Effect::FocusScale
             | Effect::FocusEditor
+            | Effect::Focus(_)
             | Effect::Editor(_)
             | Effect::OpenLogs(..)
             | Effect::OpenShell(..)
             | Effect::Pin(..)
             | Effect::View(_)
             | Effect::FocusFilter => Task::none(),
+            Effect::FetchSecret(kind, key) => Task::perform(
+                async move {
+                    let object = session.fetch(&kind, &key).await.map(Arc::new);
+                    (kind, key, object)
+                },
+                move |(kind, key, object)| Message::SecretLoaded(id, connection, kind, key, object),
+            ),
+            // The patch holds the values: it goes to the server and
+            // nowhere else.
+            Effect::SaveSecret(kind, key, sealed) => Task::perform(
+                async move {
+                    let action = format!("save Secret {key}");
+                    let saved = session.patch(&kind, &key, sealed.patch(), &action).await.map(Arc::new);
+                    (kind, key, saved)
+                },
+                move |(kind, key, saved)| Message::SecretSaved(id, connection, kind, key, saved),
+            ),
             Effect::Automate(name, targets) => {
                 self.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)))
             }

@@ -395,6 +395,24 @@ pub fn field(theme: &Theme, invalid: bool) -> impl Fn(&iced::Theme, text_input::
     }
 }
 
+/// A text field of several lines: the look of [`field`] on a text editor.
+pub fn text_area(theme: &Theme) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style + '_ {
+    move |_, status| {
+        let (line, width) = match status {
+            text_editor::Status::Focused { .. } => (T::FocusRing, crate::space::FOCUS_RING_WIDTH),
+            text_editor::Status::Hovered => (T::TextMuted, 1.0),
+            text_editor::Status::Active | text_editor::Status::Disabled => (T::BorderStrong, 1.0),
+        };
+        text_editor::Style {
+            background: theme.color(T::Bg).into(),
+            border: Border { color: theme.color(line), width, radius: RADIUS_MD.into() },
+            placeholder: theme.color(T::TextMuted),
+            value: theme.color(T::Text),
+            selection: theme.color(T::Selection),
+        }
+    }
+}
+
 /// A drop-down for choosing one of a few options.
 pub fn select(theme: &Theme) -> impl Fn(&iced::Theme, pick_list::Status) -> pick_list::Style + '_ {
     move |_, status| {

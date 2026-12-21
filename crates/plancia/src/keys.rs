@@ -56,6 +56,8 @@ pub enum Command {
     ViewsMenu,
     /// Open the command palette, or close it.
     Palette,
+    /// Open the dialog that creates resources from a template or a file.
+    CreateResource,
     /// Reserved: the filter field belongs to the resource views.
     FocusFilter,
     /// Reserved: the YAML view folds the block at the caret.
@@ -119,6 +121,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Command::Palette,
         "Ctrl+K",
         "Open the command palette: go to a view, a cluster or a namespace, or run a command",
+    ),
+    shortcut(
+        Command::CreateResource,
+        "Ctrl+N",
+        "Create resources in the open cluster, from a template or a YAML file (a file can also be dropped on the window)",
     ),
     shortcut(Command::ShortcutsHelp, "Ctrl+/", "Show this list of keyboard shortcuts"),
     reserved(Command::FocusFilter, "Ctrl+F", "Filter the list (also /)"),
@@ -205,6 +212,7 @@ pub fn command_of(key: &Key, modifiers: Modifiers) -> Option<Command> {
             "b" | "B" if !modifiers.shift() => Some(Command::ToggleSidebar),
             "b" | "B" => Some(Command::ViewsMenu),
             "n" | "N" if modifiers.shift() => Some(Command::NamespaceChecklist),
+            "n" | "N" => Some(Command::CreateResource),
             "[" | "{" if modifiers.shift() => Some(Command::FoldYaml),
             "]" | "}" if modifiers.shift() => Some(Command::UnfoldYaml),
             "," => Some(Command::Settings),
@@ -252,6 +260,7 @@ mod tests {
         assert_eq!(press("b", ctrl), Some(Command::ToggleSidebar));
         assert_eq!(press("N", ctrl | Modifiers::SHIFT), Some(Command::NamespaceChecklist));
         assert_eq!(press("B", ctrl | Modifiers::SHIFT), Some(Command::ViewsMenu));
+        assert_eq!(press("n", ctrl), Some(Command::CreateResource));
         assert_eq!(press(",", ctrl), Some(Command::Settings));
         assert_eq!(press("q", ctrl), Some(Command::Quit));
         assert_eq!(press("k", ctrl), Some(Command::Palette));
@@ -279,7 +288,7 @@ mod tests {
     #[test]
     fn plain_letters_and_the_slash_are_never_shortcuts() {
         // L, S, E and / belong to the table, tree and side panel.
-        for c in ["l", "s", "e", "/", "b", "1", "q", "w", "L", "S", "E", "0", "=", "+", "-"] {
+        for c in ["l", "s", "e", "/", "b", "1", "q", "w", "n", "N", "L", "S", "E", "0", "=", "+", "-"] {
             assert_eq!(press(c, Modifiers::empty()), None, "{c}");
             assert_eq!(press(c, Modifiers::SHIFT), None, "Shift+{c}");
         }

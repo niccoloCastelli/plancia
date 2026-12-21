@@ -31,6 +31,7 @@ use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
 mod columns;
+mod create;
 mod ecosystem;
 mod fleet;
 mod forwards;
@@ -38,6 +39,7 @@ mod kept;
 mod logs;
 mod palette;
 mod protect;
+mod secret;
 mod tray;
 
 fn fixture(name: &str) -> PathBuf {
@@ -926,6 +928,7 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::FocusPicker
         | Effect::FocusScale
         | Effect::FocusEditor
+        | Effect::Focus(_)
         | Effect::Editor(_)
         | Effect::Forward(..)
         | Effect::OpenLogs(..)
@@ -941,6 +944,14 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
             let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
             let _ = app.update(Message::EditLoaded(id, connection, kind.clone(), key.clone(), object));
             let _ = app.update(Message::SchemaLoaded(id, connection, kind, key, schema));
+        }
+        Effect::FetchSecret(kind, key) => {
+            let object = runtime.block_on(session.fetch(&kind, &key)).map(Arc::new);
+            let _ = app.update(Message::SecretLoaded(id, connection, kind, key, object));
+        }
+        Effect::SaveSecret(kind, key, sealed) => {
+            let saved = runtime.block_on(session.patch(&kind, &key, sealed.patch(), "save Secret")).map(Arc::new);
+            let _ = app.update(Message::SecretSaved(id, connection, kind, key, saved));
         }
         Effect::ApplyYaml(kind, key, text, dry_run) => {
             let applied = runtime.block_on(session.apply_yaml(&kind, &key, &text, dry_run)).map(Arc::new);
@@ -3286,12 +3297,12 @@ fn yaml_is_edited_checked_and_applied_and_secrets_are_revealed() {
     // A Secret: its keys show, its values only when revealed.
     open_kind(&runtime, &mut app, id, Section::Config, "secrets");
     select_row(&runtime, &mut app, id, 0);
-    shows(&app, &["Data", "password", "Reveal values"]);
+    shows(&app, &["Data", "password", crate::secret_view::SHOW_ALL]);
     let entry = |app: &App| app.tab(id).unwrap().browser.detail.as_ref().unwrap().data[0].value.text();
     assert_eq!(entry(&app).trim_end(), "secret", "decoded from base64");
-    hides(&app, &["Hide values"]);
+    hides(&app, &[crate::secret_view::HIDE_ALL]);
     let _ = app.update(Message::Browse(id, Action::Reveal(true)));
-    shows(&app, &["Hide values"]);
+    shows(&app, &[crate::secret_view::HIDE_ALL]);
     let section = app.tab(id).unwrap().section;
     let copied = app.tabs[0].browser.act(section, Action::CopyData(0), Vec::new(), 0);
     assert_eq!(copied, Effect::Copy("secret".into()));

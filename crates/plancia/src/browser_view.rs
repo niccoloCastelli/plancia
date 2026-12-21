@@ -460,6 +460,17 @@ impl App {
         }
         let right = right
             .push(container(search).width(field))
+            // Nothing is created in a read-only cluster: the button says why.
+            .push(match tab.browser.protect.read_only {
+                true => widget::icon_button(t, Icon::Plus, crate::protect::READ_ONLY, None),
+                false => widget::icon_button_with_keys(
+                    t,
+                    Icon::Plus,
+                    crate::create_view::TITLE,
+                    keys::keys_of(keys::Command::CreateResource).as_deref(),
+                    Some(Message::OpenCreate),
+                ),
+            })
             .push(widget::icon_button(
                 t,
                 Icon::Columns3,
@@ -486,9 +497,9 @@ impl App {
                 SPACE_3 + 2.0 * SPACE_2 + ICON_SM + 6.0 + plancia_ui::measure::width(&label, UI, font::UI)
             })
         };
-        // The two icon buttons after the field, and on the Pods list the
-        // button before it.
-        let mut buttons = 2.0 * (SPACE_2 + CONTROL_HEIGHT);
+        // The three icon buttons after the field, and on the Pods list
+        // the button before it.
+        let mut buttons = 3.0 * (SPACE_2 + CONTROL_HEIGHT);
         if list.kind.is("", "Pod") {
             buttons += SPACE_2 + 2.0 * SPACE_3 + plancia_ui::measure::width("OOM-killed", UI, font::UI_MEDIUM);
         }
@@ -824,7 +835,7 @@ impl App {
                         t,
                         Icon::by_name("pencil").unwrap_or(Icon::Copy),
                         if read_only { crate::protect::READ_ONLY } else { "Edit the YAML" },
-                        (!panel.deleted && !read_only).then(|| edit(EditEvent::Begin)),
+                        (!panel.deleted && !read_only && panel.secret.is_none()).then(|| edit(EditEvent::Begin)),
                     ))
                     .push(widget::icon_button(
                         t,
@@ -1086,32 +1097,19 @@ impl App {
             });
             sections.insert(1, detail::section(t, "Ports", detail::fields(t, rows)));
         }
-        if !panel.data.is_empty() {
-            // The values of a Secret stay hidden until they are asked for;
-            // a copy takes the value either way.
-            let hidden = panel.is_secret() && !panel.revealed;
+        if panel.is_secret() {
+            // The values of a Secret stay hidden until they are asked
+            // for, one by one or all; they are edited decoded.
+            let read_only = self.tab(id).is_some_and(|tab| tab.browser.protect.read_only);
+            sections.insert(1, detail::section(t, "Data", self.detail_secret(id, panel, read_only)));
+        } else if !panel.data.is_empty() {
             let entries = panel.data.iter().enumerate().map(|(index, entry)| {
-                let value: Element<'a, Message> = if hidden {
-                    text("\u{2022}".repeat(8)).size(UI).color(t.color(T::TextMuted)).into()
-                } else {
-                    detail::selectable(t, &entry.value, true, move |action| {
-                        Message::Browse(id, Action::Data(index, action))
-                    })
-                };
+                let value = detail::selectable(t, &entry.value, true, move |action| {
+                    Message::Browse(id, Action::Data(index, action))
+                });
                 (entry.key.clone(), value, Some(Message::Browse(id, Action::CopyData(index))))
             });
-            let mut body = column![detail::fields(t, entries)].spacing(SPACE_2);
-            if panel.is_secret() {
-                let (label, icon) = if hidden { ("Reveal values", "eye") } else { ("Hide values", "eye-off") };
-                let _ = icon;
-                body = body.push(widget::text_button(
-                    t,
-                    label,
-                    Btn::Secondary,
-                    Some(Message::Browse(id, Action::Reveal(hidden))),
-                ));
-            }
-            sections.insert(1, detail::section(t, "Data", body));
+            sections.insert(1, detail::section(t, "Data", detail::fields(t, entries)));
         }
         if panel.state == DetailState::Ready {
             sections.push(detail::section(t, "Conditions", detail::conditions(t, conditions)));
@@ -1205,13 +1203,25 @@ impl App {
         let answer = move |event| Message::Browse(id, Action::Ask(event));
         let ring = |position| self.dialog_ring(position).then_some(position);
         Some(match tab.browser.ask.as_ref()? {
-            Ask::Confirm { ask, .. } | Ask::Apply { ask } => plancia_ui::confirm::confirm_typed(
+            Ask::Confirm { ask, .. } | Ask::Apply { ask } | Ask::SaveSecret { ask } => {
+                plancia_ui::confirm::confirm_typed(
+                    t,
+                    ask,
+                    ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+                    answer(AskEvent::Cancel),
+                    answer(AskEvent::Confirm),
+                    self.typed_name(tab),
+                )
+            }
+            Ask::DiscardSecret { name } => plancia_ui::confirm::question(
                 t,
-                ask,
+                format!("Discard the changes to Secret {name}?"),
+                crate::secret_view::DISCARD_SENTENCE,
+                crate::secret_view::DISCARD,
+                true,
                 ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
                 answer(AskEvent::Cancel),
                 answer(AskEvent::Confirm),
-                self.typed_name(tab),
             ),
             Ask::Scale { target, current, text: typed } => {
                 let field = iced::widget::text_input("Replicas", typed)

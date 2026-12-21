@@ -130,6 +130,14 @@ impl App {
                     }
                     .with_icon(named(action::DISCONNECT)),
                     MenuItem::Separator,
+                    // Off without a connected cluster, and in a read-only one.
+                    match tab.filter(|tab| tab.session.is_some() && !tab.browser.protect.read_only) {
+                        Some(_) => MenuItem::action(crate::create_view::MENU_ROW, Message::OpenCreate),
+                        None => MenuItem::disabled(crate::create_view::MENU_ROW),
+                    }
+                    .with_icon(named("plus"))
+                    .with_shortcut(keys::keys_of(Command::CreateResource)),
+                    MenuItem::Separator,
                     MenuItem::action("Reload kubeconfig", Message::ReloadCatalog).with_icon(named(action::RELOAD)),
                     favourite.with_icon(named(action::FAVOURITE)),
                 ]
@@ -329,6 +337,7 @@ impl App {
                     || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
                     || tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())
                     || tab.automations.ask.is_some()
+                    || tab.create.is_some()
             })
     }
 
@@ -499,6 +508,9 @@ impl App {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.automations_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.create_dialog(tab)) {
             layers.push(dialog);
         }
         if !self.shell.toasts.is_empty() {
@@ -939,6 +951,14 @@ impl App {
             Some("argo-ask")
         } else if self.active_tab().is_some_and(|tab| tab.automations.ask.is_some()) {
             Some("automations-ask")
+        } else if let Some(create) = self.active_tab().and_then(|tab| tab.create.as_ref()) {
+            Some(if create.ask.is_some() {
+                "create-ask"
+            } else if create.discarding {
+                "create-discard"
+            } else {
+                "create"
+            })
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
@@ -1302,6 +1322,7 @@ impl App {
             Command::ZoomOut => self.update_shell(Msg::Zoom(Zoom::Out)),
             Command::ZoomReset => self.update_shell(Msg::Zoom(Zoom::Reset)),
             Command::Palette => self.toggle_palette(),
+            Command::CreateResource => self.update(Message::OpenCreate),
             Command::ShortcutsHelp => {
                 self.shell.shortcuts = true;
                 Task::none()
@@ -1384,6 +1405,20 @@ impl App {
             let answer = |event| Message::Argo(tab.id, event);
             return Some((vec![answer(crate::argo::Event::Cancel), answer(crate::argo::Event::Confirm)], 0));
         }
+        // Create resource: its question, or Close, Validate and Apply.
+        // Focus starts on Validate, which changes nothing: Enter outside
+        // the editor never closes a text or applies it unasked.
+        if let Some(tab) = self.active_tab()
+            && let Some(create) = &tab.create
+        {
+            use crate::create::Event;
+            let answer = |event| Message::Create(tab.id, event);
+            return Some(match create.ask {
+                Some(_) => (vec![answer(Event::Cancel), answer(Event::Confirm)], 0),
+                None if create.discarding => (vec![answer(Event::Cancel), answer(Event::Discard)], 0),
+                None => (vec![answer(Event::Close), answer(Event::Validate), answer(Event::Apply)], 1),
+            });
+        }
         // A question of the Automations section: Cancel, then the action
         // where there is one.
         if let Some(tab) = self.active_tab()
@@ -1449,6 +1484,11 @@ impl App {
             }
             chrome::DialogOutcome::Activate(position) => self.run_from_keyboard(buttons[position].clone()),
             chrome::DialogOutcome::Cancel => {
+                // Create resource leaves its question, then its find
+                // bar, and keeps a text that was typed in.
+                if let Some(id) = self.active_tab().filter(|tab| tab.create.is_some()).map(|tab| tab.id) {
+                    return Some(self.update_create(id, crate::create::Event::Cancel));
+                }
                 // Escape already closes the Settings and About dialogs.
                 self.shell.shortcuts = false;
                 // As its Cancel button: the question of the settings
