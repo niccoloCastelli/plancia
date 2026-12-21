@@ -23,6 +23,7 @@ use plancia_ui::{ColorToken as T, Icon, Status, code, drawer, empty, font, input
 use crate::app::{App, ClusterTab, Message, TabId, table_id, yaml_id};
 use crate::browser::{
     Action, Api, CREATED, ChooserChoice, Detail, DetailState, DetailTab, EditEvent, EditState, FocusWant, List,
+    MoreChoice,
 };
 use crate::keys;
 use crate::section::Section;
@@ -53,6 +54,12 @@ const HEADER_FILTER_MIN: f32 = 200.0;
 /// panel open beside a list with namespaces chosen and a button of its
 /// own): it then gives up its key hint.
 const HEADER_FILTER_FLOOR: f32 = 120.0;
+
+/// The widget ids of the icon buttons of the view header, for tests.
+pub const HEADER_CREATE_ID: &str = "header-create";
+pub const HEADER_COLUMNS_ID: &str = "header-columns";
+pub const HEADER_REFRESH_ID: &str = "header-refresh";
+pub const HEADER_MORE_ID: &str = "header-more";
 
 /// The widget id of the list's text filter, which `/` and Ctrl+F focus.
 pub const FILTER_ID: &str = "list-filter";
@@ -197,6 +204,9 @@ struct HeaderFit {
     lead: f32,
     /// What is left for the filter field.
     room: f32,
+    /// How many of the header's icon buttons show; the others are rows
+    /// of More actions.
+    icons: usize,
 }
 
 /// The columns whose text is an address, a version or an image.
@@ -460,31 +470,53 @@ impl App {
             left = left
                 .push(text(count).size(MONO).font(font::MONO).wrapping(Wrapping::None).color(t.color(T::TextMuted)));
         }
-        let right = right
-            .push(container(search).width(field))
-            // Nothing is created in a read-only cluster: the button says why.
-            .push(match tab.browser.protect.read_only {
-                true => widget::icon_button(t, Icon::Plus, crate::protect::READ_ONLY, None),
-                false => widget::icon_button_with_keys(
-                    t,
-                    Icon::Plus,
-                    crate::create_view::TITLE,
-                    keys::keys_of(keys::Command::CreateResource).as_deref(),
-                    Some(Message::OpenCreate),
+        let mut right = right.push(container(search).width(field));
+        // The icon buttons that have room, each whole; the rest are rows
+        // of More actions.
+        for choice in &crate::browser::HEADER_ACTIONS[..fit.icons] {
+            let (button, name): (Element<'a, Message>, &str) = match choice {
+                // Nothing is created in a read-only cluster: the button says why.
+                MoreChoice::Create if tab.browser.protect.read_only => {
+                    (widget::icon_button(t, Icon::Plus, crate::protect::READ_ONLY, None), HEADER_CREATE_ID)
+                }
+                MoreChoice::Create => (
+                    widget::icon_button_with_keys(
+                        t,
+                        Icon::Plus,
+                        crate::create_view::TITLE,
+                        keys::keys_of(keys::Command::CreateResource).as_deref(),
+                        Some(Message::OpenCreate),
+                    ),
+                    HEADER_CREATE_ID,
                 ),
-            })
-            .push(widget::icon_button(
-                t,
-                Icon::Columns3,
-                "Choose columns",
-                Some(Message::Browse(id, Action::Chooser(tab.browser.chooser.is_none()))),
-            ))
-            .push(widget::icon_button(
-                t,
-                Icon::Refresh,
-                "Read the list again",
-                (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
-            ));
+                MoreChoice::Columns => (
+                    widget::icon_button(
+                        t,
+                        Icon::Columns3,
+                        "Choose columns",
+                        Some(Message::Browse(id, Action::Chooser(tab.browser.chooser.is_none()))),
+                    ),
+                    HEADER_COLUMNS_ID,
+                ),
+                MoreChoice::Refresh => (
+                    widget::icon_button(
+                        t,
+                        Icon::Refresh,
+                        "Read the list again",
+                        (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
+                    ),
+                    HEADER_REFRESH_ID,
+                ),
+            };
+            right = right.push(container(button).id(name));
+        }
+        let hidden = crate::browser::HEADER_ACTIONS.len() - fit.icons;
+        if hidden > 0 {
+            let open = tab.browser.more_menu.is_none().then_some(hidden);
+            let more =
+                widget::icon_button(t, Icon::Ellipsis, "More actions", Some(Message::Browse(id, Action::More(open))));
+            right = right.push(container(more).id(HEADER_MORE_ID));
+        }
         row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center).height(Length::Fill).into()
     }
 
@@ -499,24 +531,32 @@ impl App {
                 SPACE_3 + 2.0 * SPACE_2 + ICON_SM + 6.0 + plancia_ui::measure::width(&label, UI, font::UI)
             })
         };
-        // The three icon buttons after the field, and on the Pods list
-        // the button before it.
-        let mut buttons = 3.0 * (SPACE_2 + CONTROL_HEIGHT);
-        if list.kind.is("", "Pod") {
-            buttons += SPACE_2 + 2.0 * SPACE_3 + plancia_ui::measure::width("OOM-killed", UI, font::UI_MEDIUM);
-        }
-        let room = |lead: f32, compact: bool| {
-            width - lead - SPACE_3 - self.views_control_width(tab, compact) - buttons - SPACE_3
+        // The icon buttons after the field, each 28 px and whole, and on
+        // the Pods list the button before it.
+        let all = crate::browser::HEADER_ACTIONS.len();
+        let icons = |shown: usize| shown as f32 * (SPACE_2 + CONTROL_HEIGHT);
+        let pods = match list.kind.is("", "Pod") {
+            true => SPACE_2 + 2.0 * SPACE_3 + plancia_ui::measure::width("OOM-killed", UI, font::UI_MEDIUM),
+            false => 0.0,
+        };
+        let room = |lead: f32, compact: bool, buttons: usize| {
+            width - lead - SPACE_3 - self.views_control_width(tab, compact) - icons(buttons) - pods - SPACE_3
         };
         let wide = title + chip(namespaces_label(tab, list, false));
-        if room(wide, false) >= HEADER_FILTER_MIN {
-            return HeaderFit { tight: false, compact: false, lead: wide, room: room(wide, false) };
+        if room(wide, false, all) >= HEADER_FILTER_MIN {
+            return HeaderFit { tight: false, compact: false, lead: wide, room: room(wide, false, all), icons: all };
         }
-        if room(wide, true) >= HEADER_FILTER_FLOOR {
-            return HeaderFit { tight: false, compact: true, lead: wide, room: room(wide, true) };
+        if room(wide, true, all) >= HEADER_FILTER_FLOOR {
+            return HeaderFit { tight: false, compact: true, lead: wide, room: room(wide, true, all), icons: all };
         }
         let narrow = title + chip(namespaces_label(tab, list, true));
-        HeaderFit { tight: true, compact: true, lead: narrow, room: room(narrow, true) }
+        if room(narrow, true, all) >= HEADER_FILTER_FLOOR {
+            return HeaderFit { tight: true, compact: true, lead: narrow, room: room(narrow, true, all), icons: all };
+        }
+        // Still too narrow: the icon buttons go into More actions, the
+        // last first, each whole. The button of that menu takes a place.
+        let shown = (0..all - 1).rev().find(|shown| room(narrow, true, shown + 1) >= HEADER_FILTER_FLOOR).unwrap_or(0);
+        HeaderFit { tight: true, compact: true, lead: narrow, room: room(narrow, true, shown + 1), icons: shown }
     }
 
     fn list_area<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {
@@ -671,29 +711,40 @@ impl App {
                     .browser
                     .chooser_items()
                     .into_iter()
-                    .map(|item| match item {
-                        MenuItem::Action(action) => MenuItem::Action(menu::MenuAction {
-                            label: action.label,
-                            icon: action.icon,
-                            shortcut: action.shortcut,
-                            checked: action.checked,
-                            destructive: action.destructive,
-                            on_press: action.on_press.map(|choice| {
-                                Message::Browse(
-                                    id,
-                                    match choice {
-                                        ChooserChoice::Toggle(column) => Action::ToggleColumn(column),
-                                        ChooserChoice::Reset => Action::ResetColumns,
-                                    },
-                                )
-                            }),
-                        }),
-                        MenuItem::Separator => MenuItem::Separator,
+                    .map(|item| {
+                        item.with_message(|choice| {
+                            Message::Browse(
+                                id,
+                                match choice {
+                                    ChooserChoice::Toggle(column) => Action::ToggleColumn(column),
+                                    ChooserChoice::Reset => Action::ResetColumns,
+                                },
+                            )
+                        })
                     })
                     .collect();
                 let close = Message::Browse(id, Action::Chooser(false));
                 let layer = responsive(move |area| {
                     let at = iced::Point::new((area.width - MENU_WIDTH - SPACE_6).max(0.0), 0.0);
+                    menu::at(at, menu::menu(t, items.clone(), highlighted), close.clone())
+                });
+                stack![body, layer].into()
+            }
+            None => body,
+        };
+        // More actions hangs from the right end of the header, under its
+        // button.
+        let body: Element<'a, Message> = match tab.browser.more_menu {
+            Some((hidden, highlighted)) => {
+                let items: Vec<MenuItem<Message>> = tab
+                    .browser
+                    .more_items(hidden)
+                    .into_iter()
+                    .map(|item| item.with_message(|choice| Message::Browse(id, Action::MoreRun(choice))))
+                    .collect();
+                let close = Message::Browse(id, Action::More(None));
+                let layer = responsive(move |area| {
+                    let at = iced::Point::new((area.width - MENU_WIDTH).max(0.0), 0.0);
                     menu::at(at, menu::menu(t, items.clone(), highlighted), close.clone())
                 });
                 stack![body, layer].into()
@@ -722,17 +773,7 @@ impl App {
                     .browser
                     .context_items()
                     .into_iter()
-                    .map(|item| match item {
-                        MenuItem::Action(action) => MenuItem::Action(menu::MenuAction {
-                            label: action.label,
-                            icon: action.icon,
-                            shortcut: action.shortcut,
-                            checked: action.checked,
-                            destructive: action.destructive,
-                            on_press: action.on_press.map(|command| Message::Browse(id, Action::Run(command))),
-                        }),
-                        MenuItem::Separator => MenuItem::Separator,
-                    })
+                    .map(|item| item.with_message(|command| Message::Browse(id, Action::Run(command))))
                     .collect();
                 let (at, highlighted) = (context.at, context.highlighted);
                 let close = Message::Browse(id, Action::CloseContext);

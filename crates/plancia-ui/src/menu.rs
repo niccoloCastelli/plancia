@@ -45,6 +45,13 @@ pub struct MenuAction<M> {
     pub destructive: bool,
     /// `None` shows the row disabled.
     pub on_press: Option<M>,
+    /// A few words at the right in the small UI text, e.g. "All
+    /// clusters": a remark about the row, not a value and not keys.
+    pub note: Option<String>,
+    /// The row is an option whose check mark stands in the icon slot, at
+    /// the left: `Some(true)` shows it, `Some(false)` keeps the slot
+    /// empty. The row then has no icon.
+    pub option: Option<bool>,
 }
 
 /// One row of a menu.
@@ -63,6 +70,8 @@ impl<M> MenuItem<M> {
             checked: false,
             destructive: false,
             on_press,
+            note: None,
+            option: None,
         })
     }
 
@@ -98,6 +107,34 @@ impl<M> MenuItem<M> {
 
     pub fn check(self, checked: bool) -> Self {
         self.map(|action| action.checked = checked)
+    }
+
+    /// The same row with a few words at its right, in the small UI text.
+    pub fn with_note(self, note: Option<impl Into<String>>) -> Self {
+        self.map(|action| action.note = note.map(Into::into))
+    }
+
+    /// The same row as an option whose check mark stands in the icon
+    /// slot at the left, shown while it is `on`.
+    pub fn option(self, on: bool) -> Self {
+        self.map(|action| action.option = Some(on))
+    }
+
+    /// The same row with what it does turned into another message.
+    pub fn with_message<B>(self, to: impl FnOnce(M) -> B) -> MenuItem<B> {
+        match self {
+            MenuItem::Action(action) => MenuItem::Action(MenuAction {
+                label: action.label,
+                icon: action.icon,
+                shortcut: action.shortcut,
+                checked: action.checked,
+                destructive: action.destructive,
+                on_press: action.on_press.map(to),
+                note: action.note,
+                option: action.option,
+            }),
+            MenuItem::Separator => MenuItem::Separator,
+        }
     }
 
     /// The same row as a destructive command.
@@ -265,7 +302,9 @@ pub fn menu_sized<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let items: Vec<MenuItem<M>> = items.into_iter().collect();
     // Where some rows have icons, the others keep the slot.
-    let any_icon = items.iter().any(|item| matches!(item, MenuItem::Action(MenuAction { icon: Some(_), .. })));
+    let any_icon = items
+        .iter()
+        .any(|item| matches!(item, MenuItem::Action(action) if action.icon.is_some() || action.option.is_some()));
     let mut list = column![].spacing(0);
     for (index, item) in items.into_iter().enumerate() {
         list = match item {
@@ -279,6 +318,22 @@ pub fn menu_sized<'a, M: Clone + 'a>(
                 let accent = if action.destructive { T::DangerText } else { T::TextSecondary };
                 let mut content = row![].spacing(SPACE_2).height(Length::Fill).align_y(Alignment::Center);
                 match action.icon {
+                    // An option has its check mark where an icon would be.
+                    _ if action.option.is_some() => {
+                        let color = tone(T::Text);
+                        let slot: Element<'a, M> = match action.option {
+                            Some(true) => container(
+                                iced::widget::svg(Icon::Check.handle())
+                                    .width(ICON_SM)
+                                    .height(ICON_SM)
+                                    .style(move |_, _| iced::widget::svg::Style { color: Some(color) }),
+                            )
+                            .center_x(ICON_MD)
+                            .into(),
+                            _ => Space::new().width(ICON_MD).into(),
+                        };
+                        content = content.push(slot);
+                    }
                     Some(glyph) => {
                         let color = tone(accent);
                         content = content.push(
@@ -302,6 +357,10 @@ pub fn menu_sized<'a, M: Clone + 'a>(
                             .color(tone(T::TextSecondary))
                             .wrapping(Wrapping::None),
                     );
+                }
+                if let Some(note) = &action.note {
+                    content = content
+                        .push(text(note.clone()).size(UI_SMALL).color(tone(T::TextSecondary)).wrapping(Wrapping::None));
                 }
                 if action.checked {
                     let color = tone(T::Text);

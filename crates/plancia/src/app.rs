@@ -2666,6 +2666,7 @@ impl App {
                 return self.update_pins(id, crate::pins::Event::Set(pins, pinned));
             }
             Effect::View(choice) => return self.update_views(id, crate::views::Event::Choose(choice)),
+            Effect::Create => return self.update(Message::OpenCreate),
             other => other,
         };
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return Task::none() };
@@ -2684,6 +2685,7 @@ impl App {
             | Effect::OpenShell(..)
             | Effect::Pin(..)
             | Effect::View(_)
+            | Effect::Create
             | Effect::FocusFilter => Task::none(),
             Effect::CheckAccess(namespace, name) => {
                 let subject = plancia_core::access::Subject::ServiceAccount { namespace, name };

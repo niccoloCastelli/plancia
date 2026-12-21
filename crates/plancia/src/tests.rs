@@ -948,6 +948,7 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::OpenShell(..)
         | Effect::Pin(..)
         | Effect::View(_)
+        | Effect::Create
         | Effect::FocusFilter => {}
         Effect::Automate(name, targets) => {
             let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)));

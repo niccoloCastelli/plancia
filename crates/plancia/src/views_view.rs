@@ -6,7 +6,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, row, text, text_input};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::Pin;
-use plancia_ui::menu::{self, MenuItem};
+use plancia_ui::menu::MenuItem;
 use plancia_ui::nav::{NavChild, NavGroup, NavLeaf};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Btn};
@@ -46,21 +46,28 @@ pub const MISSING: &str = "missing";
 
 /// A menu's rows with what each does turned into a message.
 pub fn map_items<A, B>(items: Vec<MenuItem<A>>, to: impl Fn(A) -> B) -> Vec<MenuItem<B>> {
-    items
-        .into_iter()
-        .map(|item| match item {
-            MenuItem::Action(action) => MenuItem::Action(menu::MenuAction {
-                label: action.label,
-                icon: action.icon,
-                shortcut: action.shortcut,
-                checked: action.checked,
-                destructive: action.destructive,
-                on_press: action.on_press.map(&to),
-            }),
-            MenuItem::Separator => MenuItem::Separator,
-        })
-        .collect()
+    items.into_iter().map(|item| item.with_message(&to)).collect()
 }
+
+/// A dialog of the views and the pins, as the app's questions are: a
+/// title, the body with its buttons at the right of its last row, and
+/// no close button in a header. Escape, or a press beside it, cancels.
+fn question<'a>(
+    t: &'a plancia_ui::Theme,
+    title: String,
+    body: impl Into<Element<'a, Message>>,
+    on_cancel: Message,
+) -> Element<'a, Message> {
+    use iced::widget::{container, mouse_area, opaque};
+    let content = column![widget::heading(t, title), body.into()].spacing(SPACE_3);
+    let dialog = container(content).width(DIALOG_WIDTH).padding(20).style(style::dialog(t));
+    // The ground takes every press; one beside the dialog cancels.
+    let ground = mouse_area(container(opaque(dialog)).center(Length::Fill).style(style::scrim(t))).on_press(on_cancel);
+    opaque(ground)
+}
+
+/// The width of those dialogs: that of the app's questions.
+const DIALOG_WIDTH: f32 = plancia_ui::confirm::WIDTH;
 
 /// The icon of a pinned object.
 fn pin_icon(entry: &pins::Entry) -> Option<Icon> {
@@ -220,10 +227,11 @@ impl App {
             None => crate::icons::views(),
         };
         let reference = ViewRef { global, kind: view.kind.clone(), name: view.name.clone() };
+        let twin = tab.browser.views.iter().filter(|(_, other)| other.name == view.name).count() > 1;
         // Until the cluster says what it serves, no view is taken for
         // one it cannot show.
         let unserved = kind.is_none() && tab.browser.catalog().is_some();
-        let mut tip = vec![words.clone()];
+        let mut tip = vec![view.name.clone(), words.clone()];
         match view.namespaces.as_slice() {
             [] => {}
             [only] => tip.push(format!("namespace {only}")),
@@ -239,7 +247,9 @@ impl App {
             tip.push("this cluster does not serve the kind".to_string());
         }
         NavLeaf::new(view.name.clone(), icon, false, Message::Views(tab.id, Event::Apply(reference)))
-            .with_detail(Some(words))
+            // The icon says the kind; the word is only for telling two
+            // views of the same name apart.
+            .with_detail(twin.then_some(words))
             .dimmed(unserved)
             .with_tip(tip.join(", "))
     }
@@ -323,7 +333,7 @@ impl App {
                     };
                     let open = Message::Pins(tab.id, pins::Event::Open(entry.pin.clone()));
                     items.push(
-                        MenuItem::action(entry.pin.name.clone(), open).with_icon(pin_icon(entry)).with_shortcut(place),
+                        MenuItem::action(entry.pin.name.clone(), open).with_icon(pin_icon(entry)).with_note(place),
                     );
                 }
                 items
@@ -332,9 +342,7 @@ impl App {
                 let mut items = vec![MenuItem::disabled(SAVED_VIEWS), MenuItem::Separator];
                 for (global, view) in &tab.browser.views {
                     let leaf = self.view_leaf(tab, *global, view);
-                    items.push(
-                        MenuItem::action(leaf.label, leaf.on_press).with_icon(leaf.icon).with_shortcut(leaf.detail),
-                    );
+                    items.push(MenuItem::action(leaf.label, leaf.on_press).with_icon(leaf.icon).with_note(leaf.detail));
                 }
                 items
             }
@@ -432,7 +440,7 @@ impl App {
             }
         };
         let close = send(Event::Cancel);
-        Some(chrome::modal(t, chrome::dialog(t, title, 460.0, form::body(sections), close.clone()), close))
+        Some(question(t, title, form::body(sections), close))
     }
 
     /// The question about a pin whose object is gone: keep the pin, or
@@ -460,7 +468,7 @@ impl App {
         ]
         .spacing(SPACE_4);
         let title = format!("Unpin {}?", pin.name);
-        Some(chrome::modal(t, chrome::dialog(t, title, 460.0, body, keep.clone()), keep))
+        Some(question(t, title, body, keep))
     }
 
     /// Whether a release of Helm is pinned in a cluster.

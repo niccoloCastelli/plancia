@@ -661,3 +661,149 @@ fn many_pins_wait_behind_one_row_and_a_long_view_name_is_cut() {
     shows(&app, &["Everything that restart\u{2026}"]);
     assert_eq!(browser(&app, id).applied_view().unwrap().0.name, long);
 }
+
+/// The header of a list beside the side panel, where the page is at its
+/// narrowest: nothing in it is squashed. An icon button is whole, 28 px
+/// wide, or it is a row of More actions.
+#[test]
+fn the_icon_buttons_of_a_narrow_view_header_are_whole_or_in_more_actions() {
+    use crate::browser::MoreChoice;
+    use crate::browser_view::{HEADER_COLUMNS_ID, HEADER_CREATE_ID, HEADER_MORE_ID, HEADER_REFRESH_ID};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, id) = started(&runtime, &server, Settings::default());
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    let ids = [HEADER_CREATE_ID, HEADER_COLUMNS_ID, HEADER_REFRESH_ID, HEADER_MORE_ID];
+    let settings = || iced::Settings {
+        fonts: font::files().map(Cow::Borrowed).collect(),
+        default_font: font::UI,
+        ..iced::Settings::default()
+    };
+    // What shows of the four buttons at a window width, each checked for
+    // its size and for staying left of the side panel.
+    let shown = |app: &App, window: f32| -> Vec<&'static str> {
+        let mut ui = Simulator::with_size(settings(), Size::new(window, 800.0), app.view());
+        // Where the panel pushes the list, the header ends before it; on
+        // a page too narrow for both the panel lies over the list.
+        use plancia_ui::space::{BORDER_WIDTH, CLUSTER_BAR_WIDTH};
+        let page = window - CLUSTER_BAR_WIDTH - app.sidebar_width() - 2.0 * BORDER_WIDTH;
+        let (panel, pushes) = crate::browser_view::panel_layout(&app.drawer, page);
+        let edge = match app.tab(id).unwrap().browser.detail.is_some() && pushes {
+            true => window - panel,
+            false => window,
+        };
+        ids.into_iter()
+            .filter(|name| match ui.find(iced::widget::Id::new(name)) {
+                Ok(found) => {
+                    let bounds = found.bounds();
+                    assert_eq!(bounds.width, 28.0, "{name} at {window}: an icon button is 28 px wide or not there");
+                    assert!(
+                        bounds.x + bounds.width <= edge,
+                        "{name} at {window} ends at {} past {edge}",
+                        bounds.x + 28.0
+                    );
+                    true
+                }
+                Err(_) => false,
+            })
+            .collect()
+    };
+    // A wide page has the three buttons and no menu.
+    assert_eq!(shown(&app, 1200.0), [HEADER_CREATE_ID, HEADER_COLUMNS_ID, HEADER_REFRESH_ID]);
+
+    // With namespaces chosen and the side panel open, at every width
+    // from a small window up, each button is whole or gone.
+    choose(&mut app, id, &["shop", "other"]);
+    pump_live(&runtime, &mut app, id);
+    select_row(&runtime, &mut app, id, 0);
+    for window in [900.0_f32, 1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1600.0] {
+        let buttons = shown(&app, window);
+        assert!(!buttons.is_empty(), "at {window} the actions are reachable");
+        let whole = buttons.iter().filter(|name| **name != HEADER_MORE_ID).count();
+        assert_eq!(buttons.contains(&HEADER_MORE_ID), whole < 3, "at {window}: {buttons:?}");
+    }
+    // At 1200 the page has no room for the three: More actions holds them.
+    let narrow = shown(&app, 1200.0);
+    assert!(narrow.contains(&HEADER_MORE_ID), "{narrow:?}");
+    let hidden = 3 - narrow.iter().filter(|name| **name != HEADER_MORE_ID).count();
+
+    // Its rows do what the buttons do, by pointer or keyboard.
+    let _ = app.update(Message::Browse(id, Action::More(Some(hidden))));
+    let labels: Vec<String> =
+        browser(&app, id).more_items(hidden).iter().filter_map(|item| item.label().map(str::to_string)).collect();
+    assert_eq!(labels.last().map(String::as_str), Some("Read the list again"), "the last button gave way first");
+    shows(&app, &["Read the list again"]);
+    key(&mut app, Named::End);
+    key(&mut app, Named::Enter);
+    assert_eq!(browser(&app, id).more_menu, None);
+    assert!(list(&app, id).is_refreshing());
+    let _ = app.update(Message::Browse(id, Action::More(Some(3))));
+    let _ = app.update(Message::Browse(id, Action::MoreRun(MoreChoice::Columns)));
+    assert_eq!(browser(&app, id).chooser, Some(None));
+    let _ = app.update(Message::Browse(id, Action::Chooser(false)));
+    let _ = app.update(Message::Browse(id, Action::MoreRun(MoreChoice::Create)));
+    assert!(app.tab(id).unwrap().create.is_some(), "Create resource opens from the menu");
+}
+
+/// More pictures for looking at, in both themes: the compact control
+/// with its dot, Replace view, the menu with no view applied, the two
+/// groups closed, and the row that holds the pins past the eighth.
+#[test]
+fn the_other_states_of_views_and_pins_render_in_both_themes() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let source = server.kubeconfig();
+    let mut settings = Settings::default();
+    for at in 0..11 {
+        let pin = Pin::new("", "v1", "ConfigMap", Some("shop"), &format!("settings-{at:02}"));
+        settings.pin(&source, fake_apiserver::CONTEXT, pin);
+    }
+    settings.pin(&source, fake_apiserver::CONTEXT, pin_web());
+    let view = |name: &str, kind: &str| SavedView { name: name.into(), kind: kind.into(), ..SavedView::default() };
+    settings.save_view(Some((&source, fake_apiserver::CONTEXT)), view("Crashing in shop", "pods"));
+    settings.save_view(Some((&source, fake_apiserver::CONTEXT)), view("Everything", "pods"));
+    settings.save_view(None, view("Everything", "deployments.apps"));
+    for key in [crate::views_view::PINNED_KEY, crate::views_view::VIEWS_KEY] {
+        settings.set_sidebar_open(key, true);
+    }
+    let (mut app, id) = started(&runtime, &server, settings);
+    open_kind(&runtime, &mut app, id, Section::Workloads, "pods");
+    pump(&runtime, &mut app, id, "the pins", |app| {
+        app.tab(id).unwrap().pins.entries.iter().all(|entry| entry.standing != Standing::Unknown)
+    });
+    for (theme, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let _ = app.update(Message::SetAppearance(appearance));
+        // No view applied: what acts on one is disabled. Eight pins and
+        // "4 more"; two views called Everything say their kinds.
+        views(&mut app, id, Event::Menu(true));
+        picture(&app, &format!("kept-{theme}-unapplied"));
+        views(&mut app, id, Event::Menu(false));
+        // Saving under a name the kind has: Replace view.
+        choose_row(&mut app, id, ViewChoice::SaveAs);
+        views(&mut app, id, Event::Name("Everything".into()));
+        picture(&app, &format!("kept-{theme}-replace"));
+        views(&mut app, id, Event::Cancel);
+        // Beside the side panel, a view applied and then changed: the
+        // compact control with its dot, and More actions open.
+        views(&mut app, id, Event::Apply(here("Crashing in shop")));
+        pump_live(&runtime, &mut app, id);
+        choose(&mut app, id, &["shop"]);
+        pump_live(&runtime, &mut app, id);
+        select_row(&runtime, &mut app, id, 0);
+        picture(&app, &format!("kept-{theme}-compact-modified"));
+        let _ = app.update(Message::Browse(id, Action::More(Some(3))));
+        picture(&app, &format!("kept-{theme}-more-actions"));
+        let _ = app.update(Message::Browse(id, Action::More(None)));
+        let _ = app.update(Message::CloseDetail(id));
+        // The two groups closed.
+        for key in [crate::views_view::PINNED_KEY, crate::views_view::VIEWS_KEY] {
+            let _ = app.update(Message::Shell(Msg::ToggleSubgroup(key.to_string())));
+        }
+        picture(&app, &format!("kept-{theme}-groups-closed"));
+        for key in [crate::views_view::PINNED_KEY, crate::views_view::VIEWS_KEY] {
+            let _ = app.update(Message::Shell(Msg::ToggleSubgroup(key.to_string())));
+        }
+        choose(&mut app, id, &[]);
+        pump_live(&runtime, &mut app, id);
+    }
+}

@@ -516,6 +516,19 @@ pub enum ViewChoice {
     Delete,
 }
 
+/// What a row of the More actions menu of the view header does: one of
+/// the header's icon buttons that the page had no room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoreChoice {
+    Create,
+    Columns,
+    Refresh,
+}
+
+/// The buttons of the view header that can move into More actions, in
+/// the order they stand; the last gives way first.
+pub const HEADER_ACTIONS: [MoreChoice; 3] = [MoreChoice::Create, MoreChoice::Columns, MoreChoice::Refresh];
+
 /// The rows of the views menu that do not name a view.
 pub const SAVE_VIEW_AS: &str = "Save as new view\u{2026}";
 pub const SAVE_VIEW: &str = "Save changes";
@@ -1297,6 +1310,8 @@ pub enum Effect {
     Pin(Vec<Target>, bool),
     /// A row of the views menu was chosen with the keyboard.
     View(ViewChoice),
+    /// Open the dialog that creates resources.
+    Create,
 }
 
 /// Something the user did in the browser of a cluster tab, beyond what
@@ -1399,6 +1414,11 @@ pub enum Action {
     /// Pin the object in the side panel to the left menu, or take its
     /// pin off.
     Pin,
+    /// Open the More actions menu of the view header, which holds this
+    /// many of the header's buttons, or close it.
+    More(Option<usize>),
+    /// A row of that menu was chosen.
+    MoreRun(MoreChoice),
 }
 
 #[derive(Debug)]
@@ -1465,6 +1485,10 @@ pub struct Browser {
     pub views: Vec<(bool, plancia_core::SavedView)>,
     /// The views menu while it is open: the row the keyboard is on.
     pub views_menu: Option<Option<usize>>,
+    /// The More actions menu of the view header while it is open: how
+    /// many of the header's buttons it holds, and the row the keyboard
+    /// is on.
+    pub more_menu: Option<(usize, Option<usize>)>,
     /// The view the list on screen was arranged by.
     pub applied: Option<ViewRef>,
     /// What the list of this kind is to be sorted by as soon as it
@@ -1506,6 +1530,7 @@ impl Default for Browser {
             printer: HashMap::new(),
             views: Vec::new(),
             views_menu: None,
+            more_menu: None,
             applied: None,
             view_sort: None,
             pins: Vec::new(),
@@ -1544,6 +1569,7 @@ impl Browser {
         self.ask = None;
         self.chooser = None;
         self.views_menu = None;
+        self.more_menu = None;
         self.opening = None;
     }
 
@@ -1701,9 +1727,11 @@ impl Browser {
         let mut items: Vec<MenuItem<ViewChoice>> = self
             .views_here()
             .map(|(view, _)| {
-                let checked = self.applied.as_ref() == Some(&view);
+                // The applied one has its check in the icon slot, where
+                // "In every cluster" has its own.
+                let applied = self.applied.as_ref() == Some(&view);
                 let everywhere = view.global.then_some(EVERY_CLUSTER);
-                MenuItem::checked(view.name.clone(), checked, ViewChoice::Apply(view)).with_shortcut(everywhere)
+                MenuItem::action(view.name.clone(), ViewChoice::Apply(view)).option(applied).with_note(everywhere)
             })
             .collect();
         if items.is_empty() {
@@ -1722,11 +1750,58 @@ impl Browser {
         items.push(when(self.view_modified(existing), SAVE_VIEW, ViewChoice::Update).with_icon(Some(Icon::Save)));
         items.push(MenuItem::action(SAVE_VIEW_AS, ViewChoice::SaveAs).with_icon(Some(Icon::Plus)));
         items.push(when(applied.is_some(), RENAME_VIEW, ViewChoice::Rename).with_icon(Some(Icon::Pencil)));
-        items.push(when(applied.is_some(), VIEW_EVERYWHERE, ViewChoice::Global(!global)).check(global));
+        items.push(when(applied.is_some(), VIEW_EVERYWHERE, ViewChoice::Global(!global)).option(global));
         items.push(MenuItem::Separator);
         items
             .push(when(applied.is_some(), DELETE_VIEW, ViewChoice::Delete).with_icon(Some(Icon::Trash2)).destructive());
         items
+    }
+
+    /// The rows of the More actions menu: the last `hidden` buttons of
+    /// the view header, in the order they stand there.
+    pub fn more_items(&self, hidden: usize) -> Vec<plancia_ui::menu::MenuItem<MoreChoice>> {
+        use plancia_ui::Icon;
+        use plancia_ui::menu::MenuItem;
+        let refreshing = self.list.as_ref().is_some_and(List::is_refreshing);
+        HEADER_ACTIONS[HEADER_ACTIONS.len().saturating_sub(hidden)..]
+            .iter()
+            .map(|choice| {
+                let (label, icon, enabled) = match choice {
+                    // Nothing is created in a read-only cluster.
+                    MoreChoice::Create => (crate::create_view::TITLE, Icon::Plus, !self.protect.read_only),
+                    MoreChoice::Columns => ("Choose columns", Icon::Columns3, true),
+                    MoreChoice::Refresh => ("Read the list again", Icon::Refresh, !refreshing),
+                };
+                match enabled {
+                    true => MenuItem::action(label, *choice),
+                    false => MenuItem::disabled(label),
+                }
+                .with_icon(Some(icon))
+            })
+            .collect()
+    }
+
+    /// A row of the More actions menu was chosen: do what its button
+    /// of the view header does.
+    fn run_more(&mut self, choice: MoreChoice) -> Effect {
+        self.more_menu = None;
+        match choice {
+            MoreChoice::Create if self.protect.read_only => Effect::None,
+            MoreChoice::Create => Effect::Create,
+            MoreChoice::Columns => {
+                self.chooser = Some(None);
+                Effect::None
+            }
+            MoreChoice::Refresh => {
+                if let (Some(store), Some(list)) = (&self.store, &mut self.list) {
+                    for query in &list.scope.queries {
+                        store.refresh(query);
+                    }
+                    list.refreshing = list.scope.queries.len();
+                }
+                Effect::None
+            }
+        }
     }
 
     /// Whether this object is pinned to the left menu.
@@ -2076,6 +2151,12 @@ impl Browser {
                 Effect::None
             }
             Action::Copy(text) => self.copy(&text.clone(), text, now),
+            Action::More(hidden) => {
+                self.close_popups();
+                self.more_menu = hidden.map(|hidden| (hidden, None));
+                Effect::None
+            }
+            Action::MoreRun(choice) => self.run_more(choice),
             Action::Pin => match &self.detail {
                 Some(detail) => {
                     let pinned = self.is_pinned(&detail.kind, &detail.key);
@@ -3176,6 +3257,30 @@ impl Browser {
             self.picker.update(event, &self.namespace_names, &mut self.namespaces);
             return Effect::None;
         }
+        if let Some((hidden, highlighted)) = self.more_menu {
+            use plancia_ui::menu::{MenuKey, MenuOutcome, handle_key};
+            let menu_key = match key.as_ref() {
+                Key::Named(Named::ArrowDown) => MenuKey::Down,
+                Key::Named(Named::ArrowUp) => MenuKey::Up,
+                Key::Named(Named::Home) => MenuKey::Home,
+                Key::Named(Named::End) => MenuKey::End,
+                Key::Named(Named::Enter) => MenuKey::Enter,
+                Key::Named(Named::Escape) => MenuKey::Escape,
+                _ => return Effect::None,
+            };
+            let mut highlighted = highlighted;
+            return match handle_key(&mut highlighted, &self.more_items(hidden), menu_key) {
+                MenuOutcome::Moved => {
+                    self.more_menu = Some((hidden, highlighted));
+                    Effect::None
+                }
+                MenuOutcome::Run(choice) => self.run_more(choice),
+                MenuOutcome::Close => {
+                    self.more_menu = None;
+                    Effect::None
+                }
+            };
+        }
         if let Some(highlighted) = self.views_menu {
             use plancia_ui::menu::{MenuKey, MenuOutcome, handle_key};
             let menu_key = match key.as_ref() {
@@ -3293,7 +3398,11 @@ impl Browser {
     /// Whether a pop-up of the view is open: the namespace list, the
     /// column chooser or the menu of a row. It has the keys while it is.
     pub fn popup_open(&self) -> bool {
-        self.picker.open || self.chooser.is_some() || self.context.is_some() || self.views_menu.is_some()
+        self.picker.open
+            || self.chooser.is_some()
+            || self.context.is_some()
+            || self.views_menu.is_some()
+            || self.more_menu.is_some()
     }
 
     /// Close every pop-up of the view, e.g. before a shortcut of the app
@@ -3305,6 +3414,7 @@ impl Browser {
         self.chooser = None;
         self.context = None;
         self.views_menu = None;
+        self.more_menu = None;
     }
 
     /// Whether [`Action::Key`] is for this key: a pop-up is open, or it is
