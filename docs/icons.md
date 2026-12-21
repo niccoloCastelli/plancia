@@ -132,7 +132,10 @@ Every name in the mapping below is bundled.
 | Connect | plug-zap |
 | Disconnect | unplug |
 | Refresh | refresh-cw |
-| Add | plus |
+| Add, create resource, add a key | plus |
+| Open a file (Create resource) | upload |
+| Remove a key, delete a template | trash-2 |
+| A template of no single kind | file-stack |
 | Debug container | bug |
 
 ### Interface

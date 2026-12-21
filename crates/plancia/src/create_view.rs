@@ -290,7 +290,7 @@ impl App {
                     text(said).size(UI).color(t.color(T::TextSecondary)).width(Length::Fill),
                 ]
                 .spacing(SPACE_2)
-                .align_y(Alignment::Center);
+                .align_y(Alignment::Start);
                 // What was made can be opened in its list.
                 if !create.dry_run && line.outcome.is_ok() {
                     content = content.push(widget::text_button(t, "Open", Btn::Ghost, Some(send(Event::Show(at)))));

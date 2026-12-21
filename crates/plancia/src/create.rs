@@ -442,7 +442,7 @@ impl Create {
                         Some(Problem {
                             line: line.line.saturating_sub(1),
                             severity: Severity::Error,
-                            message: format!("Server: {}", plancia_ui::widget::sentence(error.clone())),
+                            message: plancia_ui::widget::sentence(error.clone()),
                         })
                     })
                     .collect::<Vec<_>>();

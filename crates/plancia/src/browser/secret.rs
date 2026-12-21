@@ -129,6 +129,9 @@ pub struct SecretEdit {
     /// The change that waits for the answer to a question.
     pending: Option<Sealed>,
     next: u64,
+    /// What owns the Secret and may write its values again, as
+    /// "ExternalSecret/db".
+    pub owner: Option<String>,
 }
 
 /// The widget id of the key field of a row, for focus and tests.
@@ -148,7 +151,7 @@ pub enum Outcome {
 
 impl SecretEdit {
     pub fn loading() -> Self {
-        Self { state: State::Loading, rows: Vec::new(), object: None, pending: None, next: 0 }
+        Self { state: State::Loading, rows: Vec::new(), object: None, pending: None, next: 0, owner: None }
     }
 
     /// The Secret arrived. `shown` says whether the value of a key was
@@ -179,6 +182,13 @@ impl SecretEdit {
             })
             .collect();
         self.next = self.rows.len() as u64;
+        self.owner = object
+            .metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .next()
+            .map(|owner| format!("{}/{}", owner.kind, owner.name));
         self.object = Some(object);
         self.state = State::Editing;
         Ok(())
@@ -376,6 +386,7 @@ mod tests {
         let mut edit = SecretEdit::loading();
         assert!(edit.load(Arc::new(object), |_| false).unwrap_err().contains("immutable"));
         let mut edit = editing(json!({"user": "YWRtaW4="}));
+        assert_eq!(edit.owner, None);
         type_text(&mut edit, 0, "hunter2");
         let typed = Event::Value(0, Action::Edit(Edit::Paste(Arc::new("hunter2".to_string()))));
         let Outcome::Change(sealed) = edit.seal() else { panic!("a change") };

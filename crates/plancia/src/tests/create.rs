@@ -55,6 +55,8 @@ fn a_resource_is_made_from_a_template_checked_applied_and_opened() {
     shows(&app, &[MENU_ROW, "Ctrl+N"]);
     let _ = app.update(Message::Menu(None));
     hides(&app, &[MY_TEMPLATES]);
+    // So has the command palette.
+    assert!(app.palette_entries().iter().any(|entry| entry.label == MENU_ROW));
 
     // Ctrl+N opens it on the first template, in the namespace of the view.
     press_key(&mut app, Key::Character("n".into()), Modifiers::CTRL);

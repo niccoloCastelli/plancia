@@ -136,6 +136,11 @@ impl App {
             }
             State::Editing | State::Saving => {}
         }
+        if let Some(owner) = &edit.owner {
+            // What made the Secret may make it again.
+            let said = format!("{owner} owns this Secret and may write its values again over what is saved here.");
+            body = body.push(widget::banner(t, Banner::Warning, said, None));
+        }
         for entry in &edit.rows {
             let row_id = entry.id;
             let mut key = text_input("key", &entry.key)

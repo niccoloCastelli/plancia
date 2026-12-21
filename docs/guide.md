@@ -206,8 +206,51 @@ cluster has Prometheus.
 - **YAML** shows the object; Edit lets you change it. **Validate** asks the
   server to check without storing anything; **Apply** replaces the object.
 - ConfigMaps and Secrets list their data. A Secret's values show only when
-  you ask.
+  you ask: the eye of a key shows that value, **Show all** shows them all,
+  and the copy button takes the decoded value whether it shows or not.
+- **Edit values** on a Secret edits them decoded. Each key has a field for
+  its name and one for its value, which can have several lines and is
+  hidden until its eye is pressed. **Add key** adds one, the bin removes
+  one. A value that is not text (a keystore, a binary key) says its size
+  and is kept exactly as it is, also under a new key name. **Save** sends
+  only what changed, in base64. If the Secret changed in the cluster while
+  you were editing, nothing is saved and **Load the latest** starts over
+  from it. A Secret owned by something else (an ExternalSecret, a
+  certificate) says so: its owner may write the values again.
 - Drag the panel's edge to make it wider. Escape closes it.
+
+### Creating resources
+
+**Create resource** is in the Cluster menu, behind the + of a list's
+header, in the command palette, and on Ctrl+N. It opens an editor on a
+starter template; the list beside it has one for each common kind
+(Deployment, StatefulSet, DaemonSet, Job, CronJob, Service, Ingress,
+ConfigMap, Secret, PersistentVolumeClaim, Namespace, ServiceAccount,
+HorizontalPodAutoscaler), filled in with the namespace your lists are
+limited to, or `default` when that is not exactly one.
+
+- **A file.** Drop a `.yaml`, `.yml` or `.json` file on the window, or use
+  **Open file**: its text goes into the same editor. A file can hold
+  several documents separated by `---`, a `List`, or a JSON array.
+  (Dropping needs a desktop that hands files to the window; on some
+  Wayland sessions it does not, and Open file is the way.)
+- **Validate** asks the server to check every document and stores nothing.
+  **Apply** sends them one after the other, in the order of the text: an
+  object that does not exist is created, one that exists is changed to what
+  the text says (a server-side apply under the name `plancia`). Any kind
+  the cluster serves works, custom ones too. Each document gets a line
+  saying what happened, or why the server refused it, and that reason is
+  marked in the editor where the document starts. **Open** on a line goes
+  to the object in its list. A document that fails does not stop the
+  others.
+- **Your own templates.** **Save as template** keeps the text under a name
+  in `~/.config/plancia/templates/`; it then shows under My templates,
+  where the bin deletes it after asking. Write `{{namespace}}` where the
+  namespace of the view should go.
+- Escape closes the dialog only while its text is as the template or the
+  file left it; Close always does. Ctrl+S in the editor is Apply.
+- On a protected cluster Apply asks for the cluster's name; on a read-only
+  one only Validate works.
 
 ## Logs, shells and port-forwards
 
@@ -399,6 +442,7 @@ Cmd, except Ctrl+Tab.
 | Ctrl+Shift+F | Fleet: every open cluster side by side |
 | Ctrl+B | Collapse or expand the left menu |
 | Ctrl+Shift+N | Namespace checklist |
+| Ctrl+N | Create resource, from a template or a YAML file |
 | `/` or Ctrl+F | Filter the list |
 | Tab, Shift+Tab (F6, Shift+F6) | Next or previous part of the window |
 | Arrow keys | Move in what has the keyboard; Right and Left open and close a row |
@@ -428,7 +472,10 @@ On this computer it keeps, under `~/.config/plancia/`:
 | `settings.toml` | The settings, with the highlights and the saved searches of logs, and the saved port forwards of each cluster |
 | `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
 | `automations/` | Your automations |
+| `templates/` | The templates you saved in Create resource |
 | `runs/` | The records of the last 200 runs of automations |
+
+The values of Secrets are never written there, nor to any log.
 
 It sends nothing anywhere but to the clusters you open, and to a Prometheus
 you gave an address for.

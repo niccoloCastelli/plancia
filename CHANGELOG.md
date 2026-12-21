@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Create resource (Cluster menu, the + of a list's header, the command
+  palette, Ctrl+N): a YAML editor that starts from a template. There are
+  starter templates for the common kinds, filled with the namespace of
+  the view, and the text can be kept as a template of your own. A .yaml,
+  .yml or .json file dropped on the window, or opened from the dialog,
+  goes the same way, with every document in it. Validate is the server's
+  dry run; Apply creates each object, or brings an existing one to what
+  the text says, custom kinds included, and says how each document went.
+- A Secret's values in the side panel: hidden until asked for, one by one
+  or all, copied decoded, and edited as text of several lines. Keys can
+  be added, renamed and removed. Only what changed is sent, values that
+  are not text are kept as they are, and a Secret that changed in the
+  cluster meanwhile is not overwritten.
+- Both keep to protected and read-only clusters: Apply and Save ask for a
+  protected cluster's name, and a read-only cluster only validates.
+
 ## 1.1.0
 
 - Protected clusters: a cluster can be marked as protected (production)
