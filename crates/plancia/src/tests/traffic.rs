@@ -78,7 +78,8 @@ fn model(app: &App, id: TabId) -> &Traffic {
 /// The lines on screen: two spaces per level, the name, the status.
 fn said(app: &App, id: TabId) -> Vec<String> {
     let line = |line: &crate::traffic::Line| {
-        let status = line.status.as_ref().map_or("...", |(_, word)| word.as_str());
+        // The badge of what is wrong, else the status.
+        let status = line.flag.as_deref().or(line.status.as_ref().map(|(_, word)| word.as_str())).unwrap_or("...");
         format!("{}{} [{status}]", "  ".repeat(line.depth as usize), line.name)
     };
     model(app, id).lines().iter().map(line).collect()
@@ -119,7 +120,10 @@ fn every_entry_point_opens_into_its_services_and_their_pods() {
     assert_eq!(app.tab(id).unwrap().section, Section::TrafficPaths);
     // Closed, each entry point says what is wrong behind it.
     assert_eq!((model(&app, id).total, model(&app, id).problems), (2, 2));
-    shows(&app, &["Traffic paths", "Only problems (2)", "checkout", "site"]);
+    shows(&app, &["Traffic paths", "Only problems", "checkout", "site"]);
+    // What is wrong is a badge after the name, where the other trees
+    // have their OOM count; the status beside it says how many are fine.
+    shows(&app, &["1 of 2 \u{b7} Selector matches no pods", "1 of 2 \u{b7} Service not found", "1/2 backends"]);
     assert_eq!(model(&app, id).line(1).unwrap().detail, "Class nginx \u{b7} TLS");
     let route = model(&app, id).line(0).unwrap();
     assert_eq!(route.detail, "Gateway infra/edge \u{b7} https \u{b7} HTTPS 443 \u{b7} TLS");
@@ -148,6 +152,8 @@ fn every_entry_point_opens_into_its_services_and_their_pods() {
     );
     let idle = model(&app, id).line(2).unwrap();
     assert_eq!(idle.toggle, None, "nothing is behind it");
+    assert_eq!(idle.flag.as_deref(), Some("Selector matches no pods"));
+    assert_eq!(idle.status, Some((plancia_core::Level::Error, "0 endpoints".to_string())));
     assert!(idle.explanation.contains("no pod has those labels"));
     // And a Service into the pods behind it, each as the list of pods
     // words it.
@@ -178,7 +184,13 @@ fn every_entry_point_opens_into_its_services_and_their_pods() {
     );
     pump(&runtime, &mut app, id, "the Service", |app| said(app, id)[7] == "  api [No endpoints]");
     assert_eq!(said(&app, id)[5], "site [1 of 2 \u{b7} No endpoints]");
-    picture(&app, "traffic-paths");
+    // For looking at, in both themes.
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        picture(&app, &format!("shell-{theme}-traffic-paths"));
+    }
 }
 
 #[test]
@@ -205,7 +217,9 @@ fn the_view_filters_and_follows_the_namespaces_chosen() {
     // Only what has a problem.
     send(&mut app, id, Event::OnlyProblems(true));
     assert_eq!((model(&app, id).shown(), model(&app, id).total), (2, 3));
-    shows(&app, &["2 of 3", "checkout", "site"]);
+    // The header says how many paths the choice hides.
+    assert_eq!(model(&app, id).hidden(), 1);
+    shows(&app, &["2 of 3 \u{b7} 1 hidden", "checkout", "site"]);
     hides(&app, &["docs"]);
     // The filter looks at names, hosts, paths and Services.
     send(&mut app, id, Event::Filter("IDLE".to_string()));

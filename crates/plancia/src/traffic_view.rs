@@ -26,9 +26,9 @@ static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
 
 fn columns() -> Vec<Column> {
     vec![
-        Column::new("Name", ColumnWidth::Fill(5)).at_least(180.0),
-        // Right after the name: what is wrong shows in a narrow window.
-        Column::new("Status", ColumnWidth::Fixed(206.0)),
+        // Room for the name and the badge of what is wrong after it.
+        Column::new("Name", ColumnWidth::Fill(7)).at_least(440.0),
+        Column::new("Status", ColumnWidth::Fixed(150.0)),
         Column::new("Host", ColumnWidth::Fill(4)).at_least(120.0),
         Column::new("Path", ColumnWidth::Fill(2)).at_least(70.0),
         Column::new("Port", ColumnWidth::Fixed(96.0)),
@@ -66,6 +66,9 @@ fn cells(line: &Line) -> Vec<Cell<'_>> {
         kind,
         label: Cow::Borrowed(line.name.as_str()),
         badge: None,
+        // In the place of the OOM count of the other trees: a broken
+        // backend's problem, the roll-up on an entry point.
+        flag: line.flag.as_deref().map(Cow::Borrowed),
         status: None,
         // A rule that sends nowhere says so in muted words.
         note: line.what == What::Plain && line.target.is_none() && line.depth == 1,
@@ -106,19 +109,18 @@ impl App {
             return container(self.page_header(tab, title).push(said)).padding(SPACE_5).into();
         };
         let send = move |event| Message::Traffic(id, event);
-        let count = match (model.shown(), model.total) {
-            (_, 0) => String::new(),
-            (shown, total) if shown == total => total.to_string(),
-            (shown, total) => format!("{shown} of {total}"),
+        let count = match (model.shown(), model.total, model.hidden()) {
+            (_, 0, _) => String::new(),
+            (shown, total, 0) if shown == total => total.to_string(),
+            (shown, total, 0) => format!("{shown} of {total}"),
+            // Only problems is on: how many paths it hides.
+            (shown, total, hidden) => format!("{shown} of {total} \u{b7} {hidden} hidden"),
         };
-        let only = match model.problems {
-            0 => "Only problems".to_string(),
-            count => format!("Only problems ({count})"),
-        };
-        let toggle = widget::text_button(
+        // A neutral control: the checkbox with its words.
+        let toggle = widget::checkbox(
             t,
-            only,
-            if model.only_problems { Btn::Secondary } else { Btn::Ghost },
+            "Only problems",
+            model.only_problems,
             Some(send(Event::OnlyProblems(!model.only_problems))),
         );
         let search = input::filter(t, "Filter the paths", &model.filter, Some(TRAFFIC_FILTER_ID), None, move |value| {
@@ -297,8 +299,7 @@ impl App {
                 body = body.push(detail::links(t, caption, lines, room));
                 // And in a sentence, what is wrong behind this rule.
                 for problem in entry.backends[start..end].iter().flat_map(|backend| &backend.problems) {
-                    let said = text(problem.explanation()).size(UI_SMALL).color(t.color(T::DangerText));
-                    body = body.push(said);
+                    body = body.push(widget::muted(t, problem.explanation()));
                 }
                 start = end;
             }

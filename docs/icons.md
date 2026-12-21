@@ -286,13 +286,19 @@ and close the values of a field.
 
 ### Traffic paths
 
-The Traffic paths entry of the Network group and its empty states use
-`split`, which no kind of that group has (it is also the icon of the
-routes, in the Gateway API group). The lines of the tree use the icons of
+| Use | Icon |
+|---|---|
+| Traffic paths view | spline |
+
+`spline` (Lucide, added to the design system for this view) is two points
+joined by one curve: a single path from where traffic enters to where it
+lands. It stands for the Traffic paths view only: its entry in the
+Network group, the command palette and its empty states. It stays apart
+from `split`, the fork of a route, from `route`, which is Endpoints, and
+from `waypoints`, a Service. The lines of the tree keep the icons of
 their kinds: `door-open` an Ingress, `split` a route, `waypoints` a
-Service, `pod` a pod. The view needed no icon the set did not have; an
-icon of its own for the entry would have to be added to the design
-system first.
+Service, `pod` a pod. A flag on a line (a broken backend, the roll-up on
+a closed entry point) uses `circle-alert`, the icon of an error message.
 
 ### Port forwards
 

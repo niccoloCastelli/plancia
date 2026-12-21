@@ -31,9 +31,8 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::PortForwards => "cable",
         // Someone, checked: what a subject may do.
         Section::Access => "user-round-check",
-        // Traffic that divides among backends; in the Network group no
-        // kind has this icon.
-        Section::TrafficPaths => "split",
+        // The view only: the lines of its tree keep the icons of their kinds.
+        Section::TrafficPaths => "spline",
     }
 }
 

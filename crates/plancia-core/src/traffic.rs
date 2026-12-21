@@ -173,6 +173,32 @@ impl Backend {
         self.endpoints.iter().filter(|endpoint| endpoint.ready).count()
     }
 
+    /// What is wrong with it, in the words of a badge.
+    pub fn flag(&self) -> Option<String> {
+        self.problems.first().map(Problem::words)
+    }
+
+    /// How it stands beside its flag: what it has behind it, whatever is
+    /// wrong on the way there. `None` while that is not read yet.
+    pub fn standing(&self) -> Option<(Level, String)> {
+        let none = || Some((Level::Error, "0 endpoints".to_string()));
+        match self.problems.first() {
+            None => self.state.clone(),
+            Some(Problem::ServiceMissing) => Some((Level::Error, "Not found".to_string())),
+            Some(Problem::NoPods | Problem::NoEndpoints { .. }) => none(),
+            Some(Problem::NoneReady(_) | Problem::PortMissing(_) | Problem::NoGrant) => {
+                let empty = |problem: &Problem| matches!(problem, Problem::NoPods | Problem::NoEndpoints { .. });
+                match (self.ready(), self.endpoints.len()) {
+                    (_, 0) if self.problems.iter().any(empty) => none(),
+                    (_, 0) => None,
+                    (ready, all) if ready == all => Some((Level::Ok, format!("{ready}/{all} ready"))),
+                    (0, all) => Some((Level::Error, format!("0/{all} ready"))),
+                    (ready, all) => Some((Level::Progress, format!("{ready}/{all} ready"))),
+                }
+            }
+        }
+    }
+
     pub fn service(&self) -> Option<&ObjKey> {
         match &self.target {
             Target::Service(key) => Some(key),
@@ -253,6 +279,30 @@ impl Entry {
     /// Whether anything is wrong with the entry point or behind it.
     pub fn has_problem(&self) -> bool {
         self.broken() > 0 || self.own.as_ref().is_some_and(|(level, _)| level.severity() >= Level::Warning.severity())
+    }
+
+    /// What is wrong behind the entry point, in the words of a badge on
+    /// its closed line: how many of its backends, and the first problem.
+    pub fn flag(&self) -> Option<String> {
+        let sent = self.backends.iter().filter(|backend| !matches!(backend.target, Target::Nothing(_))).count();
+        let words = self.backends.iter().find_map(Backend::flag)?;
+        Some(match sent {
+            1 => words,
+            total => format!("{} of {total} \u{b7} {words}", self.broken()),
+        })
+    }
+
+    /// How the entry point stands beside its flag: what is wrong with
+    /// itself, else how many of its backends are fine.
+    pub fn standing(&self) -> Option<(Level, String)> {
+        if let Some(own) = self.own.as_ref().filter(|(level, _)| level.severity() >= Level::Warning.severity()) {
+            return Some(own.clone());
+        }
+        let sent = self.backends.iter().filter(|backend| !matches!(backend.target, Target::Nothing(_))).count();
+        match self.broken() {
+            0 => self.status(),
+            broken => Some((Level::Error, format!("{}/{sent} backends", sent - broken))),
+        }
     }
 
     /// The entry point's status with its backends rolled up into it, so
@@ -1178,6 +1228,18 @@ mod tests {
         assert_eq!(entry.broken(), 7);
         assert_eq!(entry.status(), Some((Level::Error, "7 of 8 \u{b7} Service not found".to_string())));
         assert!(entry.backends.iter().flat_map(|b| &b.problems).all(|p| !p.explanation().is_empty()));
+        // In a tree the problem is a badge on the line, and the status
+        // beside it says what stands behind the line all the same.
+        assert_eq!(entry.flag(), Some("7 of 8 \u{b7} Service not found".to_string()));
+        assert_eq!(entry.standing(), Some((Level::Error, "1/8 backends".to_string())));
+        let beside: Vec<_> = entry.backends.iter().map(|backend| (backend.flag(), backend.standing())).collect();
+        let error = |word: &str| Some((Level::Error, word.to_string()));
+        assert_eq!(beside[0], (Some("Service not found".to_string()), error("Not found")));
+        assert_eq!(beside[1], (Some("No endpoints".to_string()), error("0 endpoints")));
+        assert_eq!(beside[3], (Some("No ready endpoints (0/2)".to_string()), error("0/2 ready")));
+        // A wrong port: the Service has its endpoints, and is not reached.
+        assert_eq!(beside[4].1, Some((Level::Ok, "1/1 ready".to_string())));
+        assert_eq!(beside[7], (None, Some((Level::Ok, "1/1 ready".to_string()))));
     }
 
     #[test]

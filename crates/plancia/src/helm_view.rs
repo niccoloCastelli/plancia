@@ -446,6 +446,7 @@ impl App {
                 count => Some(Cow::Owned(format!("{count} OOM"))),
             };
             let name = Cell::Tree(TreeCell {
+                flag: None,
                 depth: line.depth,
                 toggle: line.toggle,
                 icon,

@@ -290,6 +290,10 @@ pub struct Line {
     pub detail: String,
     /// `None` while the cluster has not said enough.
     pub status: Option<(Level, String)>,
+    /// What is wrong with the line or under it, for its badge: a broken
+    /// backend's problem, and on an entry point how many of its backends
+    /// with the first problem, so that a closed line shows it.
+    pub flag: Option<String>,
     /// What is wrong, in a sentence.
     pub explanation: String,
     /// The object a press on the line opens: group, kind and key.
@@ -317,7 +321,8 @@ fn lines_of(entries: &[Entry], expanded: &BTreeSet<LineId>) -> Vec<Line> {
             path: String::new(),
             port: String::new(),
             detail: detail.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} "),
-            status: entry.status(),
+            status: entry.standing(),
+            flag: entry.flag(),
             explanation: String::new(),
             target: Some((entry.group.to_string(), entry.kind.clone(), entry.key.clone())),
             id: id.clone(),
@@ -345,6 +350,7 @@ fn lines_of(entries: &[Entry], expanded: &BTreeSet<LineId>) -> Vec<Line> {
                     port: String::new(),
                     detail: if endpoint.pod.is_some() { endpoint.address.clone() } else { String::new() },
                     status: Some(endpoint.status.clone()),
+                    flag: None,
                     explanation: String::new(),
                     target: endpoint.pod.clone().map(|pod| (String::new(), "Pod".to_string(), pod)),
                 });
@@ -383,7 +389,8 @@ fn backend_line(backend: &Backend, id: LineId, open: bool) -> Line {
         path: backend.path.clone(),
         port: backend.port.clone(),
         detail: detail.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} "),
-        status: backend.state.clone(),
+        status: backend.standing(),
+        flag: backend.flag(),
         explanation: backend.problems.iter().map(|p| p.explanation()).collect::<Vec<_>>().join(" "),
         target,
     }
@@ -568,6 +575,11 @@ impl Traffic {
     /// How many entry points show after the filters.
     pub fn shown(&self) -> usize {
         self.entries.len()
+    }
+
+    /// How many entry points Only problems hides, while it is on.
+    pub fn hidden(&self) -> usize {
+        if self.only_problems { self.total - self.problems } else { 0 }
     }
 
     pub fn selected_position(&self) -> Option<usize> {

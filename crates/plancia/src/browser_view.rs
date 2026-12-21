@@ -113,6 +113,7 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
     let Some(look) = list.line_look(position) else { return Cell::Text(label) };
     if let Some(note) = look.note {
         return Cell::Tree(TreeCell {
+            flag: None,
             depth: look.depth as u8,
             label: Cow::Borrowed(note),
             note: true,
@@ -137,6 +138,7 @@ fn tree_cell<'a>(list: &'a List, position: usize, name: &'a CellValue) -> Cell<'
         count => Some(Cow::Owned(format!("{count} OOM"))),
     };
     Cell::Tree(TreeCell {
+        flag: None,
         depth: look.depth as u8,
         toggle: look.toggle,
         icon,
