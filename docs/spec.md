@@ -588,7 +588,7 @@ A view that answers "what can this service account, user or group do here" and "
 - **Side panels.** A Service has "Reached by": each rule of an Ingress of its namespace or of a route of any namespace that sends to it, with host and path. It replaces the Ingresses and routes the Related section listed for a Service, which had neither hosts nor the routes of other namespaces. An Ingress and a route have "Traffic path": per host and path the Services with how they stand, and what is wrong in a sentence.
 - **It changes nothing.** The view has no command; protected and read-only clusters show it as any other.
 - **Tests.** Unit tests of the paths (several hosts and paths, default backend, missing Service, no endpoints, none ready, wrong port by name and by number, weights, a backend in another namespace with and without a grant, no selector, ExternalName, Endpoints objects, what is not read yet); app tests in `crates/plancia/src/tests/traffic.rs` against the fake server, which serves Ingresses and EndpointSlices when asked (`with_group`).
-- **Not built:** Services of type LoadBalancer or NodePort as entry points of their own, the Gateway as a level above its routes (the Gateway API section has that tree), whether a route's hostname fits its listener's, NetworkPolicies on the way, a count of problems in the left menu.
+- **Not built:** Services of type LoadBalancer or NodePort as entry points of their own, the Gateway as a level above its routes (the Gateway API section has that tree), the listeners and TLS of a parent that is not a Gateway (a ListenerSet is only named), whether a route's hostname fits its listener's, NetworkPolicies on the way, a count of problems in the left menu.
 
 ### Where the resource views differ because of iced 0.14
 

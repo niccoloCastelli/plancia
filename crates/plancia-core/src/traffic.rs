@@ -178,9 +178,12 @@ impl Backend {
     }
 }
 
-/// A Gateway a route asks to be attached to.
+/// What a route asks to be attached to: a Gateway, or something else
+/// that stands for one (a ListenerSet, a Service of a mesh).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parent {
+    /// `Gateway`, or the kind the route names.
+    pub kind: String,
     pub gateway: ObjKey,
     /// The listener it names; `None` for all of them.
     pub listener: Option<String>,
@@ -223,9 +226,9 @@ impl Entry {
                 _ => parent.gateway.name.clone(),
             };
             match (parent.listeners.is_empty(), &parent.listener) {
-                (false, _) => format!("Gateway {gateway} \u{b7} {}", parent.listeners.join(", ")),
-                (true, Some(listener)) => format!("Gateway {gateway} \u{b7} {listener}"),
-                (true, None) => format!("Gateway {gateway}"),
+                (false, _) => format!("{} {gateway} \u{b7} {}", parent.kind, parent.listeners.join(", ")),
+                (true, Some(listener)) => format!("{} {gateway} \u{b7} {listener}", parent.kind),
+                (true, None) => format!("{} {gateway}", parent.kind),
             }
         });
         parents.collect::<Vec<_>>().join("; ")
@@ -578,9 +581,17 @@ impl<'a> Index<'a> {
         let mut tls = false;
         let mut listener_hosts: Vec<String> = Vec::new();
         let mut own: Option<(Level, String)> = None;
-        for parent in items(&route.data, "/spec/parentRefs").filter(|parent| gateway::refers_to_gateway(parent)) {
+        for parent in items(&route.data, "/spec/parentRefs") {
             let Some(name) = parent["name"].as_str() else { continue };
             let home = gateway::namespace_of(route, parent);
+            let listener = parent["sectionName"].as_str().filter(|section| !section.is_empty()).map(str::to_string);
+            if !gateway::refers_to_gateway(parent) {
+                // Not a Gateway: it is named, and nothing more is known of it.
+                let kind = parent["kind"].as_str().unwrap_or("Gateway").to_string();
+                let gateway = ObjKey::new(Some(home), name);
+                parents.push(Parent { kind, gateway, listener, listeners: Vec::new(), found: None });
+                continue;
+            }
             let held = self.gateways.get(&(home, name));
             let mut listeners = Vec::new();
             for listener in held.into_iter().flat_map(|gateway| items(&gateway.data, "/spec/listeners")) {
@@ -601,8 +612,7 @@ impl<'a> Index<'a> {
                 own = Some((Level::Warning, format!("Gateway {home}/{name} not found")));
             }
             let key = ObjKey::new(Some(home), name);
-            let listener = parent["sectionName"].as_str().filter(|section| !section.is_empty()).map(str::to_string);
-            parents.push(Parent { gateway: key, listener, listeners, found });
+            parents.push(Parent { kind: "Gateway".to_string(), gateway: key, listener, listeners, found });
         }
         // What the Gateways answered: a route they refused carries nothing.
         if let CellValue::Status { label, level } = gateway::route_status(route)
@@ -1242,7 +1252,7 @@ mod tests {
         };
         let accepted = json!({"parents": [{"parentRef": {"name": "edge"},
             "conditions": [{"type": "Accepted", "status": "True"}]}]});
-        let attached = held(plain(json!([{"name": "edge"}]), accepted)).paths().remove(0);
+        let attached = held(plain(json!([{"name": "edge"}]), accepted.clone())).paths().remove(0);
         assert_eq!(attached.hosts, ["*.example.com"]);
         assert_eq!(attached.via(), "Gateway edge \u{b7} http \u{b7} HTTP 80, https \u{b7} HTTPS 443");
         assert_eq!(attached.own, None);
@@ -1268,6 +1278,12 @@ mod tests {
         assert_eq!(lost.parents[0].found, Some(false));
         assert!(lost.has_problem());
         assert_eq!(lost.backends[0].host, "*");
+
+        // A parent that is not a Gateway is named as what it is.
+        let set = json!([{"group": GATEWAY, "kind": "ListenerSet", "name": "tenant", "namespace": "edge", "sectionName": "web"}]);
+        let through = held(plain(set, accepted.clone())).paths().remove(0);
+        assert_eq!(through.via(), "ListenerSet edge/tenant \u{b7} web");
+        assert_eq!(through.own, None);
     }
 
     #[test]
