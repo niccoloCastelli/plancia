@@ -3457,7 +3457,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plancia"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "iced",
  "iced_term",
@@ -3483,7 +3483,7 @@ dependencies = [
 
 [[package]]
 name = "plancia-argocd"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "plancia-core",
  "serde_json",
@@ -3492,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "plancia-automation"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "futures",
  "k8s-openapi",
@@ -3507,7 +3507,7 @@ dependencies = [
 
 [[package]]
 name = "plancia-core"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -3527,7 +3527,7 @@ dependencies = [
 
 [[package]]
 name = "plancia-helm"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3540,7 +3540,7 @@ dependencies = [
 
 [[package]]
 name = "plancia-ui"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "iced",
  "iced_test",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.3
 
 - A shell (in a container or on a node) has a menu on the right button:
   Copy, Paste, Select all and Clear. The menu key opens it too, and its
