@@ -181,6 +181,20 @@ async fn a_read_only_cluster_refuses_every_write_before_it_is_sent() {
     assert!(matches!(applied, SessionError::ReadOnly { .. }), "{applied:?}");
     let shell = session.shell(&ObjKey::new(Some("shop"), "web-a"), "main", &["sh".to_string()]).await;
     assert!(matches!(shell.err(), Some(SessionError::ReadOnly { .. })));
+    // Copying into a container and a shell on a node are writes too.
+    let place = plancia_core::files::Place { pod: ObjKey::new(Some("shop"), "web-a"), container: "main".into() };
+    let upload = session.upload(&place, "/tmp", &[std::path::PathBuf::from("/etc/hostname")], &mut |_| {}).await;
+    let refusal = upload.unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        "could not copy files into /tmp in main of shop/web-a: this cluster is read-only in Plancia, so nothing was changed"
+    );
+    let options = plancia_core::node_shell::Options::default();
+    let pod = plancia_core::node_shell::pod_key("node-00", &options);
+    let on_node = session.start_node_shell("node-00", &pod, &options).await.unwrap_err();
+    assert_eq!(on_node, SessionError::ReadOnly { action: "open a shell on node node-00".into() });
+    assert!(matches!(session.node_shell(&pod).await.err(), Some(SessionError::ReadOnly { .. })));
+    assert!(matches!(session.sweep_node_shells("kube-system").await, Err(SessionError::ReadOnly { .. })));
 
     // Nothing reached the server, and nothing changed in it.
     assert_eq!(server.requests().len(), before, "{:?}", &server.requests()[before..]);

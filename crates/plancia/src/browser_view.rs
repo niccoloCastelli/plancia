@@ -892,6 +892,30 @@ impl App {
                         false => shell,
                     });
                 }
+                // The files of the same container: reading them changes
+                // nothing, so a read-only cluster has them too.
+                if panel.shell_in.is_some() {
+                    bar = bar.push(widget::labelled_button(
+                        t,
+                        Some(crate::files_view::tab_icon()),
+                        "Files",
+                        Btn::Ghost,
+                        Some(Message::Browse(id, Action::OpenFiles)),
+                    ));
+                }
+                if panel.is_node() {
+                    let shell = widget::labelled_button(
+                        t,
+                        Some(Icon::Terminal),
+                        "Shell on node\u{2026}",
+                        Btn::Ghost,
+                        (!read_only).then_some(Message::Browse(id, Action::OpenNodeShell)),
+                    );
+                    bar = bar.push(match read_only {
+                        true => plancia_ui::tip::tip(t, shell, crate::protect::READ_ONLY),
+                        false => shell,
+                    });
+                }
             }
         }
         // Pinned, the object stays at hand in the left menu.
@@ -1231,16 +1255,18 @@ impl App {
         let answer = move |event| Message::Browse(id, Action::Ask(event));
         let ring = |position| self.dialog_ring(position).then_some(position);
         Some(match tab.browser.ask.as_ref()? {
-            Ask::Confirm { ask, .. } | Ask::Apply { ask } | Ask::SaveSecret { ask } => {
-                plancia_ui::confirm::confirm_typed(
-                    t,
-                    ask,
-                    ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
-                    answer(AskEvent::Cancel),
-                    answer(AskEvent::Confirm),
-                    self.typed_name(tab),
-                )
-            }
+            Ask::Confirm { ask, .. }
+            | Ask::Apply { ask }
+            | Ask::SaveSecret { ask }
+            | Ask::NodeShell { ask, .. }
+            | Ask::Upload { ask, .. } => plancia_ui::confirm::confirm_typed(
+                t,
+                ask,
+                ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+                answer(AskEvent::Cancel),
+                answer(AskEvent::Confirm),
+                self.typed_name(tab),
+            ),
             Ask::DiscardSecret { name } => plancia_ui::confirm::question(
                 t,
                 format!("Discard the changes to Secret {name}?"),

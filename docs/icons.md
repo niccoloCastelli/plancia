@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (132): the icons of the design system's set, all from the
+Lucide (136): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -277,6 +277,22 @@ dropped again after the design review.
 | Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
 | TriggerAuthentication, ClusterTriggerAuthentication | key-square |
 
+### Files of a container and the node shell (1.2.0)
+
+| Use | Icon |
+|---|---|
+| Files (row menu, side panel), the Files tab of the dock | folder-open |
+| A directory in the list, and a link to one | folder |
+| Everything else in the list: a file, a link to one, a device | file |
+| Up one directory | corner-left-up |
+| Refresh the directory | refresh-cw |
+| Download (a row, the directory on screen, a running download) | download |
+| Upload files, a running upload | upload |
+| Upload folder, always beside its words | folder-up |
+| Look at a file | eye |
+| Shell on node (row menu, side panel) | terminal |
+| The tab of a node shell in the dock | server |
+
 ### The log viewer (after 1.0)
 
 The controls of a log are words, as they were (Follow, Previous, Times,
@@ -312,7 +328,7 @@ and `square` beside the local address, `rotate-cw` to try a failed forward
 again. Save, in the header and in the side panel, uses `save`, added to
 the set for it.
 
-### Access (after 1.1.0)
+### Access (1.2.0)
 
 The Access entry of the Access Control group and of the command palette,
 its empty states and the Check access command (row menu of a service

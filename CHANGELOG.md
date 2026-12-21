@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - Saved views: a list as it was arranged (namespaces, filter, columns
   with their order, widths and sort) is kept under a name from the Views
@@ -55,6 +55,18 @@
 - The side panel of a Service says which Ingresses and routes reach it,
   with host and path (Reached by, in place of the Ingresses and routes
   of its Related section); that of an Ingress or a route shows its path.
+- Files of a container: Files, in the menu and the side panel of a pod,
+  opens a tab of the dock that lists a directory of the container, with
+  sizes, permissions and dates. Directories and whole files are copied to
+  this computer, files and folders of this computer are copied into the
+  container, and a small text file can be looked at in place. Copies show
+  their progress and can be cancelled. It works the way `kubectl cp`
+  does, with the `ls` and `tar` of the image.
+- Shell on node, in the menu and the side panel of a node: a root shell
+  on the node in the dock, through a privileged pod that is deleted when
+  the shell ends. Its image and namespace are in the Settings.
+- Uploads and node shells are off on a read-only cluster; on a protected
+  one an upload asks first and a node shell asks for the cluster's name.
 
 ## 1.1.0
 

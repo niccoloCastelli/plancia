@@ -21,6 +21,8 @@ mod create_view;
 mod devtools;
 mod dock;
 mod dock_view;
+mod files;
+mod files_view;
 mod fleet;
 mod fleet_view;
 mod forwards;
@@ -76,6 +78,7 @@ fn main() -> ExitCode {
         Ok(cli::Command::Attach { context, namespace, pod, container }) => {
             attach::run(&context, namespace.as_deref(), &pod, &container)
         }
+        Ok(cli::Command::NodeShell { context, node }) => attach::run_on_node(&context, &node),
         Ok(cli::Command::RunPlan { file }) => runner::run(&file),
         Ok(cli::Command::Gui { context }) => match gui(context) {
             Ok(()) => ExitCode::SUCCESS,
