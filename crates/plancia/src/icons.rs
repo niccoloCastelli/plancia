@@ -29,6 +29,8 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::CustomResources => "puzzle",
         Section::Automations => "workflow",
         Section::PortForwards => "cable",
+        // What may be done, checked: the shield with the tick.
+        Section::Access => "shield-check",
     }
 }
 
@@ -126,6 +128,8 @@ pub mod action {
     pub const EDIT: &str = "pencil";
     /// Keep something: a port-forward.
     pub const SAVE: &str = "save";
+    /// Show what a service account may do, in the Access view.
+    pub const CHECK_ACCESS: &str = "shield-check";
 }
 
 /// The icon with this file name, if it is bundled.

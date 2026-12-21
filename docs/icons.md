@@ -290,11 +290,27 @@ and `square` beside the local address, `rotate-cw` to try a failed forward
 again. Save, in the header and in the side panel, uses `save`, added to
 the set for it.
 
+### Access (after 1.1.0)
+
+Only icons of the set, no new one. The Access entry of the Access Control
+group, its empty states and the Check access command (row menu of a
+service account, side panel of a service account or a pod) use
+`shield-check`, which also stands for a protected cluster and a
+PodDisruptionBudget. In the list: `boxes` for Cluster-wide, `square-dashed`
+for a namespace, `id-card` for a role that grants a line, `link` for a
+binding whose role is missing. Buttons: `id-card` Open role, `link` Open
+binding, `refresh-cw` read again; `search` in the filter and in its "No
+match" state; `triangle-alert` where the service accounts cannot be listed.
+
 ## Gaps
 
 No use in the app is without an icon in the set: the stand-ins the
 integrations started with, and the earlier ones (`minimize-2`, the
 hand-drawn `clusters` and outline star), are gone.
+
+Wanted for the Access view and Check access, which share `shield-check`
+with protected clusters for now: an icon of their own, such as Lucide's
+`user-round-check` or `scan-eye`. It goes into the design system first.
 
 Asked of the design system, not drawn here: `bookmark` for saved searches
 and `highlighter` for highlights, should the controls of a log become

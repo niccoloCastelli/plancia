@@ -16,6 +16,7 @@ covers version 1.0 on Linux and macOS.
 - [Helm](#helm)
 - [Argo CD](#argo-cd)
 - [Flux, cert-manager, the Gateway API and autoscalers](#flux-cert-manager-the-gateway-api-and-autoscalers)
+- [Access: who may do what](#access-who-may-do-what)
 - [Automations](#automations)
 - [Settings](#settings)
 - [The system tray](#the-system-tray)
@@ -112,7 +113,8 @@ in its settings file and change nothing in the cluster or the kubeconfig.
   and apply YAML, delete, scale, restart, pause, suspend, trigger, cordon,
   drain, every Helm and Argo CD action (a refresh included), every run of
   an automation, and shells, since a shell can change anything. Lists,
-  logs and port-forwards work as always, and automations can still be
+  logs and port-forwards work as always, the Access view still asks the
+  cluster its questions (they change nothing), and automations can still be
   written and saved. The shells that are open close when a cluster is made
   read-only; an automation that is running goes on to its end. Besides the
   disabled commands, Plancia refuses the change itself where it would be
@@ -345,6 +347,62 @@ access alone.
   Fallback or Paused; it opens into the autoscaler KEDA made for it and on
   to the workload. Pause autoscaling, after a question, and Resume autoscaling set
   and remove KEDA's `autoscaling.keda.sh/paused` annotation.
+
+## Access: who may do what
+
+**Access**, under Access Control in the left menu, shows what a service
+account, a user or a group may do in the cluster, and answers whether it
+may do one thing. It only reads and asks: nothing in it changes the
+cluster, so it works on a read-only cluster too.
+
+- **Who.** Choose Service account, User, Group or Me. A service account is
+  picked by namespace and name from the ones the cluster has; a user or a
+  group is typed, as the cluster knows it (`jane@example.com`,
+  `system:masters`). Me is whoever your kubeconfig is to the cluster,
+  shown with its groups. From a service account, **Check access** in its
+  row menu or its side panel goes straight here; the side panel of a pod
+  has the same for the service account the pod runs as.
+- **What it may do.** The list is worked out from the roles and bindings
+  of the cluster: every binding that names the subject, or a group it is
+  in (a service account is always in `system:serviceaccounts`, in the
+  group of its namespace and in `system:authenticated`; a user in
+  `system:authenticated`). It is grouped by where a grant holds,
+  **Cluster-wide** first, then each namespace, and under that by resource,
+  written as kubectl writes it (`pods`, `pods/exec`, `deployments.apps`,
+  `*.*` for everything). Each line has the verbs, the names it is limited
+  to if any, and the role and binding that grant it. A resource that
+  several roles grant opens into them, each with the verbs it gives. The
+  filter narrows the list by resource, verb, role or binding.
+- **Marks.** The Risk column marks what should not go unnoticed: red for
+  `cluster-admin`, full access to everything, the right to grant oneself
+  more (`escalate`, `bind`) and to act as someone else (`impersonate`);
+  amber for reading every secret, exec into pods and a wildcard on a
+  whole API group. A binding whose role does not exist is listed too, as
+  "Role not found": it grants nothing.
+- **Open role, Open binding** go to the role or the binding of the
+  selected line, in its list with the side panel open.
+- **Can it...?** Choose a verb, type a resource (`pods`, `pods/exec`,
+  `deployments.apps`, or a path such as `/healthz`), optionally a
+  namespace and a name, and press Check or Enter. This question goes to
+  the API server, whose answer is the one that counts: **Allowed** or
+  **Denied**, with the reason it gives and the roles that grant it. The
+  list above knows the roles only; a cluster may have other ways to
+  allow something (a webhook, a cloud provider's permissions), and then
+  the answer says that no role grants it.
+- **When you may not read the roles.** Reading roles and bindings takes
+  permissions of its own. What could not be read is said above the list,
+  which is then incomplete; a service account can be typed when the
+  accounts cannot be listed; and the question still works. For Me, when
+  nothing can be read, the list is what the API server reports as your
+  rules in one namespace, without the roles they come from.
+- **Keyboard.** With the list in focus: Up, Down, Home and End move, Right
+  and Left open and close a line, Space does either, Enter goes to the
+  line's role (or its binding), and `/` goes to the filter.
+
+Asking as someone else needs the right to create access reviews, which
+administrators have; without it the question about another subject is
+refused by the cluster and the view says so. Asking about yourself always
+works.
 
 ## Automations
 

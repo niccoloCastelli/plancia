@@ -147,6 +147,9 @@ pub struct ClusterTab {
     /// The port-forwards of the cluster, saved and running, for as long
     /// as the tab is open. They stop when it is disconnected or closed.
     pub forwards: crate::forwards::Forwards,
+    /// The Access view: who is asked about and what was read for it, for
+    /// as long as the tab is open and connected.
+    pub access: crate::access::Access,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// What every change to the cluster asks first: shut while the
@@ -297,6 +300,9 @@ pub enum Message {
     /// Something the user did with a port-forward, or one that started,
     /// could not, or changed.
     Forwards(TabId, crate::forwards::Event),
+    /// Something the user did in the Access view, or what the cluster
+    /// answered to it.
+    Access(TabId, crate::access::Event),
     /// The events about the object in the side panel.
     EventsLoaded(TabId, u64, ResourceKind, ObjKey, Result<Vec<plancia_core::ObjectEvent>, SessionError>),
     /// How an operation went on each object it was asked for.
@@ -871,6 +877,12 @@ impl App {
                 | crate::forwards::Event::Status(..)
                 | crate::forwards::Event::NotOpened(_),
             )
+            | Message::Access(
+                _,
+                crate::access::Event::Loaded(..)
+                | crate::access::Event::OwnRules(..)
+                | crate::access::Event::Answered(..),
+            )
             | Message::EventsLoaded(..)
             | Message::EditLoaded(..)
             | Message::SchemaLoaded(..)
@@ -928,10 +940,15 @@ impl App {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
                 tab.section = section;
                 let effect = tab.browser.enter(section);
+                // The Access view reads the roles when it first shows.
+                let access = match section {
+                    Section::Access => tab.access.enter(tab.session.is_some()),
+                    _ => crate::access::Effect::None,
+                };
                 // Selecting something inside a group opens the group.
                 let saved = self.open_group(section.inside().unwrap_or(section));
                 let page = self.sync_overview(id);
-                Task::batch([self.run(id, effect), saved, page])
+                Task::batch([self.run(id, effect), saved, page, self.run_access(id, access)])
             }
             Message::OpenKind(id, section, kind) => {
                 // Going to a kind opens the group inside the section that lists it.
@@ -965,9 +982,15 @@ impl App {
                         Effect::None
                     }
                 };
+                // The Access view was on screen before the cluster answered.
+                let access = match self.tabs.iter_mut().find(|t| t.id == id) {
+                    Some(tab) if tab.section == Section::Access => tab.access.enter(tab.session.is_some()),
+                    _ => crate::access::Effect::None,
+                };
                 let page = self.sync_overview(id);
                 let prometheus = self.find_prometheus(id);
-                Task::batch([self.run(id, effect), page, prometheus, devtools::api_loaded(id)])
+                let access = self.run_access(id, access);
+                Task::batch([self.run(id, effect), page, prometheus, access, devtools::api_loaded(id)])
             }
             Message::PrometheusFound(id, connection, found) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) else {
@@ -1310,6 +1333,7 @@ impl App {
                 Task::none()
             }
             Message::Forwards(id, event) => self.update_forwards(id, event),
+            Message::Access(id, event) => self.update_access(id, event),
             Message::EventsLoaded(id, connection, kind, key, result) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.connection == connection) {
                     tab.browser.events_loaded(&kind, &key, result.map_err(|err| err.to_string()));
@@ -1670,6 +1694,7 @@ impl App {
             automations,
             dock: crate::dock::Dock::default(),
             forwards,
+            access: crate::access::Access::default(),
             prometheus: Prometheus::Unknown,
             gate,
             typed: String::new(),
@@ -1820,6 +1845,7 @@ impl App {
         tab.discovery = None;
         tab.browser.disconnect();
         tab.forwards.disconnected();
+        tab.access.disconnected();
         tab.dock.reconnect();
         tab.overview = None;
         tab.helm = None;
@@ -2174,6 +2200,61 @@ impl App {
         Task::batch([self.run_effect(id, effect), events, usage])
     }
 
+    /// Something happened in the Access view of a cluster.
+    pub(crate) fn update_access(&mut self, id: TabId, event: crate::access::Event) -> Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+        // Showing a subject goes to the view, which reads the roles if
+        // it has not yet.
+        let shows = matches!(event, crate::access::Event::Show(_));
+        let effect = tab.access.update(event, tab.browser.catalog());
+        if shows && tab.section != Section::Access {
+            let moved = self.update(Message::SelectSection(id, Section::Access));
+            return Task::batch([self.run_access(id, effect), moved]);
+        }
+        self.run_access(id, effect)
+    }
+
+    /// Do what the Access view of a cluster asks for. Everything it
+    /// sends to the cluster is a read or an access review: a question
+    /// the API server answers without storing anything.
+    fn run_access(&mut self, id: TabId, effect: crate::access::Effect) -> Task<Message> {
+        use crate::access::{Effect, Event, Snapshot};
+        let session = self.tab(id).and_then(|tab| tab.session.clone());
+        match (effect, session) {
+            (Effect::None, _) => Task::none(),
+            (Effect::FocusName, _) => operation::focus(crate::access_view::NAME_ID),
+            (Effect::Open(object), _) => {
+                let group = plancia_core::access::RBAC.to_string();
+                let key = ObjKey::new(object.namespace.as_deref(), &object.name);
+                self.update(Message::OpenObject(id, group, object.kind.to_string(), key))
+            }
+            (_, None) => Task::none(),
+            (Effect::Load(run), Some(session)) => Task::perform(
+                async move {
+                    let (rbac, accounts, me) =
+                        tokio::join!(session.rbac(), session.service_accounts(), session.whoami());
+                    Snapshot {
+                        rbac,
+                        accounts: accounts.map_err(|err| err.to_string()),
+                        me: me.map_err(|err| err.to_string()),
+                    }
+                },
+                move |snapshot| Message::Access(id, Event::Loaded(run, Arc::new(snapshot))),
+            ),
+            (Effect::OwnRules(run, namespace), Some(session)) => {
+                let asked = namespace.clone();
+                Task::perform(
+                    async move { session.own_rules(&asked).await.map_err(|err| err.to_string()) },
+                    move |rules| Message::Access(id, Event::OwnRules(run, namespace.clone(), rules)),
+                )
+            }
+            (Effect::Review(run, who, query), Some(session)) => Task::perform(
+                async move { session.can(who.as_ref(), &query).await.map_err(|err| err.to_string()) },
+                move |verdict| Message::Access(id, Event::Answered(run, verdict)),
+            ),
+        }
+    }
+
     /// Something happened to the port-forwards of a cluster.
     pub(crate) fn update_forwards(&mut self, id: TabId, event: crate::forwards::Event) -> Task<Message> {
         let cluster = match self.tab(id) {
@@ -2423,6 +2504,10 @@ impl App {
             | Effect::OpenLogs(..)
             | Effect::OpenShell(..)
             | Effect::FocusFilter => Task::none(),
+            Effect::CheckAccess(namespace, name) => {
+                let subject = plancia_core::access::Subject::ServiceAccount { namespace, name };
+                self.update_access(id, crate::access::Event::Show(subject))
+            }
             Effect::Automate(name, targets) => {
                 self.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)))
             }

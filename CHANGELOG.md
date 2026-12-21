@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Access: a new view under Access Control shows what a service account,
+  a user, a group or you may do in the cluster, from its roles and
+  bindings: by scope and resource, with the verbs, the role and binding
+  that grant each, and marks on dangerous grants (cluster-admin,
+  wildcards, reading secrets, exec, escalate, bind, impersonate). "Can
+  it...?" asks the API server one question and shows Allowed or Denied
+  with the reason. Check access on a service account, or on a pod for
+  the account it runs as, opens the view on it. It only reads and asks,
+  so it works on a read-only cluster.
+
 ## 1.1.0
 
 - Protected clusters: a cluster can be marked as protected (production)
