@@ -28,8 +28,17 @@ pub fn preview_id() -> iced::widget::Id {
 /// The widget id of the path field.
 pub const PATH_ID: &str = "dock-files-path";
 
-/// The most lines of copies that show at once; more scroll.
-const COPIES_SHOWN: f32 = 3.0;
+/// The height of one line of the copies strip, and the gap between two.
+pub const COPY_LINE: f32 = 24.0;
+pub const COPY_GAP: f32 = 2.0;
+/// The height of the Cancel and Dismiss of such a line.
+const COPY_BUTTON: f32 = 22.0;
+
+/// The most room the copies strip takes in a tab `height` tall: a third
+/// of it, and never less than one line. More copies scroll.
+pub fn copies_room(height: f32) -> f32 {
+    (height / 3.0).floor().max(COPY_LINE)
+}
 
 /// The widget id of the row of an entry, for tests.
 pub fn entry_id(name: &str) -> String {
@@ -66,7 +75,7 @@ fn entry_icon(entry: &Entry) -> Icon {
 /// entry is.
 pub fn remark(entry: &Entry) -> Option<String> {
     match (entry.kind, &entry.target) {
-        (EntryKind::Link, Some(target)) if entry.leads_to.is_none() => Some(format!("\u{2192} {target} (not found)")),
+        (EntryKind::Link, Some(target)) if entry.broken => Some(format!("\u{2192} {target} (not found)")),
         (EntryKind::Link, Some(target)) => Some(format!("\u{2192} {target}")),
         (EntryKind::Link, None) => Some("link".to_string()),
         (EntryKind::Other, _) => Some("device, socket or pipe".to_string()),
@@ -110,33 +119,39 @@ impl App {
         };
         let t = self.theme();
         let on = move |event| Message::Files(id, dock, event);
-        let mut page = column![].spacing(SPACE_2).height(Length::Fill);
-        if let Some(preview) = &files.preview {
-            page = page.push(preview_view(t, preview, on));
-        } else {
-            page = page.push(controls(t, files, read_only, on));
-            // An image without tools says so in the middle of the tab.
-            if let Some(problem) = files.problem.as_ref().filter(|_| !files.no_tools) {
-                page = page.push(widget::banner(t, Banner::Error, problem.clone(), None));
-            }
-            if files.no_tools {
-                page = page.push(container(widget::placeholder(
-                    t,
-                    "Nothing to browse with",
-                    "Listing files runs ls in the container, and copying runs tar. This image has neither, nor a \
-                     shell. A debug container with tools can be attached to the pod with kubectl debug.",
-                )));
+        // Built for the height the tab has: the copies take a third of
+        // it at most, so the list or the file keeps the rest.
+        responsive(move |size| {
+            let mut page = column![].spacing(SPACE_2).height(Length::Fill);
+            if let Some(preview) = &files.preview {
+                page = page.push(preview_view(t, preview, on));
             } else {
-                if let Some(remark) = files.listing.as_ref().and_then(|listing| listing.remark.clone()) {
-                    page = page.push(widget::banner(t, Banner::Info, remark, None));
+                page = page.push(controls(t, files, read_only, on));
+                // An image without tools says so in the middle of the tab.
+                if let Some(problem) = files.problem.as_ref().filter(|_| !files.no_tools) {
+                    page = page.push(widget::banner(t, Banner::Error, problem.clone(), None));
                 }
-                page = page.push(listing(t, files, width - 2.0 * SPACE_4, keyboard, on));
+                if files.no_tools {
+                    page = page.push(container(widget::placeholder(
+                        t,
+                        "Nothing to browse with",
+                        "Listing files runs ls in the container, and copying runs tar. This image has neither, nor \
+                         a shell. A debug container with tools can be attached to the pod with kubectl debug.",
+                    )));
+                } else {
+                    if let Some(remark) = files.listing.as_ref().and_then(|listing| listing.remark.clone()) {
+                        page = page.push(widget::banner(t, Banner::Info, remark, None));
+                    }
+                    page = page.push(listing(t, files, width - 2.0 * SPACE_4, keyboard, on));
+                }
             }
-        }
-        if !files.transfers.is_empty() {
-            page = page.push(transfers(t, &files.transfers, on));
-        }
-        page.padding(Padding { top: SPACE_2, bottom: SPACE_2, left: SPACE_4, right: SPACE_4 }).into()
+            if !files.transfers.is_empty() {
+                let inner = width - 2.0 * SPACE_4;
+                page = page.push(transfers(t, &files.transfers, inner, copies_room(size.height), on));
+            }
+            page.padding(Padding { top: SPACE_2, bottom: SPACE_2, left: SPACE_4, right: SPACE_4 }).into()
+        })
+        .into()
     }
 }
 
@@ -185,16 +200,19 @@ fn controls<'a>(
             false => button,
         }
     };
-    let download = plancia_ui::tip::tip(
+    let download = widget::icon_button(
         t,
-        widget::icon_button(t, Icon::Download, "", (listed && !at_top).then(|| on(Event::Download(None)))),
+        Icon::Download,
         "Download this directory",
+        (listed && !at_top).then(|| on(Event::Download(None))),
     );
     row![
         up,
         path,
         refresh,
         download,
+        // What comes down and what goes up are two groups.
+        Space::new().width(SPACE_3),
         // Both open a dialog first, and both keep their words: the
         // folder with an arrow alone could be read as "up one directory".
         upload(Icon::Upload, "Upload files\u{2026}", false),
@@ -330,13 +348,16 @@ fn entry_row<'a>(
         (true, None) => {
             widget::icon_button(t, Icon::Eye, "Look at this file", Some(on(Event::View(entry.name.clone()))))
         }
-        // Not a button any more: the eye in the muted colour, under a
-        // tooltip that is the explanation.
-        (true, Some(why)) => plancia_ui::tip::tip(
-            t,
-            container(widget::icon(t, Icon::Eye, ICON_MD, T::TextMuted)).center(CONTROL_HEIGHT),
-            why,
-        ),
+        // The look of a disabled icon button, under a tooltip that is
+        // the explanation.
+        (true, Some(why)) => {
+            let faded = iced::Color { a: DISABLED_ALPHA, ..t.color(T::TextSecondary) };
+            let eye = iced::widget::svg(Icon::Eye.handle())
+                .width(ICON_MD)
+                .height(ICON_MD)
+                .style(move |_, _| iced::widget::svg::Style { color: Some(faded) });
+            plancia_ui::tip::tip(t, container(eye).center(CONTROL_HEIGHT), why)
+        }
         (false, _) => Space::new().width(CONTROL_HEIGHT).into(),
     };
     let download: Element<'a, Message> = if Files::downloadable(entry) {
@@ -401,16 +422,29 @@ fn preview_view<'a>(
     column![head, container(body).height(Length::Fill).width(Length::Fill)].spacing(SPACE_2).height(Length::Fill).into()
 }
 
-/// The copies of the tab: a line and a bar for each that runs, a line
-/// to dismiss for each that ended with something to say.
+/// The copies of the tab, one line each, in at most `room` pixels of
+/// height: what runs with its bar and a Cancel, what ended with
+/// something to say with its mark, its sentence cut to the `width` there
+/// is (whole in a tooltip) and a Dismiss.
 fn transfers<'a>(
     t: &'a Theme,
     transfers: &'a [Transfer],
+    width: f32,
+    room: f32,
     on: impl Fn(Event) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
-    let mut lines = column![].spacing(SPACE_1);
+    let small = |label: &'static str, message: Message| {
+        button(
+            container(text(label).size(UI_SMALL).font(font::UI_MEDIUM).wrapping(Wrapping::None)).center_y(Length::Fill),
+        )
+        .height(COPY_BUTTON)
+        .padding(Padding::from([0.0, SPACE_2]))
+        .style(style::btn(t, Btn::Ghost))
+        .on_press(message)
+    };
+    let mut lines = column![].spacing(COPY_GAP);
     for transfer in transfers {
-        let line: Element<'a, Message> = match &transfer.standing {
+        let line = match &transfer.standing {
             Standing::Running => {
                 let glyph = match transfer.way {
                     Way::Download => Icon::Download,
@@ -426,26 +460,51 @@ fn transfers<'a>(
                     text(transfer.line()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None),
                     bar,
                     Space::new().width(Length::Fill),
-                    widget::text_button(t, "Cancel", Btn::Secondary, Some(on(Event::Cancel(transfer.id)))),
+                    small("Cancel", on(Event::Cancel(transfer.id))),
                 ]
-                .spacing(SPACE_2)
-                .align_y(Alignment::Center)
-                .into()
             }
-            Standing::Ended { failed, said } => widget::banner(
-                t,
-                if *failed { Banner::Error } else { Banner::Warning },
-                said.clone(),
-                Some(widget::text_button(t, "Dismiss", Btn::Ghost, Some(on(Event::Dismiss(transfer.id))))),
-            ),
+            Standing::Ended { failed, said } => {
+                let (glyph, token) =
+                    if *failed { (Icon::CircleAlert, T::Danger) } else { (Icon::TriangleAlert, T::Warning) };
+                // The room the sentence has beside its mark and its button.
+                let room = width - ICON_MD - 2.0 * SPACE_2 - 72.0 - SCROLLBAR_WIDTH - SPACE_1;
+                let (shown, cut) =
+                    plancia_ui::table::fit(said.as_str().into(), room, plancia_ui::table::UI_TEXT_ADVANCE);
+                let sentence = text(shown.into_owned()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None);
+                let sentence: Element<'a, Message> = match cut {
+                    true => plancia_ui::tip::tip(t, sentence, said.clone()),
+                    false => sentence.into(),
+                };
+                row![
+                    widget::icon(t, glyph, ICON_MD, token),
+                    sentence,
+                    Space::new().width(Length::Fill),
+                    small("Dismiss", on(Event::Dismiss(transfer.id))),
+                ]
+            }
         };
-        lines = lines.push(line);
+        lines = lines.push(line.spacing(SPACE_2).align_y(Alignment::Center).height(COPY_LINE));
     }
-    // Three lines at most; more scroll.
-    let room = COPIES_SHOWN * (CONTROL_HEIGHT + SPACE_2) + (COPIES_SHOWN - 1.0) * SPACE_1;
     let lines = scrollable(lines.padding(Padding { right: SCROLLBAR_WIDTH + SPACE_1, ..Padding::ZERO }))
         .direction(plancia_ui::scroll::vertical())
         .width(Length::Fill)
         .style(style::scroll(t));
     column![widget::divider_h(t), container(lines).max_height(room)].spacing(SPACE_1).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_copies_take_a_third_of_the_tab_at_most() {
+        // A dock of the usual height leaves 244 px to the tab: three
+        // lines of copies, and the rest to the list.
+        let room = copies_room(244.0);
+        assert_eq!(room, 81.0);
+        let lines = |count: f32| count * COPY_LINE + (count - 1.0) * COPY_GAP;
+        assert!((lines(3.0)..lines(4.0)).contains(&room));
+        // Never less than one line, however low the dock.
+        assert_eq!(copies_room(40.0), COPY_LINE);
+    }
 }

@@ -186,6 +186,10 @@ pub fn confirm_typed<'a, M: Clone + 'a>(
     let mut place = row![].spacing(SPACE_1);
     if let Some(namespace) = &ask.namespace {
         place = place.push(plain("Namespace")).push(medium(namespace.clone())).push(plain("in"));
+    } else if ask.objects.is_empty() {
+        // A question about the cluster's own things that names what it
+        // is about in its title, and lists nothing.
+        place = place.push(plain("On cluster"));
     } else {
         place = place.push(plain("Cluster-wide in"));
     }
@@ -216,10 +220,12 @@ pub fn confirm_typed<'a, M: Clone + 'a>(
         widget::heading(theme, ask.title.clone()),
         place,
         text(ask.sentence.clone()).size(UI).color(theme.color(T::Text)),
-        container(objects).clip(true),
     ]
     .spacing(SPACE_3)
     .align_x(Alignment::Start);
+    if !ask.objects.is_empty() {
+        body = body.push(container(objects).clip(true));
+    }
     if let Some(typed) = typed {
         body = body.push(typed_name(theme, typed, on_confirm));
     }
