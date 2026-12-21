@@ -250,6 +250,7 @@ impl App {
             // The icon says the kind; the word is only for telling two
             // views of the same name apart.
             .with_detail(twin.then_some(words))
+            .with_whole_detail()
             .dimmed(unserved)
             .with_tip(tip.join(", "))
     }
@@ -275,7 +276,10 @@ impl App {
                     let more = tab.pins.entries.len() - listed;
                     if more > 0 {
                         let all = Message::Pins(tab.id, pins::Event::ShowAll);
-                        let row = NavLeaf::new(format!("{more} more"), None, false, all)
+                        // A chevron where the others have their icon says
+                        // that the row opens something.
+                        let row = NavLeaf::new(format!("{more} more"), Some(Icon::ChevronDown), false, all)
+                            .with_small_icon()
                             .with_tip(format!("Show all {} pinned resources", tab.pins.entries.len()));
                         rows.push(NavChild::Item(row));
                     }

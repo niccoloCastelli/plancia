@@ -502,7 +502,7 @@ impl App {
                     widget::icon_button(
                         t,
                         Icon::Refresh,
-                        "Read the list again",
+                        crate::browser::REFRESH,
                         (!list.is_refreshing()).then_some(Message::Browse(id, Action::Refresh)),
                     ),
                     HEADER_REFRESH_ID,

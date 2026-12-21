@@ -45,6 +45,12 @@ pub struct NavLeaf<M> {
     /// Sent when the row is pressed with the right button: the
     /// application shows the row's menu.
     pub on_menu: Option<M>,
+    /// The words after the label are never cut: the label gives way to
+    /// them. For words that tell two entries of the same label apart.
+    pub detail_whole: bool,
+    /// The icon is drawn small, centred in the slot of the others: for
+    /// a mark such as a chevron, which is no icon of a thing.
+    pub small_icon: bool,
 }
 
 impl<M> NavLeaf<M> {
@@ -60,7 +66,22 @@ impl<M> NavLeaf<M> {
             dim: false,
             tip: None,
             on_menu: None,
+            detail_whole: false,
+            small_icon: false,
         }
+    }
+
+    /// The same entry with its words after the label kept whole: the
+    /// label is cut for them.
+    pub fn with_whole_detail(mut self) -> Self {
+        self.detail_whole = true;
+        self
+    }
+
+    /// The same entry with its icon drawn small, as a mark.
+    pub fn with_small_icon(mut self) -> Self {
+        self.small_icon = true;
+        self
     }
 
     /// The same entry with a menu of its own, asked for with the right
@@ -241,7 +262,8 @@ fn leaf<'a, M: Clone + 'a>(
     // of the row; the label has the rest.
     let detail = item.detail.map(|detail| match room {
         Some(room) => {
-            let most = (room * DETAIL_SHARE).max(0.0);
+            let share = if item.detail_whole { 1.0 } else { DETAIL_SHARE };
+            let most = (room * share).max(0.0);
             let (shown, _) = crate::measure::fit(&detail, UI_SMALL, font::UI, most);
             let taken = crate::measure::width(&shown, UI_SMALL, font::UI) + NAV_GAP;
             (shown, taken)
@@ -256,7 +278,10 @@ fn leaf<'a, M: Clone + 'a>(
         // The colour of the label at rest.
         // A dim entry keeps it: `text-muted` is not for a hover fill.
         let token = if item.selected && !item.dim { T::Text } else { T::TextSecondary };
-        content = content.push(widget::icon(theme, glyph, ICON_MD, token));
+        content = content.push(match item.small_icon {
+            true => container(widget::icon(theme, glyph, ICON_SM, token)).center_x(ICON_MD).into(),
+            false => widget::icon(theme, glyph, ICON_MD, token),
+        });
     } else if keep_slot {
         content = content.push(Space::new().width(ICON_MD));
     }

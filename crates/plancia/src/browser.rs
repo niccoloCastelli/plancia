@@ -530,6 +530,10 @@ pub enum MoreChoice {
     Refresh,
 }
 
+/// What reading the list again is called, on its button of the view
+/// header and in More actions.
+pub const REFRESH: &str = "Refresh";
+
 /// The buttons of the view header that can move into More actions, in
 /// the order they stand; the last gives way first.
 pub const HEADER_ACTIONS: [MoreChoice; 3] = [MoreChoice::Create, MoreChoice::Columns, MoreChoice::Refresh];
@@ -1803,7 +1807,7 @@ impl Browser {
                     // Nothing is created in a read-only cluster.
                     MoreChoice::Create => (crate::create_view::TITLE, Icon::Plus, !self.protect.read_only),
                     MoreChoice::Columns => ("Choose columns", Icon::Columns3, true),
-                    MoreChoice::Refresh => ("Read the list again", Icon::Refresh, !refreshing),
+                    MoreChoice::Refresh => (REFRESH, Icon::Refresh, !refreshing),
                 };
                 match enabled {
                     true => MenuItem::action(label, *choice),

@@ -731,8 +731,8 @@ fn the_icon_buttons_of_a_narrow_view_header_are_whole_or_in_more_actions() {
     let _ = app.update(Message::Browse(id, Action::More(Some(hidden))));
     let labels: Vec<String> =
         browser(&app, id).more_items(hidden).iter().filter_map(|item| item.label().map(str::to_string)).collect();
-    assert_eq!(labels.last().map(String::as_str), Some("Read the list again"), "the last button gave way first");
-    shows(&app, &["Read the list again"]);
+    assert_eq!(labels.last().map(String::as_str), Some("Refresh"), "the last button gave way first");
+    shows(&app, &["Refresh"]);
     key(&mut app, Named::End);
     key(&mut app, Named::Enter);
     assert_eq!(browser(&app, id).more_menu, None);
