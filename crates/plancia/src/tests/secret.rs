@@ -92,6 +92,10 @@ fn values_are_hidden_until_asked_for_one_by_one_or_all() {
     assert_eq!(shown(&app), [true, false, true]);
     let _ = app.update(Message::Browse(id, Action::Reveal(false)));
     assert_eq!(shown(&app), [false, false, false]);
+    // What shows is hidden again when the window goes to the tray.
+    let _ = app.update(Message::Browse(id, Action::Reveal(true)));
+    app.tabs[0].browser.hide_secret_values();
+    assert_eq!(shown(&app), [false, false, false]);
 
     // A copy takes the decoded value whole, hidden or not: the last
     // newline is part of it. Bytes that are no text are not copied.
@@ -143,9 +147,6 @@ fn values_are_edited_as_text_and_saved_in_base64() {
     let rows = &edit(&app, id).rows;
     assert_eq!(rows.iter().map(|row| row.shown).collect::<Vec<_>>(), [true, false, false], "what showed still shows");
     assert!(matches!(rows[2].value, Draft::Binary(_)));
-    // While it is edited the panel stays on the Secret.
-    let _ = app.update(Message::CloseDetail(id));
-    assert!(app.tab(id).unwrap().browser.detail.is_some());
 
     // Saved as it is: nothing is sent.
     secret(&runtime, &mut app, id, Event::Save);
@@ -273,6 +274,7 @@ fn the_values_of_a_secret_render_in_both_themes() {
             let _ = app.update(Message::CycleAppearance);
         }
         secret(&runtime, &mut app, id, Event::Show(0, true));
+        secret(&runtime, &mut app, id, Event::Show(1, true));
         picture(&app, &format!("secret-{theme}-values"));
         secret(&runtime, &mut app, id, Event::Begin);
         let note = row(&app, id, "note");
@@ -280,5 +282,74 @@ fn the_values_of_a_secret_render_in_both_themes() {
         secret(&runtime, &mut app, id, Event::Add);
         secret(&runtime, &mut app, id, Event::Save);
         picture(&app, &format!("secret-{theme}-edit"));
+        send(&runtime, &mut app, Message::CloseDetail(id));
+        picture(&app, &format!("secret-{theme}-discard-question"));
     }
+}
+
+/// Unsaved changes are asked about before the panel leaves the Secret:
+/// by another row, by its close button, by another view. Without
+/// changes nothing is asked.
+#[test]
+fn unsaved_changes_are_asked_about_before_the_panel_leaves_the_secret() {
+    use crate::secret_view::{DISCARD, DISCARD_SENTENCE, ENDS_WITH_BREAK};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(cluster()));
+    let (mut app, id) = opened(&runtime, &server);
+    let asking = |app: &App| matches!(app.tab(id).unwrap().browser.ask, Some(Ask::DiscardSecret { .. }));
+    let editing =
+        |app: &App| app.tab(id).unwrap().browser.detail.as_ref().is_some_and(|detail| detail.secret.is_some());
+    const QUESTION: &str = "Discard the changes to Secret api?";
+
+    // A value that ends with a line break says so where it shows: in
+    // reading once it is shown, in editing under its field.
+    hides(&app, &[ENDS_WITH_BREAK]);
+    secret(&runtime, &mut app, id, Event::Show(1, true));
+    shows(&app, &[ENDS_WITH_BREAK]);
+    secret(&runtime, &mut app, id, Event::Show(1, false));
+
+    // Nothing changed: the panel closes and the edit with it.
+    secret(&runtime, &mut app, id, Event::Begin);
+    shows(&app, &[ENDS_WITH_BREAK]);
+    send(&runtime, &mut app, Message::CloseDetail(id));
+    assert!(!asking(&app) && app.tab(id).unwrap().browser.detail.is_none());
+
+    // Changed: closing asks, with focus on Cancel; Cancel keeps both.
+    select_row(&runtime, &mut app, id, 0);
+    secret(&runtime, &mut app, id, Event::Begin);
+    let token = row(&app, id, "token");
+    type_text(&runtime, &mut app, id, token, "mine");
+    send(&runtime, &mut app, Message::CloseDetail(id));
+    assert!(asking(&app) && editing(&app));
+    shows(&app, &[QUESTION, DISCARD_SENTENCE, "Cancel", DISCARD]);
+    let enter = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
+    let _ = app.update(Message::Shell(Msg::Key(enter, Default::default(), false)));
+    assert!(!asking(&app) && editing(&app), "Enter is Cancel");
+    assert_eq!(panel(&app, id).key.name, "api");
+
+    // Another view asks too; Discard drops the changes and goes there.
+    let pods = app.tab(id).unwrap().browser.catalog().unwrap().lookup("pods").unwrap().clone();
+    send(&runtime, &mut app, Message::OpenKind(id, Section::Workloads, pods));
+    assert!(asking(&app) && list(&app, id).kind.kind == "Secret", "not gone yet");
+    send(&runtime, &mut app, Message::Browse(id, Action::Ask(AskEvent::Confirm)));
+    assert!(!asking(&app) && !editing(&app));
+    assert_eq!(list(&app, id).kind.kind, "Pod");
+    assert_eq!(held(&server)["token"], "dC0x", "nothing was saved");
+    assert!(writes(&server).is_empty());
+
+    // Another row asks, and Discard shows that row.
+    open_kind(&runtime, &mut app, id, Section::Config, "secrets");
+    let _ = app.update(Message::SetFilter(id, String::new()));
+    let api = (0..list(&app, id).len()).find(|at| list(&app, id).row(*at).unwrap().key.name == "api").unwrap();
+    let other = (0..list(&app, id).len()).find(|at| *at != api).unwrap();
+    select_row(&runtime, &mut app, id, api);
+    secret(&runtime, &mut app, id, Event::Begin);
+    let note = row(&app, id, "note");
+    secret(&runtime, &mut app, id, Event::Remove(note));
+    send(&runtime, &mut app, Message::SelectRow(id, other));
+    assert!(asking(&app) && panel(&app, id).key.name == "api");
+    send(&runtime, &mut app, Message::Browse(id, Action::Ask(AskEvent::Confirm)));
+    read_detail(&runtime, &mut app, id);
+    assert_ne!(panel(&app, id).key.name, "api");
+    assert!(!editing(&app) && writes(&server).is_empty());
 }

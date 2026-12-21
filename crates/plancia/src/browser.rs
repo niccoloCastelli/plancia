@@ -1123,6 +1123,9 @@ pub enum Ask {
     /// Save the edited values of the Secret in the side panel? Asked on
     /// a protected cluster only.
     SaveSecret { ask: plancia_ui::confirm::Confirm },
+    /// Drop the unsaved changes to the values of the Secret of this
+    /// name? Asked when the panel is about to leave it.
+    DiscardSecret { name: String },
 }
 
 /// The widget id of the field of the scale dialog.
@@ -2240,7 +2243,7 @@ impl Browser {
             && match &self.ask {
                 Some(Ask::Confirm { operation, .. }) => matches!(operation, Operation::Delete | Operation::Drain),
                 Some(Ask::Apply { .. } | Ask::SaveSecret { .. }) => true,
-                Some(Ask::Scale { .. }) | None => false,
+                Some(Ask::Scale { .. } | Ask::DiscardSecret { .. }) | None => false,
             }
     }
 
@@ -2297,6 +2300,10 @@ impl Browser {
             (AskEvent::Confirm, Some(Ask::Confirm { operation, targets, .. })) => Effect::Operate(targets, operation),
             (AskEvent::Confirm, Some(Ask::Apply { .. })) => self.send_yaml(false),
             (AskEvent::Confirm, Some(Ask::SaveSecret { .. })) => self.send_secret(),
+            (AskEvent::Confirm, Some(Ask::DiscardSecret { .. })) => {
+                self.drop_secret_edit();
+                Effect::None
+            }
             (AskEvent::Confirm, Some(Ask::Scale { target, current, text })) => match text.parse::<i32>() {
                 // On a protected cluster stopping every pod is asked
                 // about once more.
@@ -2598,6 +2605,36 @@ impl Browser {
                 }
             },
             _ => Effect::None,
+        }
+    }
+
+    /// The name of the Secret whose values are being edited with changes
+    /// that are not saved: leaving it now would lose them.
+    pub fn secret_unsaved(&self) -> Option<&str> {
+        let detail = self.detail.as_ref()?;
+        detail.secret.as_ref().filter(|edit| edit.is_changed()).map(|_| detail.key.name.as_str())
+    }
+
+    /// Whether the values of a Secret are being edited at all.
+    pub fn secret_editing(&self) -> bool {
+        self.detail.as_ref().is_some_and(|detail| detail.secret.is_some())
+    }
+
+    /// Leave the edit of a Secret's values, with whatever was typed.
+    pub fn drop_secret_edit(&mut self) {
+        if let Some(detail) = &mut self.detail {
+            detail.secret = None;
+        }
+    }
+
+    /// Hide the values of a Secret that show: the window is going away.
+    pub fn hide_secret_values(&mut self) {
+        if let Some(detail) = &mut self.detail {
+            detail.revealed = false;
+            detail.shown.clear();
+            if let Some(edit) = &mut detail.secret {
+                edit.hide_all();
+            }
         }
     }
 

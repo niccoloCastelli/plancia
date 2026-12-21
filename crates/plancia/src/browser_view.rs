@@ -1134,6 +1134,16 @@ impl App {
                     self.typed_name(tab),
                 )
             }
+            Ask::DiscardSecret { name } => plancia_ui::confirm::question(
+                t,
+                format!("Discard the changes to Secret {name}?"),
+                crate::secret_view::DISCARD_SENTENCE,
+                crate::secret_view::DISCARD,
+                true,
+                ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+                answer(AskEvent::Cancel),
+                answer(AskEvent::Confirm),
+            ),
             Ask::Scale { target, current, text: typed } => {
                 let field = iced::widget::text_input("Replicas", typed)
                     .id(SCALE_ID)

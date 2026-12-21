@@ -150,6 +150,9 @@ pub struct ClusterTab {
     /// The dialog that creates resources from a template or a file,
     /// while it is open.
     pub create: Option<crate::create::Create>,
+    /// What was asked for while the values of a Secret were being edited
+    /// with unsaved changes: it goes ahead if they are discarded.
+    after_discard: Option<Box<Message>>,
     /// Where the cluster's Prometheus is, once that is known.
     pub prometheus: Prometheus,
     /// What every change to the cluster asks first: shut while the
@@ -742,6 +745,12 @@ impl App {
         if self.confirm_withheld(&message) {
             return Task::none();
         }
+        // Unsaved changes to a Secret's values are asked about before
+        // anything takes the side panel off the Secret.
+        let message = match self.keep_secret_edit(message) {
+            Ok(message) => message,
+            Err(task) => return task,
+        };
         let task = self.handle(message);
         let task = match self.sync_protection() {
             Some(focus) => Task::batch([task, focus]),
@@ -795,6 +804,52 @@ impl App {
         self.tab(id).is_some_and(ClusterTab::name_missing)
     }
 
+    /// Stand between a message and the edit of a Secret's values it
+    /// would end: selecting another object, closing the panel, going to
+    /// another view. With unsaved changes the message waits for the
+    /// answer to a question (`Err`: nothing more to do now); without, the
+    /// edit simply ends and the message goes on. The answer Discard
+    /// drops the changes and lets what waited go ahead.
+    fn keep_secret_edit(&mut self, message: Message) -> Result<Message, Task<Message>> {
+        use crate::browser::{Ask, AskEvent};
+        let id = match &message {
+            Message::Browse(id, Action::Ask(AskEvent::Confirm)) => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) else { return Ok(message) };
+                if !matches!(tab.browser.ask, Some(Ask::DiscardSecret { .. })) {
+                    return Ok(message);
+                }
+                tab.browser.ask = None;
+                tab.browser.drop_secret_edit();
+                return Err(match tab.after_discard.take() {
+                    Some(waited) => self.update(*waited),
+                    None => Task::none(),
+                });
+            }
+            Message::SelectRow(id, _)
+            | Message::CloseDetail(id)
+            | Message::OpenKind(id, ..)
+            | Message::SelectSection(id, _)
+            | Message::Reveal(id, ..)
+            | Message::OpenObject(id, ..) => *id,
+            _ => return Ok(message),
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else { return Ok(message) };
+        match tab.browser.secret_unsaved().map(str::to_string) {
+            Some(name) => {
+                tab.browser.ask = Some(Ask::DiscardSecret { name });
+                tab.after_discard = Some(Box::new(message));
+                Err(Task::none())
+            }
+            None => {
+                // Nothing to lose: the edit ends and the panel is free.
+                if tab.browser.secret_editing() {
+                    tab.browser.drop_secret_edit();
+                }
+                Ok(message)
+            }
+        }
+    }
+
     /// Keep every open cluster as careful as the settings say: its pages
     /// know whether it is protected or read-only, its gate is shut or
     /// open, and the name field of a question starts empty and with the
@@ -841,6 +896,11 @@ impl App {
             }
             if let Some(argo) = tab.argo.as_mut().filter(|argo| argo.protect != protect) {
                 argo.protect.clone_from(&protect);
+            }
+            // What waited for the answer about a Secret's changes goes
+            // with the question.
+            if !matches!(tab.browser.ask, Some(crate::browser::Ask::DiscardSecret { .. })) {
+                tab.after_discard = None;
             }
             let naming = tab.name_wanted().is_some();
             if !naming {
@@ -1653,6 +1713,11 @@ impl App {
         }
         self.window_open = false;
         trace::mark("window closed, staying in the tray");
+        // What a Secret showed is hidden again: the window comes back
+        // whenever, to whoever.
+        for tab in &mut self.tabs {
+            tab.browser.hide_secret_values();
+        }
         // Nothing floats over a window that is not there.
         self.menu = None;
         self.rail_menu = None;
@@ -1717,6 +1782,7 @@ impl App {
             prometheus: Prometheus::Unknown,
             gate,
             create: None,
+            after_discard: None,
             typed: String::new(),
             naming: false,
             history_asked: 0,

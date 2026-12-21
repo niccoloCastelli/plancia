@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::widget::text_editor::{Action as TextAction, Edit as TextEdit};
-use plancia_core::create::{self, Applied, DEFAULT_NAMESPACE, Manifest, Template};
+use plancia_core::create::{self, Applied, Change, DEFAULT_NAMESPACE, Manifest, Template};
 use plancia_core::{ObjKey, ResourceKind};
 use plancia_ui::confirm::Confirm;
 use plancia_ui::editor::{self, Assist, Editor, Hints, Problem, Severity};
@@ -132,8 +132,11 @@ pub enum Event {
     /// being typed or the find bar; then the dialog, unless its text was
     /// changed by hand.
     Cancel,
-    /// The Close button: the dialog goes, with its text.
+    /// The Close button: the dialog goes; a text that was typed in is
+    /// asked about first.
     Close,
+    /// The answer to that question: the text goes.
+    Discard,
     /// A press on the backdrop: the dialog stays, with what was typed.
     Backdrop,
     /// What the server said to each document sent, for the run of this number.
@@ -185,8 +188,15 @@ pub struct Create {
     /// was a dry run. Emptied when the text changes.
     pub results: Vec<Line>,
     pub dry_run: bool,
-    /// The question before an apply on a protected cluster.
+    /// The question before an apply: with the cluster's name on a
+    /// protected cluster, else a plain one when objects that exist would
+    /// be changed.
     pub ask: Option<Confirm>,
+    /// The question before a text that was typed in is dropped.
+    pub discarding: bool,
+    /// The dry run on its way was asked by Apply, to learn which
+    /// objects exist: the apply follows it.
+    applying: bool,
     /// The name being typed for a new template.
     pub naming: Option<String>,
     /// The saved template the user is asked about before it is deleted.
@@ -227,6 +237,8 @@ impl Create {
             results: Vec::new(),
             dry_run: false,
             ask: None,
+            discarding: false,
+            applying: false,
             naming: None,
             removing: None,
             note: None,
@@ -389,7 +401,13 @@ impl Create {
                     });
                     return Effect::None;
                 }
-                self.send(false)
+                // Which objects exist is the server's to say: the last
+                // dry run of this text said it, or one is asked for now.
+                if !self.results.is_empty() && self.dry_run {
+                    return self.apply_checked();
+                }
+                self.applying = true;
+                self.send(true)
             }
             Event::Confirm => match self.ask.take() {
                 Some(_) => self.send(false),
@@ -398,16 +416,14 @@ impl Create {
             Event::Cancel => {
                 // The question goes first, then the name being typed,
                 // then the find bar of the editor; then the dialog.
-                if self.ask.take().is_some() {
+                if self.ask.take().is_some() || std::mem::take(&mut self.discarding) {
                     return Effect::FocusEditor;
                 }
                 if self.naming.take().is_some() || self.removing.take().is_some() {
                     return Effect::None;
                 }
                 match self.editor.dismiss() {
-                    // Escape does not throw typed text away: Close does.
-                    editor::Effect::None if self.touched => Effect::None,
-                    editor::Effect::None => Effect::Close,
+                    editor::Effect::None => self.update(Event::Close),
                     effect => Effect::Editor(effect),
                 }
             }
@@ -415,7 +431,19 @@ impl Create {
                 if self.state == State::Applying {
                     return Effect::None;
                 }
+                // A text that was typed in is not dropped unasked.
+                if self.touched {
+                    self.discarding = true;
+                    return Effect::None;
+                }
                 Effect::Close
+            }
+            Event::Discard => {
+                if std::mem::take(&mut self.discarding) {
+                    Effect::Close
+                } else {
+                    Effect::None
+                }
             }
             Event::Sent(run, dry_run, outcomes) => {
                 if run != self.run || !self.is_busy() {
@@ -424,6 +452,7 @@ impl Create {
                 self.state = State::Editing;
                 self.editor.lock(false);
                 self.dry_run = dry_run;
+                let applying = std::mem::take(&mut self.applying) && dry_run;
                 let documents = create::documents(self.editor.text());
                 self.results = outcomes
                     .into_iter()
@@ -446,6 +475,10 @@ impl Create {
                         })
                     })
                     .collect::<Vec<_>>();
+                // The dry run Apply asked for: now the apply, or its question.
+                if applying {
+                    return self.apply_checked();
+                }
                 if remarks.is_empty() { Effect::None } else { Effect::Editor(self.editor.remark(remarks)) }
             }
             Event::Show(at) => match self.results.get(at).and_then(|line| line.outcome.as_ref().ok()) {
@@ -519,6 +552,49 @@ impl Create {
     }
 
     /// The sentence over the results: how the last send went.
+    /// Apply, now that the server said which objects exist: at once
+    /// when all are new, after a plain question when some would change.
+    fn apply_checked(&mut self) -> Effect {
+        let existing: Vec<String> = self
+            .results
+            .iter()
+            .filter(|line| matches!(&line.outcome, Ok(applied) if applied.change == Change::Accepted { exists: true }))
+            .map(|line| line.title.clone())
+            .collect();
+        if existing.is_empty() {
+            return self.send(false);
+        }
+        // The namespace they are all in, where there is one.
+        let mut places = self.results.iter().filter_map(|line| match &line.outcome {
+            Ok(applied) if applied.change == (Change::Accepted { exists: true }) => Some(applied.key.namespace.clone()),
+            _ => None,
+        });
+        let namespace = places.next().flatten().filter(|first| places.all(|place| place.as_ref() == Some(first)));
+        let others = self.manifests().len().saturating_sub(existing.len());
+        let (title, mut sentence) = match existing.len() {
+            1 => ("Update 1 existing object?".to_string(), "It is changed to what the text says.".to_string()),
+            count => {
+                (format!("Update {count} existing objects?"), "They are changed to what the text says.".to_string())
+            }
+        };
+        match others {
+            0 => {}
+            1 => sentence.push_str(" 1 other object is created."),
+            count => sentence.push_str(&format!(" {count} other objects are created.")),
+        }
+        self.ask = Some(Confirm {
+            title,
+            namespace,
+            cluster: self.context.clone(),
+            sentence,
+            objects: existing,
+            action: "Apply".to_string(),
+            destructive: false,
+        });
+        Effect::None
+    }
+
+    /// The sentence over the results: how the last send went.
     pub fn summary(&self) -> Option<(bool, String)> {
         if self.results.is_empty() {
             return None;
@@ -526,11 +602,28 @@ impl Create {
         let failed = self.results.iter().filter(|line| line.outcome.is_err()).count();
         let done = self.results.len() - failed;
         let objects = |count: usize| if count == 1 { "1 object".to_string() } else { format!("{count} objects") };
+        // What a dry run would do: how many created, how many updated.
+        let would = |exists: bool| {
+            self.results
+                .iter()
+                .filter(|line| matches!(&line.outcome, Ok(applied) if applied.change == Change::Accepted { exists }))
+                .count()
+        };
+        let parts: Vec<String> = [(would(false), "would be created"), (would(true), "would be updated")]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, word)| format!("{count} {word}"))
+            .collect();
+        let parts = parts.join(", ");
         Some(match (self.dry_run, failed) {
-            (true, 0) => (true, format!("The server accepts {}. Nothing was changed yet.", objects(done))),
-            (true, _) => {
+            (true, 0) => (true, format!("The server accepts {}: {parts}. Nothing was changed yet.", objects(done))),
+            (true, _) if parts.is_empty() => {
                 (false, format!("The server refuses {} of {}. Nothing was changed.", failed, self.results.len()))
             }
+            (true, _) => (
+                false,
+                format!("The server refuses {} of {}; {parts}. Nothing was changed.", failed, self.results.len()),
+            ),
             (false, 0) => (true, format!("Applied {}.", objects(done))),
             (false, _) if done == 0 => (false, "Nothing was applied.".to_string()),
             (false, _) => (false, format!("Applied {}; {} could not be.", objects(done), failed)),
@@ -540,8 +633,6 @@ impl Create {
 
 #[cfg(test)]
 mod tests {
-    use plancia_core::create::Change;
-
     use super::*;
 
     fn dialog(namespaces: &[&str], protect: Protection, root: Option<PathBuf>) -> Create {
@@ -607,7 +698,13 @@ mod tests {
         assert_eq!(create.state, State::Editing);
         assert_eq!(create.results.len(), 3);
         assert_eq!((create.results[1].line, create.results[1].title.as_str()), (6, "Namespace team"));
-        assert_eq!(create.summary(), Some((false, "The server refuses 1 of 3. Nothing was changed.".into())));
+        assert_eq!(
+            create.summary(),
+            Some((
+                false,
+                "The server refuses 1 of 3; 1 would be created, 1 would be updated. Nothing was changed.".into()
+            ))
+        );
         // The refusal is marked on the document's first line.
         assert!(
             create.editor.problems().iter().any(|problem| problem.line == 5 && problem.message.starts_with("Server:"))
@@ -624,10 +721,18 @@ mod tests {
     #[test]
     fn applying_reports_each_document_and_leads_to_what_it_made() {
         let mut create = dialog(&["shop"], Protection::default(), None);
-        let Effect::Send { run, dry_run: false, manifests, .. } = create.update(Event::Apply) else {
+        // Apply first asks the server which objects exist. All new: the
+        // apply follows at once.
+        let Effect::Send { run, dry_run: true, .. } = create.update(Event::Apply) else {
+            panic!("a dry run is sent first")
+        };
+        let new = applied("Deployment", "my-app", Change::Accepted { exists: false });
+        let Effect::Send { run, dry_run: false, manifests, .. } =
+            create.update(Event::Sent(run, true, vec![(0, Ok(new))]))
+        else {
             panic!("an apply is sent")
         };
-        assert_eq!((manifests.len(), create.state), (1, State::Applying));
+        assert_eq!((manifests.len(), create.state, create.ask.is_some()), (1, State::Applying, false));
         // Nothing else starts while it is on its way.
         assert_eq!(create.update(Event::Validate), Effect::None);
         assert_eq!(create.update(Event::Choose(3)), Effect::None);
@@ -638,12 +743,76 @@ mod tests {
         // Typing makes what the server said stale.
         let _ = create.update(Event::Editor(editor::Event::Action(TextAction::Edit(TextEdit::Insert('#')))));
         assert!(create.results.is_empty() && create.summary().is_none());
-        // Escape does not throw typed text away; Close does. Untouched,
-        // Escape closes the dialog when nothing else is open in it.
+        // A text that was typed in is not dropped unasked, by Escape or
+        // by Close: Cancel keeps it, Discard lets it go.
         assert_eq!(create.update(Event::Cancel), Effect::None);
-        assert_eq!(create.update(Event::Close), Effect::Close);
+        assert!(create.discarding);
+        assert_eq!(create.update(Event::Cancel), Effect::FocusEditor);
+        assert!(!create.discarding);
+        assert_eq!(create.update(Event::Discard), Effect::None, "nothing was asked");
+        assert_eq!(create.update(Event::Close), Effect::None);
+        assert!(create.discarding);
+        assert_eq!(create.update(Event::Discard), Effect::Close);
+        // Untouched, both close at once.
         let _ = create.update(Event::Choose(1));
         assert_eq!(create.update(Event::Cancel), Effect::Close);
+        assert_eq!(create.update(Event::Close), Effect::Close);
+    }
+
+    #[test]
+    fn objects_that_exist_are_counted_and_asked_about_before_they_are_updated() {
+        let mut create = dialog(&["shop"], Protection::default(), None);
+        let text = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: c\n";
+        let _ = create.put(text.to_string());
+        let checked = || {
+            vec![
+                (0, Ok(applied("ConfigMap", "a", Change::Accepted { exists: false }))),
+                (1, Ok(applied("ConfigMap", "b", Change::Accepted { exists: true }))),
+                (2, Ok(applied("Secret", "c", Change::Accepted { exists: false }))),
+            ]
+        };
+        // Validate says how many of each.
+        let Effect::Send { run, dry_run: true, .. } = create.update(Event::Validate) else { panic!("a dry run") };
+        let _ = create.update(Event::Sent(run, true, checked()));
+        let said = "The server accepts 3 objects: 2 would be created, 1 would be updated. Nothing was changed yet.";
+        assert_eq!(create.summary(), Some((true, said.into())));
+        // Apply after it needs no second dry run: it asks at once.
+        assert_eq!(create.update(Event::Apply), Effect::None);
+        let ask = create.ask.clone().expect("a question");
+        assert_eq!(ask.title, "Update 1 existing object?");
+        assert_eq!(ask.namespace.as_deref(), Some("shop"));
+        assert_eq!(ask.sentence, "It is changed to what the text says. 2 other objects are created.");
+        assert_eq!(
+            (ask.objects, ask.action.as_str(), ask.destructive),
+            (vec!["ConfigMap b".to_string()], "Apply", false)
+        );
+        assert!(!create.guarded(), "a plain question");
+        // Cancelled, nothing is sent; confirmed, the apply goes.
+        assert_eq!(create.update(Event::Cancel), Effect::FocusEditor);
+        let _ = create.update(Event::Apply);
+        assert!(matches!(create.update(Event::Confirm), Effect::Send { dry_run: false, .. }));
+        let run = create.run;
+        let _ = create.update(Event::Sent(run, false, Vec::new()));
+
+        // Without a Validate before it, Apply asks the server first and
+        // then the user.
+        let _ = create.put(text.to_string());
+        let Effect::Send { run, dry_run: true, .. } = create.update(Event::Apply) else { panic!("a dry run") };
+        assert_eq!(create.update(Event::Sent(run, true, checked())), Effect::None);
+        assert_eq!(create.ask.as_ref().map(|ask| ask.title.as_str()), Some("Update 1 existing object?"));
+        // Several: the plural.
+        let _ = create.update(Event::Cancel);
+        let both = vec![
+            (0, Ok(applied("ConfigMap", "a", Change::Accepted { exists: true }))),
+            (1, Ok(applied("ConfigMap", "b", Change::Accepted { exists: true }))),
+            (2, Ok(applied("Secret", "c", Change::Accepted { exists: false }))),
+        ];
+        let Effect::Send { run, .. } = create.update(Event::Validate) else { panic!("a dry run") };
+        let _ = create.update(Event::Sent(run, true, both));
+        let _ = create.update(Event::Apply);
+        let ask = create.ask.clone().unwrap();
+        assert_eq!(ask.title, "Update 2 existing objects?");
+        assert_eq!(ask.sentence, "They are changed to what the text says. 1 other object is created.");
     }
 
     #[test]

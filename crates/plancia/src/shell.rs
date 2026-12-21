@@ -917,7 +917,13 @@ impl App {
         } else if self.active_tab().is_some_and(|tab| tab.automations.ask.is_some()) {
             Some("automations-ask")
         } else if let Some(create) = self.active_tab().and_then(|tab| tab.create.as_ref()) {
-            Some(if create.ask.is_some() { "create-ask" } else { "create" })
+            Some(if create.ask.is_some() {
+                "create-ask"
+            } else if create.discarding {
+                "create-discard"
+            } else {
+                "create"
+            })
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
@@ -1354,6 +1360,7 @@ impl App {
             let answer = |event| Message::Create(tab.id, event);
             return Some(match create.ask {
                 Some(_) => (vec![answer(Event::Cancel), answer(Event::Confirm)], 0),
+                None if create.discarding => (vec![answer(Event::Cancel), answer(Event::Discard)], 0),
                 None => (vec![answer(Event::Close), answer(Event::Validate), answer(Event::Apply)], 1),
             });
         }

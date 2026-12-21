@@ -23,6 +23,12 @@ pub const EDIT_VALUES: &str = "Edit values";
 pub const ADD_KEY: &str = "Add key";
 pub const REMOVED: &str = "Removed when saved";
 pub const UNDO: &str = "Undo";
+/// Under a value whose last character is a line break.
+pub const ENDS_WITH_BREAK: &str = "Ends with a line break";
+/// The question before unsaved changes are dropped: its sentence and
+/// its button. Its title is "Discard the changes to Secret NAME?".
+pub const DISCARD_SENTENCE: &str = "They were not saved.";
+pub const DISCARD: &str = "Discard";
 pub const LOAD_LATEST: &str = "Load the latest";
 pub const CONFLICT: &str = "This Secret changed in the cluster while it was edited here, so nothing was saved. Load the latest to start over from it.";
 
@@ -51,10 +57,19 @@ impl App {
                 // Bytes that are not text: their size is all there is to show.
                 Some(size) => (widget::muted(t, size.clone()), Space::new().width(2.0 * ICON_BUTTON + SPACE_1).into()),
                 None => {
-                    let value = if shown {
-                        detail::selectable(t, &entry.value, true, move |action| {
+                    let value: Element<'a, Message> = if shown {
+                        let value = detail::selectable(t, &entry.value, true, move |action| {
                             Message::Browse(id, Action::Data(at, action))
-                        })
+                        });
+                        // A last line break is easy to miss, and often
+                        // not meant: it is said.
+                        if entry.value.text().ends_with('\n') {
+                            column![value, text(ENDS_WITH_BREAK).size(UI_SMALL).color(t.color(T::TextSecondary))]
+                                .spacing(2)
+                                .into()
+                        } else {
+                            value
+                        }
                     } else {
                         text(DOTS).size(UI).color(t.color(T::TextMuted)).into()
                     };
@@ -204,6 +219,9 @@ impl App {
                 Draft::Text { .. } => text(DOTS).size(UI).color(t.color(T::TextMuted)).into(),
             };
             let mut block = column![head, value].spacing(SPACE_1);
+            if entry.ends_with_break() {
+                block = block.push(text(ENDS_WITH_BREAK).size(UI_SMALL).color(t.color(T::TextSecondary)));
+            }
             if let Some(problem) = &entry.problem {
                 block = block.push(text(problem.as_str()).size(UI_SMALL).color(t.color(T::DangerText)));
             }

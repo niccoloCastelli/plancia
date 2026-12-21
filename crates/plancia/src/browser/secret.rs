@@ -70,6 +70,16 @@ impl Row {
         }
     }
 
+    /// Whether the value is text whose last character is a line break:
+    /// easy to miss in a field, and often not meant.
+    pub fn ends_with_break(&self) -> bool {
+        match &self.value {
+            Draft::Text { original: Some(original), edited: false, .. } => original.ends_with(b"\n"),
+            Draft::Text { content, .. } => content.text().ends_with('\n'),
+            Draft::Binary(_) => false,
+        }
+    }
+
     /// "Binary, 2 bytes" for a value that is not text.
     pub fn binary(&self) -> Option<String> {
         match &self.value {
@@ -271,6 +281,25 @@ impl SecretEdit {
         content.perform(action);
     }
 
+    /// Whether leaving now would lose something: the rows differ from
+    /// the Secret as it was read, and the change is not on its way.
+    pub fn is_changed(&self) -> bool {
+        let Some(object) = &self.object else { return false };
+        if matches!(self.state, State::Loading | State::Saving) {
+            return false;
+        }
+        let wanted: Vec<(String, Vec<u8>)> =
+            self.rows.iter().filter(|row| !row.removed).map(|row| (row.key.clone(), row.bytes())).collect();
+        !matches!(secret::patch(object, &wanted), Ok(None))
+    }
+
+    /// Hide every value again.
+    pub fn hide_all(&mut self) {
+        for row in &mut self.rows {
+            row.shown = false;
+        }
+    }
+
     /// Work out the change that makes the Secret what the rows say.
     pub fn seal(&mut self) -> Outcome {
         let Some(object) = self.object.clone() else { return Outcome::Invalid };
@@ -356,6 +385,20 @@ mod tests {
         // Moving the caret in a value is not a change.
         edit.type_in(0, Action::SelectAll);
         assert_eq!(edit.seal(), Outcome::Unchanged);
+        assert!(!edit.is_changed(), "nothing to lose yet");
+        // A value that ends with a line break says so, before and after
+        // it is typed in.
+        let breaks: Vec<bool> = edit.rows.iter().map(Row::ends_with_break).collect();
+        assert_eq!(breaks, [true, false, false]);
+        type_text(&mut edit, 2, "admin\n");
+        assert!(edit.rows[2].ends_with_break() && edit.is_changed());
+        type_text(&mut edit, 2, "admin");
+        assert!(!edit.rows[2].ends_with_break() && !edit.is_changed());
+        edit.remove(0, true);
+        assert!(edit.is_changed());
+        edit.remove(0, false);
+        edit.hide_all();
+        assert!(edit.rows.iter().all(|row| !row.shown));
         // Typing into a binary value does nothing.
         type_text(&mut edit, 1, "oops");
         assert_eq!(edit.seal(), Outcome::Unchanged);

@@ -585,11 +585,11 @@ impl Change {
     /// The word for a line of results.
     pub fn word(&self) -> &'static str {
         match self {
-            Change::Created => "created",
-            Change::Updated => "updated",
-            Change::Unchanged => "unchanged",
-            Change::Accepted { exists: false } => "would be created",
-            Change::Accepted { exists: true } => "would be updated",
+            Change::Created => "Created",
+            Change::Updated => "Updated",
+            Change::Unchanged => "Unchanged",
+            Change::Accepted { exists: false } => "Would be created",
+            Change::Accepted { exists: true } => "Would be updated",
         }
     }
 }

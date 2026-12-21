@@ -71,8 +71,8 @@ fn a_resource_is_made_from_a_template_checked_applied_and_opened() {
 
     // Validate is the server's dry run: nothing is stored.
     create(&runtime, &mut app, id, Event::Validate);
-    shows(&app, &["The server accepts 1 object. Nothing was changed yet.", "ConfigMap shop/my-config"]);
-    shows(&app, &["would be created"]);
+    shows(&app, &["The server accepts 1 object: 1 would be created. Nothing was changed yet."]);
+    shows(&app, &["ConfigMap shop/my-config", "Would be created"]);
     hides(&app, &["Open"]);
     assert!(server.object("configmaps", Some("shop"), "my-config").is_none());
     assert_eq!(stored(&server), 0, "{:?}", writes(&server));
@@ -80,7 +80,7 @@ fn a_resource_is_made_from_a_template_checked_applied_and_opened() {
     // Apply creates it, says so, and leads to it in its list.
     create(&runtime, &mut app, id, Event::Apply);
     assert_eq!(server.object("configmaps", Some("shop"), "my-config").unwrap()["data"]["key"], "value");
-    shows(&app, &["Applied 1 object.", "ConfigMap shop/my-config", "created", "Open"]);
+    shows(&app, &["Applied 1 object.", "ConfigMap shop/my-config", "Created", "Open"]);
     drive(&mut app, |ui| ui.click("Open").map(drop));
     let tab = app.tab(id).unwrap();
     assert!(tab.create.is_none(), "the dialog made way");
@@ -92,8 +92,17 @@ fn a_resource_is_made_from_a_template_checked_applied_and_opened() {
     let _ = app.update(Message::OpenCreate);
     let config = template(&app, id, "ConfigMap");
     create(&runtime, &mut app, id, Event::Choose(config));
+    // It exists now: Validate says so, and Apply asks before it
+    // touches what is there.
+    create(&runtime, &mut app, id, Event::Validate);
+    shows(&app, &["The server accepts 1 object: 1 would be updated. Nothing was changed yet.", "Would be updated"]);
+    let before = stored(&server);
     create(&runtime, &mut app, id, Event::Apply);
-    shows(&app, &["Applied 1 object.", "unchanged"]);
+    shows(&app, &["Update 1 existing object?", "It is changed to what the text says.", "Cancel", "Apply"]);
+    assert_eq!(app.tab(id).unwrap().name_wanted(), None, "a plain question");
+    assert_eq!(stored(&server), before);
+    create(&runtime, &mut app, id, Event::Confirm);
+    shows(&app, &["Applied 1 object.", "Unchanged"]);
 }
 
 #[test]
@@ -128,12 +137,12 @@ fn a_dropped_file_with_several_documents_is_applied_one_by_one() {
     // Each document has its own line of results: two are made, a custom
     // kind among them, and the one the cluster has no kind for says so.
     create(&runtime, &mut app, id, Event::Validate);
-    shows(&app, &["The server refuses 1 of 3. Nothing was changed."]);
+    shows(&app, &["The server refuses 1 of 3; 2 would be created. Nothing was changed."]);
     assert_eq!(stored(&server), 0);
     create(&runtime, &mut app, id, Event::Apply);
     shows(&app, &["Applied 2 objects; 1 could not be.", "ConfigMap shop/flags", "Widget shop/gear", "Thing lost"]);
     // Each line has the status mark with its word.
-    shows(&app, &["created", crate::create_view::FAILED]);
+    shows(&app, &["Created", crate::create_view::FAILED]);
     let lines = &dialog(&app, id).results;
     assert!(lines[0].outcome.is_ok() && lines[1].outcome.is_ok());
     assert!(lines[2].outcome.as_ref().unwrap_err().contains("serves no kind Thing in nowhere.test/v1"));
@@ -170,14 +179,30 @@ fn escape_keeps_a_text_that_was_typed_and_close_does_not() {
     press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
     assert!(!open(&app));
 
-    // With something typed, Escape and a press beside the dialog leave
-    // it; Enter outside the editor validates, it never closes or applies.
+    // With something typed, a press beside the dialog does nothing, and
+    // Escape, Close and the x ask before the text is dropped. The
+    // question starts on Cancel: Enter keeps the text.
+    use crate::create_view::{DISCARD, DISCARD_SENTENCE, DISCARD_TITLE};
     let _ = app.update(Message::OpenCreate);
     let typed = plancia_ui::editor::Event::Action(Text::Edit(Change::Paste(Arc::new("# mine\n".into()))));
     create(&runtime, &mut app, id, Event::Editor(typed));
-    press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
     create(&runtime, &mut app, id, Event::Backdrop);
-    assert!(open(&app));
+    hides(&app, &[DISCARD_TITLE]);
+    press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
+    shows(&app, &[DISCARD_TITLE, DISCARD_SENTENCE, "Cancel", DISCARD]);
+    press_key(&mut app, Key::Named(Named::Enter), Modifiers::empty());
+    assert!(open(&app) && !dialog(&app, id).discarding, "Enter is Cancel");
+    drive(&mut app, |ui| ui.click("Close").map(drop));
+    assert!(open(&app) && dialog(&app, id).discarding);
+    press_key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
+    assert!(open(&app) && !dialog(&app, id).discarding, "Escape is Cancel too");
+    drive(&mut app, |ui| ui.click(selector::id(chrome::DIALOG_CLOSE_ID)).map(drop));
+    assert!(dialog(&app, id).discarding, "the x asks as Close does");
+    drive(&mut app, |ui| ui.click(DISCARD).map(drop));
+    assert!(!open(&app));
+
+    // Enter outside the editor validates, it never closes or applies.
+    let _ = app.update(Message::OpenCreate);
     press_key(&mut app, Key::Named(Named::Enter), Modifiers::empty());
     assert!(open(&app) && dialog(&app, id).state == State::Checking, "Enter starts on Validate");
     assert_eq!(stored(&server), 0);
@@ -196,6 +221,7 @@ fn escape_keeps_a_text_that_was_typed_and_close_does_not() {
     create(&runtime, &mut app, id, Event::Apply);
     assert_eq!(stored(&server), 0);
     drive(&mut app, |ui| ui.click("Close").map(drop));
+    drive(&mut app, |ui| ui.click(DISCARD).map(drop));
     assert!(!open(&app));
 }
 
@@ -214,7 +240,7 @@ fn a_protected_cluster_asks_for_its_name_and_a_read_only_one_only_validates() {
     // The server's dry run is not asked about.
     create(&runtime, &mut app, id, Event::Validate);
     assert!(dialog(&app, id).ask.is_none());
-    shows(&app, &["The server accepts 1 object. Nothing was changed yet."]);
+    shows(&app, &["The server accepts 1 object: 1 would be created. Nothing was changed yet."]);
 
     // Apply asks, and goes nowhere until the name is typed.
     create(&runtime, &mut app, id, Event::Apply);
@@ -244,7 +270,7 @@ fn a_protected_cluster_asks_for_its_name_and_a_read_only_one_only_validates() {
     let secret = template(&app, id, "Secret");
     create(&runtime, &mut app, id, Event::Choose(secret));
     create(&runtime, &mut app, id, Event::Validate);
-    shows(&app, &["The server accepts 1 object. Nothing was changed yet."]);
+    shows(&app, &["The server accepts 1 object: 1 would be created. Nothing was changed yet."]);
     let before = stored(&server);
     create(&runtime, &mut app, id, Event::Apply);
     assert!(matches!(&dialog(&app, id).note, Some(Note::Failed(said)) if said.contains("read-only in Plancia")));
@@ -296,6 +322,44 @@ fn the_create_dialog_renders_in_both_themes() {
         create(&runtime, &mut app, id, Event::Naming(true));
         create(&runtime, &mut app, id, Event::Name("Feature flags".into()));
         picture(&app, &format!("create-{theme}-naming"));
+        // A saved template, above the starters, with the icon of its
+        // kind; the question before an object that exists is updated;
+        // the question before a typed text is dropped.
+        create(&runtime, &mut app, id, Event::Naming(false));
+        let open = app.tabs.iter_mut().find(|tab| tab.id == id).unwrap().create.as_mut().unwrap();
+        for (name, kind) in [("Feature flags", "ConfigMap"), ("Whole shop", "")] {
+            open.templates.push(plancia_core::create::Template {
+                name: name.into(),
+                kind: kind.into(),
+                text: String::new(),
+                path: Some(PathBuf::from(format!("/nowhere/{name}.yaml"))),
+            });
+        }
+        let settings = template(&app, id, "ConfigMap");
+        create(&runtime, &mut app, id, Event::Choose(settings));
+        let text = dialog(&app, id).editor.text().replace("my-config", "settings");
+        create(
+            &runtime,
+            &mut app,
+            id,
+            Event::Editor(plancia_ui::editor::Event::Action(iced::widget::text_editor::Action::SelectAll)),
+        );
+        create(
+            &runtime,
+            &mut app,
+            id,
+            Event::Editor(plancia_ui::editor::Event::Action(iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Paste(Arc::new(text)),
+            ))),
+        );
+        create(&runtime, &mut app, id, Event::Validate);
+        picture(&app, &format!("create-{theme}-would-update"));
+        create(&runtime, &mut app, id, Event::Apply);
+        picture(&app, &format!("create-{theme}-update-question"));
+        create(&runtime, &mut app, id, Event::Cancel);
+        create(&runtime, &mut app, id, Event::Close);
+        picture(&app, &format!("create-{theme}-discard-question"));
+        create(&runtime, &mut app, id, Event::Cancel);
         // The same in a small window: the dialog fits in it.
         let settings = iced::Settings {
             fonts: font::files().map(Cow::Borrowed).collect(),
@@ -330,7 +394,7 @@ fn the_dialog_shrinks_with_the_window() {
     for (width, height) in [(1200.0, 800.0), (760.0, 480.0), (560.0, 400.0), (2400.0, 1500.0)] {
         let window = iced::Rectangle::with_size(Size::new(width, height));
         let mut ui = Simulator::with_size(settings(), window.size(), app.view());
-        for label in [TITLE, "Close", "Validate", "Apply", OPEN_FILE, "would be created"] {
+        for label in [TITLE, "Close", "Validate", "Apply", OPEN_FILE, "Would be created"] {
             let found = ui.find(label).unwrap_or_else(|_| panic!("{label} at {width}x{height}"));
             let bounds = found.bounds();
             let inside = bounds.x >= 0.0

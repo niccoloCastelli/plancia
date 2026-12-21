@@ -25,9 +25,13 @@ pub const SAVE_AS_TEMPLATE: &str = "Save as template\u{2026}";
 pub const MY_TEMPLATES: &str = "My templates";
 pub const SAVE_TEMPLATE: &str = "Save template";
 /// The word of a document the server did not take.
-pub const FAILED: &str = "failed";
+pub const FAILED: &str = "Failed";
+/// The question before a text that was typed in is dropped.
+pub const DISCARD_TITLE: &str = "Discard the text?";
+pub const DISCARD_SENTENCE: &str = "What you typed here is not kept anywhere else.";
+pub const DISCARD: &str = "Discard";
 /// The room of the status of a line of results: its mark and the
-/// longest word, "would be created".
+/// longest word, "Would be created".
 const STATUS_WIDTH: f32 = 132.0;
 
 /// The most the dialog takes of a large window; in a smaller one it
@@ -154,17 +158,33 @@ impl App {
         let id = tab.id;
         let create = tab.create.as_ref()?;
         let send = move |event| Message::Create(id, event);
-        if let Some(ask) = &create.ask {
-            let ring = |position| self.dialog_ring(position).then_some(position);
-            return Some(plancia_ui::confirm::confirm_typed(
+        // A question lies over the dialog: before an apply, or before a
+        // text that was typed in is dropped.
+        let ring = |position| self.dialog_ring(position).then_some(position);
+        let ring = ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION));
+        let question = if let Some(ask) = &create.ask {
+            Some(plancia_ui::confirm::confirm_typed(
                 t,
                 ask,
-                ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+                ring,
                 send(Event::Cancel),
                 send(Event::Confirm),
                 self.typed_name(tab),
-            ));
-        }
+            ))
+        } else if create.discarding {
+            Some(plancia_ui::confirm::question(
+                t,
+                DISCARD_TITLE,
+                DISCARD_SENTENCE,
+                DISCARD,
+                true,
+                ring,
+                send(Event::Cancel),
+                send(Event::Discard),
+            ))
+        } else {
+            None
+        };
         let busy = create.is_busy();
         let read_only = create.protect.read_only;
 
@@ -172,11 +192,9 @@ impl App {
         let template_row = |at: usize| -> Element<'a, Message> {
             let template = &create.templates[at];
             let selected = create.source == Some(Source::Template(at));
-            // A starter template has the icon of its kind; a saved one,
-            // and one of no single kind, the icon of a template.
-            let glyph = crate::icons::kind_icon(&template.kind)
-                .filter(|_| template.is_built_in())
-                .unwrap_or(Icon::LayoutTemplate);
+            // The icon of the kind of its first object; the icon of a
+            // template where that is not known.
+            let glyph = crate::icons::kind_icon(&template.kind).unwrap_or(Icon::LayoutTemplate);
             let weight = if selected { font::UI_SEMIBOLD } else { font::UI };
             let label = row![
                 widget::icon(t, glyph, ICON_MD, if selected { T::Text } else { T::TextSecondary }),
@@ -221,20 +239,27 @@ impl App {
             .into()
         };
         let built_in = create.templates.iter().filter(|template| template.is_built_in()).count();
-        let mut list = column![widget::label(t, "Templates")].spacing(2).width(Length::Fill);
+        // The user's own come first once there are any; until then
+        // their heading is below the starters, saying how to get one.
+        let mut list = column![].spacing(2).width(Length::Fill);
+        let saved = built_in..create.templates.len();
+        if !saved.is_empty() {
+            list = list.push(widget::label(t, MY_TEMPLATES));
+            for at in saved.clone() {
+                list = list.push(template_row(at));
+            }
+            list = list.push(Space::new().height(SPACE_2));
+        }
+        list = list.push(widget::label(t, "Templates"));
         for at in 0..built_in {
             list = list.push(template_row(at));
         }
-        list = list.push(Space::new().height(SPACE_2)).push(widget::label(t, MY_TEMPLATES));
-        if built_in == create.templates.len() {
-            list = list.push(
+        if saved.is_empty() {
+            list = list.push(Space::new().height(SPACE_2)).push(widget::label(t, MY_TEMPLATES)).push(
                 text("None yet. Save the text as a template to find it here.")
                     .size(UI_SMALL)
                     .color(t.color(T::TextMuted)),
             );
-        }
-        for at in built_in..create.templates.len() {
-            list = list.push(template_row(at));
         }
         let list = scrollable(container(list).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
             .direction(plancia_ui::scroll::vertical())
@@ -307,10 +332,12 @@ impl App {
                 // The status mark with its word, as everywhere; what the
                 // server said against it follows the name.
                 let (state, word, reason) = match &line.outcome {
-                    Ok(applied) if applied.change == Change::Unchanged => {
-                        (Status::Inactive, applied.change.word(), None)
+                    // The ok mark is for what happened: what would, and
+                    // what did not need to, has the inactive one.
+                    Ok(applied) => {
+                        let done = matches!(applied.change, Change::Created | Change::Updated);
+                        (if done { Status::Ok } else { Status::Inactive }, applied.change.word(), None)
                     }
-                    Ok(applied) => (Status::Ok, applied.change.word(), None),
                     Err(error) => (Status::Error, FAILED, Some(widget::sentence(error.clone()))),
                 };
                 let mut content = row![
@@ -349,7 +376,7 @@ impl App {
         // row is the way to save it: the button that opened it is away.
         let mut buttons = row![widget::labelled_button(
             t,
-            Some(Icon::Upload),
+            Some(Icon::FolderOpen),
             OPEN_FILE,
             Btn::Secondary,
             (!busy).then(|| send(Event::OpenFile))
@@ -382,6 +409,10 @@ impl App {
         // Never larger than the window: the surface fills what the
         // window leaves it, up to its own size.
         let surface = chrome::dialog_filling(t, TITLE, WIDTH, HEIGHT, body, send(Event::Close));
-        Some(chrome::modal(t, surface, send(Event::Backdrop)))
+        let dialog = chrome::modal(t, surface, send(Event::Backdrop));
+        Some(match question {
+            Some(question) => iced::widget::stack![dialog, question].into(),
+            None => dialog,
+        })
     }
 }

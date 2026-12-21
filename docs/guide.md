@@ -208,14 +208,19 @@ cluster has Prometheus.
 - ConfigMaps and Secrets list their data. A Secret's values show only when
   you ask: the eye of a key shows that value, **Show all** shows them all,
   and the copy button takes the decoded value whether it shows or not.
-  They hide again when the panel closes or shows another object.
+  They hide again when the panel closes or shows another object, and when
+  the window goes to the tray. A hidden value is always eight dots,
+  whatever its length. A value whose last character is a line break says
+  "Ends with a line break" under it.
 - **Edit values** on a Secret edits them decoded. Each key has a field for
   its name and one for its value, which can have several lines and is
   hidden until its eye is pressed. **Add key** adds one. The bin marks
   a key as removed: it stays in its place, struck out, with **Undo**, and
   goes when you save. A value that is not text (a keystore, a binary key) says its size
   and is kept exactly as it is, also under a new key name. **Save** sends
-  only what changed, in base64. If the Secret changed in the cluster while
+  only what changed, in base64. Leaving the Secret with changes that are
+  not saved (another row, closing the panel, another view) asks first
+  ("Discard the changes to Secret NAME?"). If the Secret changed in the cluster while
   you were editing, nothing is saved and **Load the latest** starts over
   from it. A Secret owned by something else (an ExternalSecret, a
   certificate) says so: its owner may write the values again.
@@ -236,10 +241,13 @@ limited to, or `default` when that is not exactly one.
   several documents separated by `---`, a `List`, or a JSON array.
   (Dropping needs a desktop that hands files to the window; on some
   Wayland sessions it does not, and Open file is the way.)
-- **Validate** asks the server to check every document and stores nothing.
-  **Apply** sends them one after the other, in the order of the text: an
-  object that does not exist is created, one that exists is changed to what
-  the text says (a server-side apply under the name `plancia`). Any kind
+- **Validate** asks the server to check every document and stores nothing;
+  it says how many would be created and how many, existing already, would
+  be updated. **Apply** sends them one after the other, in the order of the
+  text: an object that does not exist is created, one that exists is
+  changed to what the text says (a server-side apply under the name
+  `plancia`). Before it changes anything that exists it asks, naming how
+  many ("Update 1 existing object?"). Any kind
   the cluster serves works, custom ones too. Each document gets a line
   saying what happened, or why the server refused it, and that reason is
   marked in the editor where the document starts. **Open** on a line goes
@@ -249,8 +257,11 @@ limited to, or `default` when that is not exactly one.
   in `~/.config/plancia/templates/`; it then shows under My templates,
   where the bin deletes it after asking. Write `{{namespace}}` where the
   namespace of the view should go.
-- Escape closes the dialog only while its text is as the template or the
-  file left it; Close always does. Ctrl+S in the editor is Apply.
+- Close and Escape close the dialog at once while its text is as the
+  template or the file left it. Once you have typed in it they ask first
+  ("Discard the text?"). Ctrl+S in the editor is Apply.
+- Your own templates are listed above the starters, each with the icon of
+  the kind of its first object.
 - The dialog is never larger than the window: in a small window it takes
   what there is and the editor gives way.
 - On a protected cluster Apply asks for the cluster's name. On a read-only
