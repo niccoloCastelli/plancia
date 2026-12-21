@@ -184,6 +184,12 @@ icons! {
     KeySquare => "lucide" / "key-square",
     CalendarSync => "lucide" / "calendar-sync",
     Gateway => "plancia" / "gateway",
+    // The files of a container.
+    Folder => "lucide" / "folder",
+    File => "lucide" / "file",
+    FolderOpen => "lucide" / "folder-open",
+    CornerLeftUp => "lucide" / "corner-left-up",
+    FolderUp => "lucide" / "folder-up",
 }
 
 impl Icon {

@@ -56,7 +56,11 @@ async fn live_a_container_is_listed_read_and_copied_from() {
         assert!(etc.mode.starts_with('d') && etc.mode.len() == 10, "{}", etc.mode);
         assert!(matches!(etc.modified, files::Modified::At(at) if at > 1_000_000_000), "{:?}", etc.modified);
     }
-    assert!(root.entries.windows(2).all(|pair| pair[0].is_dir() >= pair[1].is_dir()), "directories first");
+    let folder = |entry: &files::Entry| entry.opens_as() == EntryKind::Directory;
+    assert!(root.entries.windows(2).all(|pair| folder(&pair[0]) >= folder(&pair[1])), "directories first");
+    for link in root.entries.iter().filter(|entry| entry.kind == EntryKind::Link) {
+        println!("link {} -> {:?} leads to {:?}", link.name, link.target, link.leads_to);
+    }
 
     let listing = session.list_dir(&place, "/etc/../etc/").await.expect("/etc");
     assert_eq!(listing.path, "/etc");

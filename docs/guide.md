@@ -259,7 +259,7 @@ distroless images are, cannot be browsed, and the tab says so.
   this computer: you choose the file to save to, or the folder a
   directory goes into. The arrow beside the path downloads the directory
   on screen.
-- **Upload files** and **Upload folder** copy from this computer into the
+- **Upload files…** and **Upload folder…** copy from this computer into the
   directory on screen. A name that is already there is replaced, and
   Plancia asks first, naming it.
 - A copy shows how far it is and can be cancelled; what had arrived by

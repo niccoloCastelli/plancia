@@ -544,7 +544,7 @@ pub async fn unpack<R: AsyncRead + Unpin>(
         let data = if matches!(kind, b'0' | 0 | b'7') { size } else { 0 };
         macro_rules! leave_out {
             ($why:expr) => {
-                done.left_out.push(format!("{name}: {}", $why))
+                done.left_out.push(format!("{}: {}", name.strip_prefix("./").unwrap_or(&name), $why))
             };
         }
 

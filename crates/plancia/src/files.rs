@@ -257,9 +257,14 @@ impl Files {
     }
 
     /// Whether the View action is offered for an entry: a file, or a
-    /// link that may lead to one, that is not too large to look at.
+    /// link to one (or to what is not known), that is not too large to
+    /// look at. A link's own size is its target's length, not the file's.
     pub fn viewable(entry: &Entry) -> bool {
-        matches!(entry.kind, EntryKind::File | EntryKind::Link) && entry.size.is_none_or(|size| size <= VIEWABLE)
+        match (entry.kind, entry.opens_as()) {
+            (EntryKind::File, _) => entry.size.is_none_or(|size| size <= VIEWABLE),
+            (EntryKind::Link, EntryKind::File | EntryKind::Link) => true,
+            _ => false,
+        }
     }
 
     /// Whether an entry can be copied to this computer.
@@ -312,8 +317,9 @@ impl Files {
                 let path = self.path().to_string();
                 self.go(&path)
             }
-            Event::Open(name) => match self.entry(&name).map(|entry| (entry.kind, Self::viewable(entry))) {
-                // A link may lead to a directory: the listing says.
+            Event::Open(name) => match self.entry(&name).map(|entry| (entry.opens_as(), Self::viewable(entry))) {
+                // A link whose end is not known may lead to a
+                // directory: the listing says.
                 Some((EntryKind::Directory | EntryKind::Link, _)) => {
                     let path = files::join(self.path(), &name);
                     self.go(&path)
@@ -352,7 +358,15 @@ impl Files {
             Event::Download(name) => {
                 let (path, directory, size) = match &name {
                     Some(name) => match self.entry(name).filter(|entry| Self::downloadable(entry)) {
-                        Some(entry) => (files::join(self.path(), name), entry.is_dir(), entry.size),
+                        // A link is fetched as what it leads to.
+                        Some(entry) => {
+                            let directory = entry.opens_as() == EntryKind::Directory;
+                            (
+                                files::join(self.path(), name),
+                                directory,
+                                entry.size.filter(|_| entry.kind == EntryKind::File),
+                            )
+                        }
                         None => return Vec::new(),
                     },
                     None => (self.path().to_string(), true, None),
@@ -547,7 +561,8 @@ mod tests {
     }
 
     fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
-        Entry { name: name.into(), kind, size, mode: String::new(), modified: Modified::Unknown, target: None }
+        let (mode, modified) = (String::new(), Modified::Unknown);
+        Entry { name: name.into(), kind, size, mode, modified, target: None, leads_to: None }
     }
 
     fn listing(path: &str, entries: Vec<Entry>) -> Listing {
@@ -605,6 +620,22 @@ mod tests {
         // A link is followed like a directory; a device is not opened.
         assert_eq!(files.update(Event::Open("mtab".into())), [Effect::List("/etc/mtab".into(), 7)]);
         assert_eq!(files.update(Event::Open("null".into())), []);
+        // A link that is known to lead to a file is looked at, one to a
+        // directory is entered and downloaded as a directory.
+        let mut links = etc();
+        links.entries[3].leads_to = Some(EntryKind::File);
+        let mut to_dir = entry("certs", EntryKind::Link, Some(9));
+        to_dir.leads_to = Some(EntryKind::Directory);
+        links.entries.push(to_dir);
+        files.update(Event::Listed(7, Ok(links)));
+        assert_eq!(files.update(Event::Open("mtab".into())), [Effect::Read("/etc/mtab".into())]);
+        files.update(Event::ClosePreview);
+        assert_eq!(files.update(Event::Open("certs".into())), [Effect::List("/etc/certs".into(), 8)]);
+        assert_eq!(
+            files.update(Event::Download(Some("certs".into()))),
+            [Effect::PickSave { path: "/etc/certs".into(), name: "certs".into(), directory: true, size: None }]
+        );
+        assert!(!Files::viewable(files.entry("certs").unwrap()) && Files::viewable(files.entry("mtab").unwrap()));
         // The top has nothing above it.
         let (mut top, _) = Files::open(place());
         assert_eq!(top.update(Event::Up), [Effect::List("/".into(), 2)]);

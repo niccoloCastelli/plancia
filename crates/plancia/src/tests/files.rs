@@ -24,18 +24,26 @@ fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
         _ => "-rw-r--r--",
     };
     // 2026-12-01 10:11:12 UTC.
-    Entry { name: name.into(), kind, size, mode: mode.into(), modified: Modified::At(1_796_119_872), target: None }
+    let modified = Modified::At(1_796_119_872);
+    Entry { name: name.into(), kind, size, mode: mode.into(), modified, target: None, leads_to: None }
 }
 
 fn etc() -> Listing {
     let mut link = entry("mtab", EntryKind::Link, Some(12));
     link.target = Some("/proc/mounts".into());
+    link.leads_to = Some(EntryKind::File);
+    let mut dir_link = entry("certs", EntryKind::Link, Some(9));
+    (dir_link.target, dir_link.leads_to) = (Some("ssl/certs".into()), Some(EntryKind::Directory));
+    let mut broken = entry("old.conf", EntryKind::Link, Some(4));
+    broken.target = Some("gone".into());
     Listing {
         path: "/etc".into(),
         entries: vec![
+            dir_link,
             entry("ssl", EntryKind::Directory, Some(4096)),
             entry("hosts", EntryKind::File, Some(1536)),
             link,
+            broken,
             entry("random", EntryKind::Other, None),
         ],
         detail: Detail::Full,
@@ -102,7 +110,7 @@ fn the_files_of_a_pod_open_in_the_dock_and_are_walked() {
     assert!(app.shell.focus.is_current(crate::keys::DOCK));
     let place = &files_of(&app, dock).place;
     assert_eq!((place.pod.to_string(), place.container.as_str()), ("shop/web-new-a".into(), "main"));
-    shows(&app, &["Reading /...", "Upload files", "Upload folder"]);
+    shows(&app, &["Reading /...", "Upload files\u{2026}", "Upload folder\u{2026}"]);
     // The same container again: its tab, not a second one.
     run(&mut app, id, Command::Files);
     assert_eq!(dock_tabs(&app, id).len(), 2);
@@ -117,7 +125,9 @@ fn the_files_of_a_pod_open_in_the_dock_and_are_walked() {
     let when = plancia_core::files::when(1_796_119_872);
     assert!(when.starts_with("2026-1"), "{when}");
     assert!(simulator(&app).find(when.as_str()).is_ok(), "the date in this computer's time");
-    for name in ["ssl", "hosts", "mtab", "random"] {
+    // What a link cannot reach, and what is no file, is said in words.
+    shows(&app, &["\u{2192} ssl/certs", "\u{2192} gone (not found)", "device, socket or pipe"]);
+    for name in ["certs", "ssl", "hosts", "mtab", "old.conf", "random"] {
         assert!(has(&app, crate::files_view::entry_id(name)), "{name}");
     }
 
@@ -151,9 +161,9 @@ fn the_files_of_a_pod_open_in_the_dock_and_are_walked() {
     let read = Preview { text: "127.0.0.1 localhost\n".into(), cut: true };
     send(&mut app, id, dock, Event::Read("/etc/hosts".into(), Ok(read)));
     shows(&app, &["The first 256.0 KiB. Download the file for the rest."]);
-    hides(&app, &["Upload files"]);
+    hides(&app, &["Upload files\u{2026}"]);
     send(&mut app, id, dock, Event::ClosePreview);
-    shows(&app, &["Upload files", "hosts"]);
+    shows(&app, &["Upload files\u{2026}", "hosts"]);
 
     // A copy that runs has a line with a way to stop it; one that ended
     // well is a toast, one that left something out stays to be read.
@@ -263,7 +273,7 @@ fn an_upload_asks_where_it_replaces_and_on_a_protected_cluster() {
     // picked all the same go nowhere. Browsing and downloads stay.
     let _ = app.update(Message::Shell(Msg::Cluster(ClusterMsg::Lock(FAKE.into(), true))));
     let mut ui = simulator(&app);
-    assert!(ui.click("Upload files").is_ok());
+    assert!(ui.click("Upload files\u{2026}").is_ok());
     let pressed: Vec<Message> = ui.into_messages().collect();
     assert!(!pressed.iter().any(|message| matches!(message, Message::Files(..))), "the upload buttons are disabled");
     send(&mut app, id, dock, Event::UploadPicked(new.clone()));
@@ -453,14 +463,30 @@ fn the_files_tab_renders_in_both_themes() -> Result<(), Error> {
         picture(&app, &format!("files-{theme}-replace"));
         answer(&mut app, id, AskEvent::Cancel);
 
+        // The dock at its largest: every row and column.
+        let _ = app.update(Message::Dock(id, crate::dock::Event::Mode(plancia_ui::dock::Mode::Maximised)));
+        picture(&app, &format!("files-{theme}-rows"));
+        let _ = app.update(Message::Dock(id, crate::dock::Event::Mode(plancia_ui::dock::Mode::Open)));
+
+        send(&mut app, id, dock, Event::Open("ssl".into()));
+        picture(&app, &format!("files-{theme}-reading"));
+        let empty = Listing { path: "/etc/ssl".into(), entries: vec![], detail: Detail::Full, remark: None };
+        send(&mut app, id, dock, Event::Listed(3, Ok(empty)));
+        picture(&app, &format!("files-{theme}-empty"));
+
         send(&mut app, id, dock, Event::Refresh);
-        send(&mut app, id, dock, Event::Listed(3, Err(FilesError::NoTools)));
+        send(&mut app, id, dock, Event::Listed(4, Err(FilesError::NoTools)));
         picture(&app, &format!("files-{theme}-no-tools"));
 
         open_kind(&runtime, &mut app, id, Section::Nodes, "nodes");
         let _ = app.update(Message::Browse(id, Action::Context(0)));
         run(&mut app, id, Command::NodeShell);
         picture(&app, &format!("files-{theme}-node-shell"));
+        answer(&mut app, id, AskEvent::Cancel);
+        let _ = app.update(Message::Shell(Msg::Cluster(ClusterMsg::Protect(FAKE.into(), true))));
+        run(&mut app, id, Command::NodeShell);
+        picture(&app, &format!("files-{theme}-node-shell-protected"));
+        let _ = app.update(Message::Shell(Msg::Cluster(ClusterMsg::Protect(FAKE.into(), false))));
     }
     Ok(())
 }

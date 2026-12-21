@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (126): the icons of the design system's set, all from the
+Lucide (131): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -271,6 +271,22 @@ dropped again after the design review.
 | Autoscaling section, HorizontalPodAutoscaler, ScaledObject, ScaledJob | scaling |
 | TriggerAuthentication, ClusterTriggerAuthentication | key-square |
 
+### Files of a container and the node shell (after 1.1.0)
+
+| Use | Icon |
+|---|---|
+| Files (row menu, side panel), the Files tab of the dock | folder-open |
+| A directory in the list, and a link to one | folder |
+| Everything else in the list: a file, a link to one, a device | file |
+| Up one directory | corner-left-up |
+| Read the directory again | refresh-cw |
+| Download (a row, the directory on screen, a running download) | download |
+| Upload files, a running upload | upload |
+| Upload folder, always beside its words | folder-up |
+| Look at a file | eye |
+| Shell on node (row menu, side panel) | terminal |
+| The tab of a node shell in the dock | server |
+
 ### The log viewer (after 1.0)
 
 The controls of a log are words, as they were (Follow, Previous, Times,
@@ -299,15 +315,6 @@ hand-drawn `clusters` and outline star), are gone.
 Asked of the design system, not drawn here: `bookmark` for saved searches
 and `highlighter` for highlights, should the controls of a log become
 icons. Until then both are the words Searches and Highlights.
-
-Asked of the design system for the files of a container, each with a
-stand-in until it is bundled (the code asks for the icon by name, so it
-shows without another change): `folder` for a directory (now `archive`),
-`file` for a file (now `scroll-text`), `folder-open` for the Files tab of
-the dock and the Files commands (now `hard-drive`), `corner-left-up` for
-Up one directory (now `arrow-up`), `folder-up` for Upload folder (now
-`upload`). A link uses `link`, a device or socket `cog`, and a shell on a
-node `terminal` in menus and `server` on its tab, all bundled.
 
 Bundled and not used yet: the action and interface icons for features that
 do not exist yet (logs, shell, edit, delete, scale and so on), and

@@ -312,6 +312,14 @@ impl ClusterSession {
         {
             return Err(refusal(&path, &ran.stderr, failure));
         }
+        if entries.iter().any(|entry| entry.kind == EntryKind::Link) {
+            // What the links lead to: the same directory with the links
+            // followed. Without an answer they stay links of an unknown end.
+            let followed = self.run(place, &words(&["ls", "-lAnL", "--", &dir]), LISTING_LIMIT, &action).await;
+            if let Ok(followed) = followed {
+                listing::resolve_links(&mut entries, &String::from_utf8_lossy(&followed.stdout));
+            }
+        }
         listing::sort(&mut entries);
         let mut remarks = Vec::new();
         if ran.cut {
@@ -416,10 +424,20 @@ impl ClusterSession {
         let Some((dir, name)) = split(&path) else {
             return Err(FilesError::Failed("the root directory is copied one directory at a time".into()));
         };
-        // A file is fetched as what it is, also through a link (`h`); a
-        // directory keeps its links.
-        let flags = if directory { "cf" } else { "chf" };
-        let command = words(&["tar", flags, "-", "-C", &dir, "--", &name]);
+        // A file is fetched as what it is, also through a link (`h`). A
+        // directory is entered (so a link to one is followed) and what
+        // it holds is archived, its links kept as links.
+        let command = match directory {
+            true => words(&["tar", "cf", "-", "-C", &path, "."]),
+            false => words(&["tar", "chf", "-", "-C", &dir, "--", &name]),
+        };
+        // The directory arrives under its own name in the folder chosen.
+        let folder = to.join(&name);
+        if directory {
+            tokio::fs::create_dir_all(&folder)
+                .await
+                .map_err(|error| FilesError::Local(format!("{}: {error}", folder.display())))?;
+        }
         let mut process = match self.start(place, &command, false, &action).await? {
             Ok(process) => process,
             Err(_) if !directory => return self.download_by_cat(place, &path, to, &action, progress).await,
@@ -427,7 +445,7 @@ impl ClusterSession {
         };
         let missing = || SessionError::Other { action: action.clone(), message: "the server gave no output".into() };
         let (mut stdout, stderr) = (process.stdout().ok_or_else(missing)?, process.stderr().ok_or_else(missing)?);
-        let into = if directory { tar::Into::Folder(to) } else { tar::Into::File(to) };
+        let into = if directory { tar::Into::Folder(&folder) } else { tar::Into::File(to) };
         let (unpacked, (stderr, _)) =
             tokio::join!(tar::unpack(&mut stdout, into, progress), collect(stderr, 64 * 1024));
         let stderr = String::from_utf8_lossy(&stderr).into_owned();

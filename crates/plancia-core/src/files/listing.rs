@@ -54,11 +54,24 @@ pub struct Entry {
     pub modified: Modified,
     /// Where a link points.
     pub target: Option<String>,
+    /// What a link leads to, where that could be found out: a
+    /// directory, a file or something special. `None` for what is not a
+    /// link, and for a link that leads nowhere that can be reached.
+    pub leads_to: Option<EntryKind>,
 }
 
 impl Entry {
     pub fn is_dir(&self) -> bool {
         self.kind == EntryKind::Directory
+    }
+
+    /// What the entry is for someone who opens it: a link counts as
+    /// what it leads to, and as a link only while that is not known.
+    pub fn opens_as(&self) -> EntryKind {
+        match self.kind {
+            EntryKind::Link => self.leads_to.unwrap_or(EntryKind::Link),
+            kind => kind,
+        }
     }
 }
 
@@ -206,7 +219,22 @@ fn parse_line(line: &str) -> Option<Entry> {
         (EntryKind::Link, Some((name, target))) => (name, Some(target.to_string())),
         _ => (name, None),
     };
-    Some(Entry { name: name.to_string(), kind, size, mode: mode[..10].to_string(), modified, target })
+    Some(Entry { name: name.to_string(), kind, size, mode: mode[..10].to_string(), modified, target, leads_to: None })
+}
+
+/// Say what the links among `entries` lead to, from the same directory
+/// listed with `ls -L`, which follows links: there a link to a
+/// directory is a directory. A link that leads nowhere is listed as a
+/// link still, or not at all, and stays unknown.
+pub fn resolve_links(entries: &mut [Entry], followed: &str) {
+    let (followed, _) = parse_long(followed);
+    for entry in entries.iter_mut().filter(|entry| entry.kind == EntryKind::Link) {
+        entry.leads_to = followed
+            .iter()
+            .find(|other| other.name == entry.name)
+            .map(|other| other.kind)
+            .filter(|kind| *kind != EntryKind::Link);
+    }
 }
 
 /// The script that lists a directory with nothing but a shell, for an
@@ -246,16 +274,17 @@ pub fn parse_names(output: &str) -> Vec<Entry> {
                 mode: String::new(),
                 modified: Modified::Unknown,
                 target: None,
+                leads_to: None,
             })
         })
         .collect()
 }
 
-/// Directories first, then by name without regard to case: the order a
-/// file manager lists in.
+/// Directories first, links to directories among them, then by name
+/// without regard to case: the order a file manager lists in.
 pub fn sort(entries: &mut [Entry]) {
     entries.sort_by(|a, b| {
-        let key = |entry: &Entry| (!entry.is_dir(), entry.name.to_lowercase());
+        let key = |entry: &Entry| (entry.opens_as() != EntryKind::Directory, entry.name.to_lowercase());
         key(a).cmp(&key(b)).then_with(|| a.name.cmp(&b.name))
     });
 }
@@ -332,6 +361,43 @@ mod tests {
         // Only a link's arrow is a target; in a file's name it stays.
         let (entries, _) = parse_long("-rw-r--r-- 1 0 0 1 2026-11-30 09:00:01 +0000 a -> b\n");
         assert_eq!((entries[0].name.as_str(), entries[0].target.as_ref()), ("a -> b", None));
+    }
+
+    #[test]
+    fn links_say_what_they_lead_to_once_followed() {
+        let (mut entries, _) = parse_long(
+            "lrwxrwxrwx 1 0 0 7 2026-11-30 09:00:01 +0000 bin -> usr/bin\n\
+             lrwxrwxrwx 1 0 0 9 2026-11-30 09:00:01 +0000 cert.pem -> certs/all\n\
+             lrwxrwxrwx 1 0 0 4 2026-11-30 09:00:01 +0000 gone -> nope\n\
+             lrwxrwxrwx 1 0 0 4 2026-11-30 09:00:01 +0000 lost -> nope\n\
+             lrwxrwxrwx 1 0 0 9 2026-11-30 09:00:01 +0000 null -> /dev/null\n\
+             -rw-r--r-- 1 0 0 1 2026-11-30 09:00:01 +0000 plain\n",
+        );
+        // GNU writes question marks for a link it cannot follow, BusyBox
+        // lists it as the link it is, and some leave it out.
+        let followed = "ls: cannot access 'gone': No such file or directory\n\
+            drwxr-xr-x 2 0 0 4096 Nov 30 09:00 bin\n\
+            -rw-r--r-- 1 0 0 200000 Nov 30 09:00 cert.pem\n\
+            l????????? ? ? ? ?            ? gone\n\
+            lrwxrwxrwx 1 0 0 4 Nov 30 09:00 lost -> nope\n\
+            crw-rw-rw- 1 0 0 1, 3 Nov 30 09:00 null\n\
+            -rw-r--r-- 1 0 0 1 Nov 30 09:00 plain\n";
+        resolve_links(&mut entries, followed);
+        let leads: Vec<_> =
+            entries.iter().map(|entry| (entry.name.as_str(), entry.leads_to, entry.opens_as())).collect();
+        assert_eq!(
+            leads,
+            [
+                ("bin", Some(EntryKind::Directory), EntryKind::Directory),
+                ("cert.pem", Some(EntryKind::File), EntryKind::File),
+                ("gone", None, EntryKind::Link),
+                ("lost", None, EntryKind::Link),
+                ("null", Some(EntryKind::Other), EntryKind::Other),
+                ("plain", None, EntryKind::File),
+            ]
+        );
+        // The link keeps its own size and target.
+        assert_eq!((entries[1].size, entries[1].target.as_deref()), (Some(9), Some("certs/all")));
     }
 
     #[test]

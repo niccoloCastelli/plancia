@@ -39,35 +39,32 @@ const ACTIONS_WIDTH: f32 = 2.0 * CONTROL_HEIGHT;
 const ROOM_FOR_MODE: f32 = 640.0;
 const ROOM_FOR_MODIFIED: f32 = 480.0;
 
-// The icons of the entries. `folder`, `file` and the others are asked of
-// the design system; until they are bundled their nearest stand in.
-fn folder_icon() -> Icon {
-    Icon::by_name("folder").unwrap_or(Icon::Archive)
-}
-
-fn file_icon() -> Icon {
-    Icon::by_name("file").unwrap_or(Icon::ScrollText)
-}
-
-fn up_icon() -> Icon {
-    Icon::by_name("corner-left-up").unwrap_or(Icon::ArrowUp)
-}
-
-fn upload_folder_icon() -> Icon {
-    Icon::by_name("folder-up").unwrap_or(Icon::Upload)
-}
-
-/// The icon of a files tab in the strip of the dock.
+/// The icon of a files tab in the strip of the dock, and of the Files
+/// commands.
 pub fn tab_icon() -> Icon {
-    Icon::by_name("folder-open").unwrap_or(Icon::HardDrive)
+    Icon::FolderOpen
 }
 
-fn entry_icon(kind: EntryKind) -> Icon {
-    match kind {
-        EntryKind::Directory => folder_icon(),
-        EntryKind::File => file_icon(),
-        EntryKind::Link => Icon::Link,
-        EntryKind::Other => Icon::Cog,
+/// The icon of a row: a folder for a directory and for a link to one,
+/// a file for everything else. What else there is to say about an entry
+/// (a link's target, a device) is said in words beside its name.
+fn entry_icon(entry: &Entry) -> Icon {
+    match entry.opens_as() {
+        EntryKind::Directory => Icon::Folder,
+        _ => Icon::File,
+    }
+}
+
+/// What stands after the name of an entry, in the secondary colour:
+/// where a link points, and that it cannot be followed; what a special
+/// entry is.
+pub fn remark(entry: &Entry) -> Option<String> {
+    match (entry.kind, &entry.target) {
+        (EntryKind::Link, Some(target)) if entry.leads_to.is_none() => Some(format!("\u{2192} {target} (not found)")),
+        (EntryKind::Link, Some(target)) => Some(format!("\u{2192} {target}")),
+        (EntryKind::Link, None) => Some("link".to_string()),
+        (EntryKind::Other, _) => Some("device, socket or pipe".to_string()),
+        _ => None,
     }
 }
 
@@ -106,7 +103,8 @@ impl App {
             page = page.push(preview_view(t, preview, on));
         } else {
             page = page.push(controls(t, files, read_only, on));
-            if let Some(problem) = &files.problem {
+            // An image without tools says so in the middle of the tab.
+            if let Some(problem) = files.problem.as_ref().filter(|_| !files.no_tools) {
                 page = page.push(widget::banner(t, Banner::Error, problem.clone(), None));
             }
             if files.no_tools {
@@ -139,7 +137,7 @@ fn controls<'a>(
 ) -> Element<'a, Message> {
     let listed = files.listing.is_some();
     let at_top = files.path() == "/";
-    let up = widget::icon_button(t, up_icon(), "Up one directory", (listed && !at_top).then(|| on(Event::Up)));
+    let up = widget::icon_button(t, Icon::CornerLeftUp, "Up one directory", (listed && !at_top).then(|| on(Event::Up)));
     let path = input::text_field(
         t,
         "/path/in/the/container",
@@ -177,8 +175,10 @@ fn controls<'a>(
         path,
         refresh,
         download,
-        upload(Icon::Upload, "Upload files", false),
-        upload(upload_folder_icon(), "Upload folder", true),
+        // Both open a dialog first, and both keep their words: the
+        // folder with an arrow alone could be read as "up one directory".
+        upload(Icon::Upload, "Upload files\u{2026}", false),
+        upload(Icon::FolderUp, "Upload folder\u{2026}", true),
     ]
     .spacing(SPACE_1)
     .align_y(Alignment::Center)
@@ -272,18 +272,17 @@ fn entry_row<'a>(
     on: impl Fn(Event) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
     let mut label = row![
-        widget::icon(t, entry_icon(entry.kind), ICON_MD, T::TextSecondary),
+        widget::icon(t, entry_icon(entry), ICON_MD, T::TextSecondary),
         text(entry.name.clone()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None),
     ]
     .spacing(SPACE_2)
     .align_y(Alignment::Center);
-    if let Some(target) = &entry.target {
-        label = label
-            .push(text(format!("\u{2192} {target}")).size(UI).color(t.color(T::TextMuted)).wrapping(Wrapping::None));
+    if let Some(remark) = remark(entry) {
+        label = label.push(text(remark).size(UI).color(t.color(T::TextSecondary)).wrapping(Wrapping::None));
     }
     // A press goes into a directory or a link, and looks at a file small
     // enough to be looked at.
-    let opens = match entry.kind {
+    let opens = match entry.opens_as() {
         EntryKind::Directory | EntryKind::Link => true,
         EntryKind::File => Files::viewable(entry),
         EntryKind::Other => false,
@@ -305,13 +304,14 @@ fn entry_row<'a>(
     if with_modified {
         line = line.push(cell(t, modified(entry), MODIFIED_WIDTH, false));
     }
-    let view: Element<'a, Message> = if entry.kind != EntryKind::Directory && Files::viewable(entry) {
+    let view: Element<'a, Message> = if Files::viewable(entry) {
         widget::icon_button(t, Icon::Eye, "Look at this file", Some(on(Event::View(entry.name.clone()))))
     } else {
         Space::new().width(CONTROL_HEIGHT).into()
     };
     let download: Element<'a, Message> = if Files::downloadable(entry) {
-        let tip = if entry.is_dir() { "Download this directory" } else { "Download this file" };
+        let directory = entry.opens_as() == EntryKind::Directory;
+        let tip = if directory { "Download this directory" } else { "Download this file" };
         widget::icon_button(t, Icon::Download, tip, Some(on(Event::Download(Some(entry.name.clone())))))
     } else {
         Space::new().width(CONTROL_HEIGHT).into()
