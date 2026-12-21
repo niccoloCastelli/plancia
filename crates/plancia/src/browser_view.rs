@@ -49,6 +49,10 @@ pub fn panel_layout(drawer: &drawer::State, page: f32) -> (f32, bool) {
 const HEADER_HEIGHT: f32 = 30.0;
 const HEADER_FILTER_WIDTH: f32 = 260.0;
 const HEADER_FILTER_MIN: f32 = 200.0;
+/// The least the filter field keeps on the narrowest page (the side
+/// panel open beside a list with namespaces chosen and a button of its
+/// own): it then gives up its key hint.
+const HEADER_FILTER_FLOOR: f32 = 120.0;
 
 /// The widget id of the list's text filter, which `/` and Ctrl+F focus.
 pub const FILTER_ID: &str = "list-filter";
@@ -411,10 +415,6 @@ impl App {
         } else {
             format!("{} of {}", list.rows_shown(), list.total())
         };
-        let search =
-            input::filter(t, "Filter this list", &tab.browser.filter, Some(FILTER_ID), Some("/"), move |value| {
-                Message::SetFilter(id, value)
-            });
         // The two icon buttons after the field, and on the Pods list the
         // button before it.
         let mut buttons = 2.0 * (SPACE_2 + ICON_BUTTON);
@@ -441,7 +441,14 @@ impl App {
         // namespaces, the views and the buttons; the count shows only
         // when the field has its whole width and there is still room.
         let room = width - taken - buttons - SPACE_3;
-        let field = room.clamp(HEADER_FILTER_MIN, HEADER_FILTER_WIDTH);
+        // With the views control at its smallest the field gives way too.
+        let least = if compact { HEADER_FILTER_FLOOR } else { HEADER_FILTER_MIN };
+        let field = room.clamp(least, HEADER_FILTER_WIDTH);
+        let hint = (field >= HEADER_FILTER_MIN).then_some("/");
+        let placeholder = if field >= HEADER_FILTER_MIN { "Filter this list" } else { "Filter" };
+        let search = input::filter(t, placeholder, &tab.browser.filter, Some(FILTER_ID), hint, move |value| {
+            Message::SetFilter(id, value)
+        });
         if room - HEADER_FILTER_WIDTH >= SPACE_3 + plancia_ui::measure::width(&count, MONO, font::MONO) {
             left = left
                 .push(text(count).size(MONO).font(font::MONO).wrapping(Wrapping::None).color(t.color(T::TextMuted)));
