@@ -290,6 +290,38 @@ fn the_keyboard_walks_the_files_while_the_dock_has_it() {
     assert_eq!(files_of(&app, dock).current, Some(2));
 }
 
+/// The files tab takes no drops: a file dropped on the window goes
+/// where it goes without the tab, and nothing is copied anywhere.
+#[test]
+fn a_file_dropped_while_a_files_tab_is_open_uploads_nothing() {
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(shop_cluster()));
+    let (mut app, _, dock) = browsing(&runtime, &server);
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("map.yaml");
+    std::fs::write(&manifest, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dropped\n").unwrap();
+    let other = dir.path().join("notes.txt");
+    std::fs::write(&other, "not a manifest").unwrap();
+    let untouched = |app: &App| {
+        let files = files_of(app, dock);
+        files.transfers.is_empty() && files.loading.is_none() && files.path() == "/etc"
+    };
+    let exec = |server: &FakeApiServer| server.requests().iter().any(|request| request.contains("/exec"));
+
+    // What is not a manifest: the toast of the window, and nothing else.
+    let _ = app.update(Message::FileDropped(other));
+    assert_eq!(toasts(&app), ["Only .yaml, .yml and .json files can be dropped here"]);
+    assert!(untouched(&app) && app.tabs[0].create.is_none() && app.tabs[0].browser.ask.is_none());
+
+    // A manifest opens Create resource, as it does without a files tab.
+    let task = app.update(Message::FileDropped(manifest));
+    run_task(&runtime, &mut app, task);
+    assert!(app.tabs[0].create.is_some(), "the dialog that creates resources opened");
+    assert!(untouched(&app) && app.tabs[0].browser.ask.is_none());
+    assert!(!exec(&server), "{:?}", server.requests());
+    assert!(server.requests().iter().all(|request| request.starts_with("GET ")), "{:?}", server.requests());
+}
+
 #[test]
 fn an_upload_asks_where_it_replaces_and_on_a_protected_cluster() {
     let runtime = Runtime::new().unwrap();

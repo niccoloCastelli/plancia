@@ -60,6 +60,13 @@
 //!   gate and the questions still stand before), or maximises the dock.
 //!   `PLANCIA_DETAIL=node-shell` asks for a shell on the node selected;
 //!   `PLANCIA_TYPE_NAME` and `PLANCIA_CONFIRM=1` answer the question.
+//! - `PLANCIA_CREATE=open|template:<position>|file:<path>[,validate]`
+//!   opens the Create resource dialog, on that template or with that
+//!   file as if it had been dropped on the window; `validate` asks the
+//!   server for a dry run two seconds later. It never applies.
+//!   `PLANCIA_SECRET=show:<position>|edit` shows one value of the Secret
+//!   `PLANCIA_SELECT` selected, or starts the edit of its values: a
+//!   picture taken with a value showing is not one to keep.
 //! - `PLANCIA_DO=delete|restart|cordon|drain` asks for that on the row
 //!   `PLANCIA_SELECT` selected, as its menu does; on a protected cluster
 //!   `PLANCIA_TYPE_NAME=<text>` types that into the question's name
@@ -607,6 +614,30 @@ mod enabled {
                 steps.push(Message::Browse(tab, Action::Ask(crate::browser::AskEvent::Confirm)));
             }
         }
+        // `PLANCIA_SECRET` on the Secret `PLANCIA_SELECT` selected.
+        for step in env("PLANCIA_SECRET").iter().flat_map(|v| v.split(',')) {
+            use crate::browser::secret::Event;
+            let secret = |event| Message::Browse(tab, Action::Secret(event));
+            match step.split_once(':') {
+                Some(("show", at)) => steps.extend(at.parse().ok().map(|at| secret(Event::Show(at, true)))),
+                _ if step == "edit" => steps.push(secret(Event::Begin)),
+                _ => {}
+            }
+        }
+        // `PLANCIA_CREATE` opens the Create resource dialog.
+        if let Some(create) = env("PLANCIA_CREATE") {
+            use crate::create::Event;
+            steps.push(Message::OpenCreate);
+            for step in create.split(',') {
+                match step.split_once(':') {
+                    Some(("file", path)) => steps.push(Message::FileDropped(path.into())),
+                    Some(("template", at)) => {
+                        steps.extend(at.parse().ok().map(|at| Message::Create(tab, Event::Choose(at))));
+                    }
+                    _ => {}
+                }
+            }
+        }
         for line in env("PLANCIA_FOLD").iter().flat_map(|v| v.split(',')).filter_map(|v| v.parse().ok()) {
             steps.push(Message::Browse(tab, Action::Fold(line)));
         }
@@ -737,6 +768,12 @@ mod enabled {
             .chain(typing)
             .chain(finding)
             .chain(filing)
+            .chain(match env("PLANCIA_CREATE").filter(|create| create.split(',').any(|step| step == "validate")) {
+                Some(_) => Task::perform(tokio::time::sleep(Duration::from_millis(2000)), move |()| {
+                    Message::Create(tab, crate::create::Event::Validate)
+                }),
+                None => Task::none(),
+            })
             .chain(match export {
                 Some(path) => Task::perform(tokio::time::sleep(Duration::from_millis(3000)), move |()| {
                     Message::LogExportPicked(tab, 1, Some(path.clone()))

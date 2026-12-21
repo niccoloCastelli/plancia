@@ -230,6 +230,40 @@ pub fn confirm_typed<'a, M: Clone + 'a>(
     opaque(ground)
 }
 
+/// A small question over a view, about nothing in a cluster: a title, a
+/// sentence, Cancel and the action. For "Discard the text?".
+#[allow(clippy::too_many_arguments)]
+pub fn question<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    title: impl Into<String>,
+    sentence: impl Into<String>,
+    action: impl Into<String>,
+    destructive: bool,
+    ring: Option<usize>,
+    on_cancel: M,
+    on_confirm: M,
+) -> Element<'a, M> {
+    let cancel = chrome::dialog_button(theme, "Cancel", Btn::Secondary, ring == Some(CANCEL), Some(on_cancel.clone()));
+    let action = chrome::dialog_button(
+        theme,
+        action.into(),
+        if destructive { Btn::Danger } else { Btn::Primary },
+        ring == Some(ACTION),
+        Some(on_confirm),
+    );
+    let body = column![
+        widget::heading(theme, title.into()),
+        text(sentence.into()).size(UI).color(theme.color(T::Text)),
+        row![Space::new().width(Length::Fill), cancel, action].spacing(SPACE_2),
+    ]
+    .spacing(SPACE_3)
+    .align_x(Alignment::Start);
+    let dialog = container(body).width(WIDTH).padding(20).style(style::dialog(theme));
+    let ground = iced::widget::mouse_area(container(opaque(dialog)).center(Length::Fill).style(style::scrim(theme)))
+        .on_press(on_cancel);
+    opaque(ground)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

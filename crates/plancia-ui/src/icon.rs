@@ -167,6 +167,10 @@ icons! {
     GitBranch => "lucide" / "git-branch",
     Library => "lucide" / "library",
     FileStack => "lucide" / "file-stack",
+    // A template: the saved and starter templates of Create resource.
+    LayoutTemplate => "lucide" / "layout-template",
+    // Open a file from this computer.
+    FolderOpen => "lucide" / "folder-open",
     Archive => "lucide" / "archive",
     Blocks => "lucide" / "blocks",
     PackageSearch => "lucide" / "package-search",
@@ -187,7 +191,6 @@ icons! {
     // The files of a container.
     Folder => "lucide" / "folder",
     File => "lucide" / "file",
-    FolderOpen => "lucide" / "folder-open",
     CornerLeftUp => "lucide" / "corner-left-up",
     FolderUp => "lucide" / "folder-up",
 }

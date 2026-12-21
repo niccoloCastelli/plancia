@@ -30,6 +30,9 @@
 //!   [`quantity`] the quantities Kubernetes writes.
 //! - [`ops`] is what changes a cluster: delete, scale, restart, cordon,
 //!   drain, apply.
+//! - [`create`] has the starter templates and sends the documents of a
+//!   YAML text to the cluster, whatever their kinds; [`secret`] decodes a
+//!   Secret's data and builds the patch that saves an edit of it.
 //! - [`status`] works out the state of a cluster from its objects:
 //!   capacity, problems, top consumers.
 //! - [`slim`] names what the store keeps of the kinds that come in thousands.
@@ -46,6 +49,7 @@ pub mod assist;
 pub mod autoscale;
 pub mod catalog;
 pub mod certs;
+pub mod create;
 pub mod discovery;
 pub mod exec;
 pub mod facts;
@@ -66,6 +70,7 @@ pub mod quantity;
 pub mod related;
 pub mod relation;
 pub mod schema;
+pub mod secret;
 pub mod session;
 pub mod settings;
 pub mod slim;
