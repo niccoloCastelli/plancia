@@ -5,9 +5,11 @@
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, responsive, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
+use plancia_core::files::listing::Column;
 use plancia_core::files::{self, Entry, EntryKind, Modified};
 use plancia_ui::space::*;
 use plancia_ui::style::{Banner, Btn};
+use plancia_ui::table::Align;
 use plancia_ui::typography::*;
 use plancia_ui::{ColorToken as T, Icon, Theme, font, style, widget};
 
@@ -254,27 +256,29 @@ fn listing<'a>(
     }
     let detailed = shown.detail == files::Detail::Full;
     let (with_mode, with_modified) = (detailed && width >= ROOM_FOR_MODE, detailed && width >= ROOM_FOR_MODIFIED);
-    let head_cell = |label: &str, width: f32| {
-        container(widget::table_header(t, label))
-            .width(width)
-            .align_right(width)
-            .padding(Padding { right: SPACE_3, ..Padding::ZERO })
+    // The titles sort as those of every table do: the same button, the
+    // same arrow.
+    let title = |label: &str, column: Column, align: Align| {
+        let sorted = files.sort.filter(|(sorted, _)| *sorted == column).map(|(_, descending)| descending);
+        plancia_ui::table::header_title(t, label, align, sorted, false, Some(on(Event::Sort(column))))
     };
+    let head_cell =
+        |label: &str, column: Column, width: f32| container(title(label, column, Align::Right)).width(width);
     let mut head = row![
-        container(widget::table_header(t, "Name"))
+        container(title("Name", Column::Name, Align::Left))
             .width(Length::Fill)
             .padding(Padding { left: SPACE_2 + ICON_MD + SPACE_2, ..Padding::ZERO })
     ]
     .align_y(Alignment::Center)
     .height(TABLE_HEADER_HEIGHT);
     if detailed {
-        head = head.push(head_cell("Size", SIZE_WIDTH));
+        head = head.push(head_cell("Size", Column::Size, SIZE_WIDTH));
     }
     if with_mode {
-        head = head.push(head_cell("Mode", MODE_WIDTH));
+        head = head.push(head_cell("Mode", Column::Mode, MODE_WIDTH));
     }
     if with_modified {
-        head = head.push(head_cell("Modified", MODIFIED_WIDTH));
+        head = head.push(head_cell("Modified", Column::Modified, MODIFIED_WIDTH));
     }
     head = head.push(Space::new().width(ACTIONS_WIDTH + SCROLLBAR_WIDTH));
 

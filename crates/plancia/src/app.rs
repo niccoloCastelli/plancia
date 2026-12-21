@@ -376,6 +376,9 @@ pub enum Message {
     RemoveKubeconfig(PathBuf),
     /// Mark or unmark this context as a favourite.
     ToggleFavourite(String),
+    /// The header of a column of the Clusters page was pressed: sort
+    /// by it.
+    SortCatalog(usize),
     /// The settings file was written, or why it could not be.
     SettingsSaved(Result<(), String>),
     DismissNotice,
@@ -412,6 +415,9 @@ pub struct App {
     pub catalog: Catalog,
     /// False until the kubeconfig files have been read once.
     pub catalog_loaded: bool,
+    /// The column the Clusters page is sorted by, inside each of its
+    /// groups; in the order of the cluster bar without one.
+    pub catalog_sort: Option<plancia_ui::table::Sort>,
     pub tabs: Vec<ClusterTab>,
     pub active: Active,
     /// What the fleet page holds of the open clusters, while it shows.
@@ -562,6 +568,7 @@ impl App {
         let mut app = Self {
             catalog: Catalog::default(),
             catalog_loaded: false,
+            catalog_sort: None,
             tabs: Vec::new(),
             active: Active::Catalog,
             fleet: None,
@@ -1722,6 +1729,10 @@ impl App {
                 } else {
                     Task::none()
                 }
+            }
+            Message::SortCatalog(column) => {
+                crate::sorting::pressed(&mut self.catalog_sort, column);
+                Task::none()
             }
             Message::ToggleFavourite(context) => {
                 let Some(entry) = self.catalog.get(&context) else { return Task::none() };

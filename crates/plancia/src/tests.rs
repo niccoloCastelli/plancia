@@ -43,6 +43,7 @@ mod palette;
 mod protect;
 mod secret;
 mod shell_menu;
+mod sorting;
 mod traffic;
 mod tray;
 

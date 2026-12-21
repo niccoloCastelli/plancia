@@ -174,6 +174,8 @@ impl App {
                 .focused(ring)
                 .ring(selected.filter(|_| ring))
                 .id(TRAFFIC_ID)
+                .sort(model.sort)
+                .on_sort(move |column| send(Event::Sort(column)))
                 .on_toggle(move |position| send(Event::Toggle(position)))
                 .on_scroll(move |offset, _| send(Event::Scrolled(offset)))
                 .on_select(move |position| send(Event::Press(position)))

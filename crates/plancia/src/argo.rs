@@ -16,9 +16,11 @@ use std::sync::Arc;
 
 use plancia_argocd::{Application, Resource, SyncOptions};
 use plancia_core::{
-    ApiCatalog, DynamicObject, ObjKey, Query, ResourceKind, ResourceStore, Update, WatchHandle, WatchStatus,
+    ApiCatalog, CellValue, DynamicObject, ObjKey, Query, ResourceKind, ResourceStore, Update, WatchHandle, WatchStatus,
+    sort,
 };
 use plancia_ui::confirm::Confirm;
+use plancia_ui::table::Sort;
 use plancia_ui::toast::{self, Toasts};
 use serde_json::Value;
 
@@ -37,6 +39,37 @@ pub enum Grouping {
 pub enum Line {
     Group { name: String, count: usize, open: bool },
     App(usize),
+}
+
+/// Where an Application deploys to, as its Destination column says it.
+pub fn destination(app: &Application) -> String {
+    match (app.is_in_cluster(), app.destination_namespace.as_str()) {
+        (true, "") => "this cluster".to_string(),
+        (true, namespace) => namespace.to_string(),
+        (false, "") => app.destination.clone(),
+        (false, namespace) => format!("{namespace} in {}", app.destination),
+    }
+}
+
+/// When Argo CD last synced an Application, or began to.
+pub fn last_sync(app: &Application) -> Option<i64> {
+    app.operation.as_ref().and_then(|operation| operation.finished.or(operation.started))
+}
+
+/// What an Application is worth in a column of the list, for sorting by
+/// it: the columns are Name, Sync, Health, Project, Destination,
+/// Revision and Last sync.
+fn sort_key(app: &Application, column: usize) -> CellValue {
+    match column {
+        0 => sort::text(&app.name),
+        1 => sort::status(Some((plancia_argocd::sync_level(&app.sync), &app.sync))),
+        2 => sort::status(Some((plancia_argocd::health_level(&app.health), &app.health))),
+        3 => sort::text(&app.project),
+        4 => sort::text(&destination(app)),
+        5 => sort::natural(&app.target_revision),
+        6 => sort::time(last_sync(app)),
+        _ => CellValue::Empty,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +283,10 @@ pub struct Note {
 #[derive(Debug, Clone)]
 pub enum Event {
     Filter(String),
+    /// The header of a column was pressed: sort by it.
+    Sort(usize),
+    /// The same in the Resources tab of an Application.
+    SortResources(usize),
     Group(Grouping),
     /// Open or close the group at this line.
     Toggle(usize),
@@ -309,6 +346,12 @@ pub struct Argo {
     pub grouping: Grouping,
     closed: BTreeSet<String>,
     pub filter: String,
+    /// The column the Applications are sorted by, inside their group
+    /// when they are grouped; by namespace and name without one.
+    pub sort: Option<Sort>,
+    /// The column the Resources tab is sorted by, whichever Application
+    /// it shows; in Argo CD's order without one.
+    pub resources_sort: Option<Sort>,
     pub detail: Option<Detail>,
     pub ask: Option<Ask>,
     /// Whether the cluster is protected or read-only.
@@ -345,6 +388,8 @@ impl Argo {
             grouping: Grouping::Project,
             closed: BTreeSet::new(),
             filter: String::new(),
+            sort: None,
+            resources_sort: None,
             detail: None,
             ask: None,
             protect: Default::default(),
@@ -423,6 +468,23 @@ impl Argo {
                 lines
             }
         };
+        // The groups by their name, whatever the column: they have
+        // nothing in the others. Their Applications by the column.
+        let (apps, grouped) = (&self.apps, self.grouping != Grouping::None);
+        crate::sorting::tree(
+            &mut self.lines,
+            self.sort,
+            |line| usize::from(grouped && matches!(line, Line::App(_))),
+            |line, column| match line {
+                Line::Group { name, .. } if column == 0 => sort::text(name),
+                Line::Group { .. } => CellValue::Empty,
+                Line::App(at) => sort_key(&apps[*at], column),
+            },
+            |line| match line {
+                Line::Group { name, .. } => name.clone(),
+                Line::App(at) => apps[*at].name.clone(),
+            },
+        );
         // The panel goes with its Application.
         if self.detail.as_ref().is_some_and(|detail| !self.objects.contains_key(&detail.key)) {
             self.detail = None;
@@ -458,6 +520,32 @@ impl Argo {
             (Some(Line::App(at)), Some(selected)) => std::ptr::eq(&self.apps[*at], selected),
             _ => false,
         }
+    }
+
+    /// The resources of an Application in the order the Resources tab
+    /// lists them, each by its place among `app.resources`: sorted by a
+    /// column (Name, Sync or Health), or as Argo CD has them.
+    pub fn resources_order(&self, app: &Application) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..app.resources.len()).collect();
+        let state = |level: fn(&str) -> plancia_core::Level, word: &str| match word {
+            "" => CellValue::Empty,
+            word => sort::status(Some((level(word), word))),
+        };
+        crate::sorting::rows(
+            &mut order,
+            self.resources_sort,
+            |&at, column| {
+                let resource = &app.resources[at];
+                match column {
+                    0 => sort::text(&resource.name),
+                    1 => state(plancia_argocd::sync_level, &resource.sync),
+                    2 => state(plancia_argocd::health_level, &resource.health),
+                    _ => CellValue::Empty,
+                }
+            },
+            |&at| app.resources[at].name.clone(),
+        );
+        order
     }
 
     /// The resources of the selected Application that are ticked.
@@ -795,6 +883,11 @@ impl Argo {
                 self.filter = filter;
                 self.rebuild();
             }
+            Event::Sort(column) => {
+                crate::sorting::pressed(&mut self.sort, column);
+                self.rebuild();
+            }
+            Event::SortResources(column) => crate::sorting::pressed(&mut self.resources_sort, column),
             Event::Group(grouping) => {
                 self.grouping = grouping;
                 self.rebuild();

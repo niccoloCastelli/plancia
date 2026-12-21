@@ -13,8 +13,9 @@
 //! and raises `unsaved` when what is kept in the settings changed.
 
 use plancia_core::forward::{Scheme, Status, Target, TargetKind};
-use plancia_core::{Forward, SavedForward};
+use plancia_core::{CellValue, Forward, Level, SavedForward, sort};
 use plancia_ui::confirm::Confirm;
+use plancia_ui::table::Sort;
 use plancia_ui::toast::{self, Toasts};
 
 /// How a forward of the list stands.
@@ -37,6 +38,17 @@ impl State {
     /// Whether the forward holds its local port.
     pub fn is_running(&self) -> bool {
         matches!(self, State::Starting | State::Active { .. } | State::Retrying { .. })
+    }
+
+    /// How it stands, in the vocabulary of every screen.
+    pub fn level(&self) -> Level {
+        match self {
+            State::Stopped => Level::Inactive,
+            State::Starting => Level::Progress,
+            State::Active { .. } => Level::Ok,
+            State::Retrying { .. } => Level::Warning,
+            State::Failed(_) => Level::Error,
+        }
     }
 
     /// The word of the Status column.
@@ -96,6 +108,51 @@ impl Entry {
     #[cfg(test)]
     pub fn run(&self) -> u64 {
         self.run
+    }
+
+    /// What the Target column says: `Service shop/web`.
+    pub fn target_words(&self) -> String {
+        let target = &self.spec.target;
+        format!("{} {}/{}", target.kind.word(), target.namespace, target.name)
+    }
+
+    /// What the On connect column says.
+    pub fn starts(&self) -> &'static str {
+        match (self.saved, self.spec.autostart) {
+            (false, _) => "Not saved",
+            (true, true) => "Starts",
+            (true, false) => "Manual",
+        }
+    }
+
+    /// What the Detail column says: the pod a Service is reached
+    /// through, or why the forward waits or failed.
+    pub fn detail(&self) -> String {
+        match &self.state {
+            State::Active { pod } if *pod != self.spec.target.name => format!("Through pod {pod}"),
+            State::Retrying { reason, attempt } => {
+                plancia_ui::widget::sentence(format!("{reason}; trying again (attempt {attempt})"))
+            }
+            State::Failed(reason) => plancia_ui::widget::sentence(reason.clone()),
+            _ => String::new(),
+        }
+    }
+
+    /// What the forward is worth in a column of the list, for sorting
+    /// by it: the columns are Name, Target, Port, Local address, Status,
+    /// On connect and Detail.
+    fn sort_key(&self, column: usize) -> CellValue {
+        match column {
+            0 => sort::text(self.name()),
+            1 => sort::text(&self.target_words()),
+            2 => CellValue::Number(i64::from(self.spec.port)),
+            // Any free port has no address yet: after those that have.
+            3 => self.local.or(self.spec.local).map_or(CellValue::Empty, |port| CellValue::Number(i64::from(port))),
+            4 => sort::status(Some((self.state.level(), self.state.word()))),
+            5 => sort::text(self.starts()),
+            6 => sort::text(&self.detail()),
+            _ => CellValue::Empty,
+        }
     }
 
     /// `web-0:8080`: where it leads, briefly.
@@ -160,6 +217,8 @@ pub enum Event {
     Delete(u64),
     /// A row of the list was pressed, by position.
     Select(usize),
+    /// The header of a column was pressed: sort by it.
+    Sort(usize),
     /// Move the selection by this many rows.
     Step(i32),
     // The dialog.
@@ -201,6 +260,10 @@ pub enum Effect {
 #[derive(Debug, Default)]
 pub struct Forwards {
     pub entries: Vec<Entry>,
+    /// The column the list is sorted by; in the order the forwards were
+    /// made in without one. `entries` keeps that order either way: it is
+    /// the one the settings keep.
+    pub sort: Option<Sort>,
     /// The selected row of the view, by id.
     pub selected: Option<u64>,
     pub ask: Option<Ask>,
@@ -270,12 +333,26 @@ impl Forwards {
     /// The forward the buttons of the view act on: the row that was
     /// chosen, or the first one while none was.
     pub fn selected_entry(&self) -> Option<&Entry> {
-        self.selected.and_then(|id| self.entry(id)).or(self.entries.first())
+        self.selected.and_then(|id| self.entry(id)).or_else(|| self.listed().first().copied())
     }
 
+    /// The forwards as the list shows them: in the order of the sorted
+    /// column, or as they were made.
+    pub fn listed(&self) -> Vec<&Entry> {
+        let mut listed: Vec<&Entry> = self.entries.iter().collect();
+        crate::sorting::rows(
+            &mut listed,
+            self.sort,
+            |entry, column| entry.sort_key(column),
+            |entry| entry.name().to_string(),
+        );
+        listed
+    }
+
+    /// The row of the list the selected forward is on.
     pub fn selected_position(&self) -> Option<usize> {
         let id = self.selected_entry()?.id;
-        self.entries.iter().position(|entry| entry.id == id)
+        self.listed().iter().position(|entry| entry.id == id)
     }
 
     fn entry_mut(&mut self, id: u64) -> Option<&mut Entry> {
@@ -317,11 +394,12 @@ impl Forwards {
     }
 
     fn remove(&mut self, id: u64) {
-        let at = self.entries.iter().position(|entry| entry.id == id);
+        let at = self.listed().iter().position(|entry| entry.id == id);
         self.entries.retain(|entry| entry.id != id);
         if self.selected == Some(id) {
             // The row that took its place, else the one before.
-            let next = at.and_then(|at| self.entries.get(at).or(at.checked_sub(1).and_then(|at| self.entries.get(at))));
+            let listed = self.listed();
+            let next = at.and_then(|at| listed.get(at).or(at.checked_sub(1).and_then(|at| listed.get(at))));
             self.selected = next.map(|entry| entry.id);
         }
     }
@@ -467,7 +545,11 @@ impl Forwards {
                 Effect::None
             }
             Event::Select(position) => {
-                self.selected = self.entries.get(position).map(|entry| entry.id);
+                self.selected = self.listed().get(position).map(|entry| entry.id);
+                Effect::None
+            }
+            Event::Sort(column) => {
+                crate::sorting::pressed(&mut self.sort, column);
                 Effect::None
             }
             Event::Step(by) => {
@@ -476,7 +558,7 @@ impl Forwards {
                 }
                 let last = self.entries.len() as i64 - 1;
                 let at = (self.selected_position().unwrap_or(0) as i64 + i64::from(by)).clamp(0, last);
-                self.selected = Some(self.entries[at as usize].id);
+                self.selected = Some(self.listed()[at as usize].id);
                 Effect::None
             }
             Event::Label(label) => self.draft(|draft| draft.label = label),
@@ -686,6 +768,56 @@ mod tests {
         let follow = forwards.update(Event::Started(*id, *run, Ok(forward.clone())), "dev", toasts, 0);
         assert_eq!(follow, Effect::Follow(*id, *run, forward.clone()));
         forward
+    }
+
+    #[test]
+    fn a_header_sorts_the_list_and_leaves_the_saved_order_alone() {
+        let named = |label: &str, target: Target, port: u16, local: Option<u16>| SavedForward {
+            label: label.to_string(),
+            local,
+            autostart: false,
+            ..SavedForward::new(target, port, "")
+        };
+        let saved = [
+            named("Web", web(), 80, Some(8080)),
+            named("", Target::pod("shop", "db-0"), 5432, None),
+            named("admin", Target::service("ops", "admin"), 443, Some(9443)),
+        ];
+        let mut forwards = Forwards::open(&saved);
+        let mut toasts = Toasts::default();
+        let names = |forwards: &Forwards| -> Vec<String> {
+            forwards.listed().iter().map(|entry| entry.name().to_string()).collect()
+        };
+        assert_eq!(names(&forwards), ["Web", "db-0", "admin"], "as they were made");
+        // The second row is chosen; it stays chosen wherever it goes.
+        forwards.update(Event::Select(1), "dev", &mut toasts, 0);
+        forwards.update(Event::Sort(0), "dev", &mut toasts, 0);
+        assert_eq!(forwards.sort, Some(Sort { column: 0, descending: false }));
+        assert_eq!(names(&forwards), ["admin", "db-0", "Web"], "by name, whatever its case");
+        assert_eq!((forwards.selected_position(), forwards.selected_entry().unwrap().name()), (Some(1), "db-0"));
+        // By port, as a number; by local address, any free port last.
+        forwards.update(Event::Sort(2), "dev", &mut toasts, 0);
+        assert_eq!(names(&forwards), ["Web", "admin", "db-0"]);
+        forwards.update(Event::Sort(2), "dev", &mut toasts, 0);
+        assert_eq!(names(&forwards), ["db-0", "admin", "Web"]);
+        forwards.update(Event::Sort(3), "dev", &mut toasts, 0);
+        assert_eq!(names(&forwards), ["Web", "admin", "db-0"]);
+        // By status: the one that failed first, then the stopped by name.
+        forwards.entries[2].state = State::Failed("the local port 9443 is already in use".to_string());
+        forwards.update(Event::Sort(4), "dev", &mut toasts, 0);
+        assert_eq!(names(&forwards), ["admin", "db-0", "Web"]);
+        // A press and the keys go by the rows as they show.
+        forwards.update(Event::Select(0), "dev", &mut toasts, 0);
+        assert_eq!(forwards.selected_entry().unwrap().name(), "admin");
+        forwards.update(Event::Step(2), "dev", &mut toasts, 0);
+        assert_eq!(forwards.selected_entry().unwrap().name(), "Web");
+        // What the settings keep is in the order the forwards were made.
+        let kept: Vec<String> = forwards.saved().iter().map(|spec| spec.target.name.clone()).collect();
+        assert_eq!(kept, ["web", "db-0", "admin"]);
+        // A third press: that order on screen again.
+        forwards.update(Event::Sort(4), "dev", &mut toasts, 0);
+        forwards.update(Event::Sort(4), "dev", &mut toasts, 0);
+        assert_eq!((forwards.sort, names(&forwards)), (None, vec!["Web".to_string(), "db-0".into(), "admin".into()]));
     }
 
     #[test]

@@ -221,12 +221,9 @@ impl App {
             let scope = Cell::Secondary(Cow::Borrowed(entry.scope.label()));
             match &entry.automation {
                 Ok(automation) => {
-                    let on = match automation.applies_to.as_slice() {
-                        [] => "No resource".to_string(),
-                        kinds => kinds.join(", "),
-                    };
+                    let on = crate::automations::applies_words(automation);
                     let description = if entry.overridden {
-                        Cell::Status(Status::Inactive, Cow::Borrowed("This cluster has its own"))
+                        Cell::Status(Status::Inactive, Cow::Borrowed(crate::automations::OVERRIDDEN))
                     } else {
                         Cell::Secondary(Cow::Borrowed(automation.description.as_str()))
                     };
@@ -251,6 +248,8 @@ impl App {
         })
         .selection(move |position| model.is_selected(position))
         .id(table_id())
+        .sort(model.sort)
+        .on_sort(move |column| send(Event::Sort(column)))
         .on_select(move |position| send(Event::Select(position)))
         .view()
     }

@@ -140,6 +140,8 @@ impl App {
             .offset(helm.table_offset)
             .selection(move |position| helm.is_selected(position))
             .id(table_id())
+            .sort(helm.sort)
+            .on_sort(move |column| Message::Helm(id, Event::Sort(column)))
             .on_select(move |position| Message::Helm(id, Event::Select(position)))
             .on_scroll(move |offset, _| Message::HelmScrolled(id, offset))
             .view()
@@ -475,6 +477,10 @@ impl App {
             cells
         })
         .offset(live.offset)
+        // A narrow panel shows fewer columns: the arrow only where the
+        // sorted one is among them.
+        .sort(live.sort.filter(|sort| sort.column < columns.len()))
+        .on_sort(move |column| Message::Helm(id, Event::SortResources(column)))
         .dimmed(move |position| live.line(position).is_some_and(|line| line.missing))
         .on_toggle(move |position| Message::Helm(id, Event::Toggle(position)))
         .on_scroll(move |offset, _| Message::Helm(id, Event::Listed(offset)))

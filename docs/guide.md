@@ -176,7 +176,14 @@ Up and Down move, Escape closes. The palette is also in the File menu.
 
 Every kind has a list that follows the cluster live.
 
-- **Filter** with `/` or Ctrl+F. **Sort** by pressing a column header.
+- **Filter** with `/` or Ctrl+F. **Sort** by pressing a column header:
+  once for ascending, again for descending, a third time for the list's
+  own order. A status sorts with what needs attention first. The other
+  tables sort the same way: Traffic paths, the Helm releases and what a
+  release installed, the Argo CD Applications and their resources, the
+  Access view, the automations, the port forwards, the files of a
+  container and the Clusters page. Where rows open into others, each
+  level is sorted and nothing leaves the row it is under.
 - **Columns** can be resized by their edge, fitted with a double click,
   and shown or hidden with the button at the right of the header. Drag a
   header sideways to move its column: a line shows where it will go, and

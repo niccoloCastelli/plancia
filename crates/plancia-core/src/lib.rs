@@ -42,6 +42,8 @@
 //!   route, the Services it sends to, their endpoints, and where that chain
 //!   is broken.
 //! - [`slim`] names what the store keeps of the kinds that come in thousands.
+//! - [`sort`] puts the rows of any table, and the lines of any tree, in
+//!   the order of one of its columns.
 //! - [`schema`] reads the fields of a kind from the cluster's OpenAPI
 //!   documents, and [`assist`] uses them to check YAML being edited and
 //!   to offer the fields that fit at a place.
@@ -83,6 +85,7 @@ pub mod secret;
 pub mod session;
 pub mod settings;
 pub mod slim;
+pub mod sort;
 pub mod status;
 pub mod store;
 pub mod traffic;

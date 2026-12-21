@@ -42,6 +42,7 @@ mod secret_view;
 mod section;
 mod shell;
 mod sidebar;
+mod sorting;
 mod startup;
 mod trace;
 mod traffic;

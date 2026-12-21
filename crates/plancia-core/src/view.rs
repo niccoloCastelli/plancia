@@ -68,19 +68,28 @@ impl CellValue {
     }
 
     /// Ascending order: numbers by value, times by age (youngest first),
-    /// text without regard to case; empty cells last.
+    /// a status by how much it asks for attention (the worst first) and
+    /// then by its word, text without regard to case; empty cells last.
+    /// Values of different kinds, which one column rarely mixes, keep
+    /// one order too: numbers, times, statuses, then text.
     pub fn sort_cmp(&self, other: &CellValue) -> Ordering {
         use CellValue::*;
+        let words = |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b));
+        let rank = |value: &CellValue| match value {
+            Number(_) => 0,
+            Time(_) => 1,
+            Status { .. } => 2,
+            Text(_) => 3,
+            Empty => 4,
+        };
         match (self, other) {
-            (Empty, Empty) => Ordering::Equal,
-            (Empty, _) => Ordering::Greater,
-            (_, Empty) => Ordering::Less,
             (Number(a), Number(b)) => a.cmp(b),
             (Time(a), Time(b)) => b.cmp(a),
-            (a, b) => {
-                let (a, b) = (a.text(), b.text());
-                a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(&b))
+            (Status { label: a, level: at }, Status { label: b, level: bt }) => {
+                bt.severity().cmp(&at.severity()).then_with(|| words(a, b))
             }
+            (Text(a), Text(b)) => words(a, b),
+            (a, b) => rank(a).cmp(&rank(b)),
         }
     }
 }

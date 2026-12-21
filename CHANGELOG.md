@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- Every table sorts by a press on a column's header, as the lists of
+  resources do: ascending, then descending, then back to its own order,
+  with the same arrow in the header. New with this: Traffic paths, the
+  Helm releases and the Resources tab of a release, the Argo CD
+  Applications and the Resources tab of an Application (which gained a
+  header), the Access view, the automations, the port forwards, the Files
+  tab of a container and the Clusters page.
+- A tree sorts level by level: in Traffic paths the entry points, under
+  each its Services, under each Service its pods, and likewise in the
+  Resources of a release and in the Access view. Nothing leaves the line
+  it is under. Argo CD's groups keep their order by name and their
+  Applications sort inside them; the Clusters page sorts inside
+  Favourites and inside the others; in the Files tab directories stay
+  first.
+- A status column sorts by how much it asks for attention, in every list:
+  errors first, then warnings, what is not known, what is on its way,
+  what is fine and what is off, each group by its word. Before, the lists
+  of resources sorted a status by its letters.
+- Versions, ports and revisions sort by the numbers in them (1.9 before
+  1.10), ready counts by the share that is ready, sizes by their bytes.
+  Rows equal in the sorted column are ordered by name.
+
 ## 1.2.3
 
 - A shell (in a container or on a node) has a menu on the right button:

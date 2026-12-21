@@ -18,7 +18,9 @@ use plancia_automation::batch::{self, State, Summary};
 use plancia_automation::history::{self, Record};
 use plancia_automation::library::{self, Entry, Scope};
 use plancia_automation::{Automation, Input, Plan, Target};
+use plancia_core::{CellValue, Level, sort};
 use plancia_ui::confirm::Confirm;
+use plancia_ui::table::Sort;
 use plancia_ui::toast::{self, Toasts};
 
 use crate::dock::Terminal;
@@ -255,9 +257,42 @@ pub enum Ask {
     },
 }
 
+/// The words of the On column: the kinds an automation runs on.
+pub fn applies_words(automation: &Automation) -> String {
+    match automation.applies_to.as_slice() {
+        [] => "No resource".to_string(),
+        kinds => kinds.join(", "),
+    }
+}
+
+/// What an automation is worth in a column of the library, for sorting
+/// by it: the columns are Name, Runs, On, Available in and Description.
+/// In the last, one that cannot be read comes first, by its error.
+fn entry_sort_key(entry: &Entry, column: usize) -> CellValue {
+    let read = entry.automation.as_ref();
+    match column {
+        0 => sort::text(&entry.name()),
+        1 => read.map_or(CellValue::Empty, |automation| sort::text(automation.mode.label())),
+        2 => read.map_or(CellValue::Empty, |automation| sort::text(&applies_words(automation))),
+        3 => sort::text(entry.scope.label()),
+        4 => match read {
+            Err(error) => sort::status(Some((Level::Error, error.as_str()))),
+            Ok(_) if entry.overridden => sort::status(Some((Level::Inactive, OVERRIDDEN))),
+            Ok(automation) => sort::text(&automation.description),
+        },
+        _ => CellValue::Empty,
+    }
+}
+
+/// What the Description column says of an automation of every cluster
+/// that this cluster has its own of.
+pub const OVERRIDDEN: &str = "This cluster has its own";
+
 #[derive(Debug, Clone)]
 pub enum Event {
     Filter(String),
+    /// The header of a column of the library was pressed: sort by it.
+    Sort(usize),
     Show(View),
     /// The automation at this position of the list was pressed.
     Select(usize),
@@ -319,6 +354,9 @@ pub struct Automations {
     /// The positions in `entries` of what the filter lets through.
     shown_entries: Vec<usize>,
     pub filter: String,
+    /// The column the library is sorted by; in the order of its
+    /// folders without one.
+    pub sort: Option<Sort>,
     pub view: View,
     pub editor: Option<Editor>,
     pub ask: Option<Ask>,
@@ -391,6 +429,7 @@ impl Automations {
             entries: Vec::new(),
             shown_entries: Vec::new(),
             filter: String::new(),
+            sort: None,
             view: View::Library,
             editor: None,
             ask: None,
@@ -465,6 +504,13 @@ impl Automations {
                     || description.to_lowercase().contains(&filter)
             })
             .collect();
+        let entries = &self.entries;
+        crate::sorting::rows(
+            &mut self.shown_entries,
+            self.sort,
+            |&at, column| entry_sort_key(&entries[at], column),
+            |&at| entries[at].name(),
+        );
     }
 
     /// How many automations the filter lets through.
@@ -1008,6 +1054,10 @@ impl Automations {
                 self.filter = filter;
                 self.refilter();
             }
+            Event::Sort(column) => {
+                crate::sorting::pressed(&mut self.sort, column);
+                self.refilter();
+            }
             Event::Show(view) => {
                 self.view = view;
                 if view == View::Runs {
@@ -1314,6 +1364,45 @@ command: [dump, \"{{ params.file }}\"]
 
     fn run_of(model: &Automations, target: &str) -> u64 {
         model.batches[0].items.iter().find(|item| item.target == target).and_then(|item| item.run).unwrap()
+    }
+
+    #[test]
+    fn a_header_sorts_the_library() {
+        let (dir, _, _) = library();
+        let root = dir.path().join("automations");
+        let local = "name: audit\ndescription: Lists what changed\nmode: local\ncommand: [audit]\n";
+        let pod = "name: Backup\ndescription: Copies the data away\nappliesTo: [Pod]\nmode: exec\n\
+                   command: [backup]\n";
+        std::fs::write(root.join("audit.yaml"), local).unwrap();
+        std::fs::write(root.join("backup.yaml"), pod).unwrap();
+        std::fs::write(root.join("wrong.yaml"), "name: [").unwrap();
+        let mut model = Automations::open(Some(root), None, "lab");
+        let names = |model: &Automations| -> Vec<String> {
+            (0..model.len()).map(|at| model.entry(at).unwrap().name()).collect()
+        };
+        let unsorted = names(&model);
+        assert_eq!(unsorted.len(), 4);
+        // By name, whatever its case; the editor stays on its automation.
+        model.update(Event::Sort(0), 0);
+        assert_eq!(names(&model), ["audit", "Backup", "Dump", "wrong.yaml"]);
+        model.update(Event::Select(1), 0);
+        model.update(Event::Sort(0), 0);
+        assert_eq!(names(&model), ["wrong.yaml", "Dump", "Backup", "audit"]);
+        assert!(model.is_selected(2) && !model.is_selected(1));
+        // By how it runs: one that cannot be read has no mode, and is last.
+        model.update(Event::Sort(1), 0);
+        assert_eq!(names(&model), ["Backup", "Dump", "audit", "wrong.yaml"]);
+        // By description: the one that is broken first, by its error.
+        model.update(Event::Sort(4), 0);
+        assert_eq!(names(&model)[0], "wrong.yaml");
+        assert_eq!(names(&model)[1..3], ["Backup", "audit"]);
+        // The filter keeps the order, and a third press gives it up.
+        model.update(Event::Filter("a".into()), 0);
+        assert_eq!(names(&model), ["wrong.yaml", "Backup", "audit"]);
+        model.update(Event::Filter(String::new()), 0);
+        model.update(Event::Sort(4), 0);
+        model.update(Event::Sort(4), 0);
+        assert_eq!((model.sort, names(&model)), (None, unsorted));
     }
 
     #[test]

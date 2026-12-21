@@ -405,6 +405,8 @@ impl App {
         .focused(ring)
         .ring(selected.filter(|_| ring))
         .id(ACCESS_ID)
+        .sort(model.sort)
+        .on_sort(move |column| Message::Access(id, Event::Sort(column)))
         .on_select(move |position| Message::Access(id, Event::Select(position)))
         .on_toggle(move |position| Message::Access(id, Event::Toggle(position)))
         .view()

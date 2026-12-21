@@ -68,6 +68,11 @@ fn action<'a>(
     }
 }
 
+/// The widths of the Sync and Health columns of the Resources tab of
+/// an Application.
+const RESOURCE_SYNC: f32 = 104.0;
+const RESOURCE_HEALTH: f32 = 112.0;
+
 impl App {
     /// Where an Application of a tab deploys to. The cluster Argo CD runs
     /// in is the one on screen; any other is looked for among the
@@ -223,13 +228,8 @@ impl App {
                 ],
                 Some(Line::App(at)) => {
                     let Some(app) = argo.app(*at) else { return Vec::new() };
-                    let destination = match (app.is_in_cluster(), app.destination_namespace.as_str()) {
-                        (true, "") => "this cluster".to_string(),
-                        (true, namespace) => namespace.to_string(),
-                        (false, "") => app.destination.clone(),
-                        (false, namespace) => format!("{namespace} in {}", app.destination),
-                    };
-                    let last = app.operation.as_ref().and_then(|operation| operation.finished.or(operation.started));
+                    let destination = crate::argo::destination(app);
+                    let last = crate::argo::last_sync(app);
                     vec![
                         Cell::Tree(TreeCell {
                             flag: None,
@@ -259,6 +259,8 @@ impl App {
             .offset(argo.table_offset)
             .selection(move |position| argo.is_selected(position))
             .id(table_id())
+            .sort(argo.sort)
+            .on_sort(move |column| send(Event::Sort(column)))
             .on_select(move |position| send(Event::Select(position)))
             .on_toggle(move |position| send(Event::Toggle(position)))
             .on_scroll(move |offset, _| Message::ArgoScrolled(id, offset))
@@ -487,7 +489,10 @@ impl App {
             }
             Place::Elsewhere => None,
         };
-        let rows = app.resources.iter().enumerate().map(|(index, resource)| {
+        // In the order of the sorted column; a tick still names the
+        // resource by its place in Argo CD's list.
+        let rows = argo.resources_order(app).into_iter().map(|index| {
+            let resource = &app.resources[index];
             let tick = widget::checkbox(t, "", is_picked(panel, resource), Some(send(Event::Pick(index))));
             let name: Element<'a, Message> = if let Some(there) = there {
                 // In a cluster that is open: the name opens the list of
@@ -512,20 +517,21 @@ impl App {
                 ));
             }
             line = line.push(container(name).width(Length::Fill).clip(true));
-            if !resource.sync.is_empty() {
-                line = line.push(plancia_ui::status::status(
-                    t,
-                    status_of(sync_level(&resource.sync)),
-                    resource.sync.clone(),
-                ));
-            }
-            if !resource.health.is_empty() {
-                line = line.push(plancia_ui::status::status(
-                    t,
-                    status_of(health_level(&resource.health)),
-                    resource.health.clone(),
-                ));
-            }
+            // Each state in its column, under its title.
+            let state = |word: &str, level: plancia_core::Level, width: f32| -> Element<'a, Message> {
+                if word.is_empty() {
+                    return Space::new().width(width).into();
+                }
+                container(plancia_ui::status::status(t, status_of(level), word.to_string()))
+                    .width(width)
+                    .clip(true)
+                    .into()
+            };
+            line = line.push(state(&resource.sync, sync_level(&resource.sync), RESOURCE_SYNC)).push(state(
+                &resource.health,
+                health_level(&resource.health),
+                RESOURCE_HEALTH,
+            ));
             let mut block = column![line.height(ROW_HEIGHT - SPACE_1)];
             if !resource.message.is_empty() {
                 block = block.push(
@@ -535,14 +541,39 @@ impl App {
             }
             block.into()
         });
-        scrollable(
-            container(column![widget::muted(t, note), column(rows)].spacing(SPACE_3))
-                .padding(SPACE_4)
-                .width(Length::Fill),
-        )
-        .direction(plancia_ui::scroll::vertical())
+        // The titles sort as those of every table do: the same button,
+        // the same arrow.
+        let title = |index: usize, label: &str| {
+            let sorted = argo.resources_sort.filter(|sort| sort.column == index).map(|sort| sort.descending);
+            plancia_ui::table::header_title(
+                t,
+                label,
+                plancia_ui::table::Align::Left,
+                sorted,
+                false,
+                Some(send(Event::SortResources(index))),
+            )
+        };
+        let head = row![
+            container(title(0, "Name")).width(Length::Fill),
+            container(title(1, "Sync")).width(RESOURCE_SYNC),
+            container(title(2, "Health")).width(RESOURCE_HEALTH),
+        ]
+        .spacing(SPACE_2)
+        .height(TABLE_HEADER_HEIGHT);
+        let top = column![widget::muted(t, note), column![head, widget::divider_h(t)]].spacing(SPACE_3);
+        column![
+            container(top).padding(Padding { top: SPACE_4, bottom: 0.0, left: SPACE_4, right: SPACE_4 }),
+            scrollable(
+                container(column(rows))
+                    .padding(Padding { top: SPACE_2, bottom: SPACE_4, left: SPACE_4, right: SPACE_4 })
+                    .width(Length::Fill),
+            )
+            .direction(plancia_ui::scroll::vertical())
+            .height(Length::Fill)
+            .style(style::scroll(t)),
+        ]
         .height(Length::Fill)
-        .style(style::scroll(t))
         .into()
     }
 

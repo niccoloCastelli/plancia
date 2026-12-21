@@ -19,10 +19,12 @@ use std::sync::Arc;
 
 use plancia_core::relation::{self, ChildIndex, Relation, Rollup};
 use plancia_core::{
-    ApiCatalog, DynamicObject, Level, ObjKey, Query, ResourceKind, ResourceStore, Update, WatchHandle, WatchStatus,
+    ApiCatalog, CellValue, DynamicObject, Level, ObjKey, Query, ResourceKind, ResourceStore, Update, WatchHandle,
+    WatchStatus, sort,
 };
 use plancia_helm::ManifestObject;
 use plancia_helm::live::State;
+use plancia_ui::table::Sort;
 
 /// The slot number of a line that is a container of a pod, and of an
 /// object whose kind the cluster does not serve.
@@ -116,6 +118,21 @@ pub struct Line {
     pub container: Option<bool>,
 }
 
+impl Line {
+    /// What the line is worth in a column of the tab, for sorting by
+    /// it: the columns are Name, Status, Ready, Restarts and Kind.
+    fn sort_key(&self, column: usize) -> CellValue {
+        match column {
+            0 => sort::text(&self.name),
+            1 => sort::status(self.status.as_ref().map(|(level, word)| (*level, word.as_str()))),
+            2 => self.ready.as_deref().map_or(CellValue::Empty, sort::share),
+            3 => self.restarts.map_or(CellValue::Empty, CellValue::Number),
+            4 => sort::text(&self.kind),
+            _ => CellValue::Empty,
+        }
+    }
+}
+
 /// The live state of the objects of one revision of a release.
 #[derive(Debug)]
 pub struct Live {
@@ -126,6 +143,9 @@ pub struct Live {
     expanded: BTreeSet<LineId>,
     lines: Vec<Line>,
     pub offset: f32,
+    /// The column the lines are sorted by: the objects of the manifest
+    /// by it, and under each what is under it.
+    pub sort: Option<Sort>,
     /// Keep the watches running; dropping this lets them go.
     _handles: Vec<WatchHandle>,
 }
@@ -193,7 +213,8 @@ impl Live {
             slot.dirty = true;
         }
         let (expanded, offset) = before.map(|before| (before.expanded, before.offset)).unwrap_or_default();
-        let mut live = Self { revision, slots, items, expanded, lines: Vec::new(), offset, _handles: handles };
+        let mut live =
+            Self { revision, slots, items, expanded, lines: Vec::new(), offset, sort: None, _handles: handles };
         live.settle();
         live
     }
@@ -231,6 +252,14 @@ impl Live {
             self.expanded.insert(id);
         }
         self.settle();
+    }
+
+    /// Sort the lines by this column from now on, or not at all.
+    pub fn sort_by(&mut self, sort: Option<Sort>) {
+        if self.sort != sort {
+            self.sort = sort;
+            self.settle();
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -303,6 +332,13 @@ impl Live {
                 }
             }
         }
+        crate::sorting::tree(
+            &mut lines,
+            self.sort,
+            |line| usize::from(line.depth),
+            Line::sort_key,
+            |line| line.name.clone(),
+        );
         self.lines = lines;
     }
 

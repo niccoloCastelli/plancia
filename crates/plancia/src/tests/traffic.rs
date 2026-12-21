@@ -18,7 +18,7 @@ const GATEWAY: &str = "gateway.networking.k8s.io";
 /// not exist, and a route `checkout`, attached to a Gateway of another
 /// namespace, that divides between `web` and `idle`, a Service whose
 /// selector matches no pod.
-fn cluster() -> Behaviour {
+pub(super) fn cluster() -> Behaviour {
     let endpoint = |pod: &str, ready: bool| {
         json!({"addresses": ["10.42.0.7"], "conditions": {"ready": ready},
             "targetRef": {"kind": "Pod", "name": pod, "namespace": "shop"}})
@@ -76,7 +76,7 @@ fn model(app: &App, id: TabId) -> &Traffic {
 }
 
 /// The lines on screen: two spaces per level, the name, the status.
-fn said(app: &App, id: TabId) -> Vec<String> {
+pub(super) fn said(app: &App, id: TabId) -> Vec<String> {
     let line = |line: &crate::traffic::Line| {
         // The badge of what is wrong, else the status.
         let status = line.flag.as_deref().or(line.status.as_ref().map(|(_, word)| word.as_str())).unwrap_or("...");
@@ -90,7 +90,7 @@ fn send(app: &mut App, id: TabId, event: Event) {
 }
 
 /// Show the view and wait until the cluster has said everything.
-fn shown(runtime: &Runtime, app: &mut App, id: TabId) {
+pub(super) fn shown(runtime: &Runtime, app: &mut App, id: TabId) {
     let _ = app.update(Message::SelectSection(id, Section::TrafficPaths));
     settle(runtime, app, id);
 }

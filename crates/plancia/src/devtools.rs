@@ -4,9 +4,11 @@
 //!
 //! - `PLANCIA_SHOW=<section>/<kind>` (e.g. `workloads/pods`) opens that
 //!   list as soon as the first cluster tab knows what its cluster serves.
-//! - `PLANCIA_FILTER=<text>`, `PLANCIA_SORT=<column index>`,
+//! - `PLANCIA_FILTER=<text>`, `PLANCIA_SORT=<column index>[:desc]`,
 //!   `PLANCIA_SELECT=<row>` and `PLANCIA_DETAIL=yaml|logs|shell|edit` then filter
 //!   and sort the list, select a row and switch the detail panel to that tab.
+//!   `PLANCIA_SORT` also sorts the Helm releases, the Argo CD Applications
+//!   and the Traffic paths, when `PLANCIA_SHOW` opens one of those.
 //!   `PLANCIA_EXPAND=<line,line>` opens those lines of the list, one after
 //!   the other, before the row is selected.
 //! - `PLANCIA_LOG=<step,step>` with `PLANCIA_DETAIL=logs` then does these
@@ -470,6 +472,14 @@ mod enabled {
         std::env::var(name).ok().filter(|v| !v.is_empty())
     }
 
+    /// The column `PLANCIA_SORT=<column>[:desc]` asks to sort by, and how
+    /// many presses on its header that takes.
+    fn sort_wanted() -> Option<(usize, usize)> {
+        let wanted = env("PLANCIA_SORT")?;
+        let (column, direction) = wanted.split_once(':').unwrap_or((&wanted, ""));
+        Some((column.parse().ok()?, if direction == "desc" { 2 } else { 1 }))
+    }
+
     /// How long to wait before the picture: `PLANCIA_WAIT`, or `default`.
     fn wait(default: u64) -> Duration {
         Duration::from_millis(env("PLANCIA_WAIT").and_then(|v| v.parse().ok()).unwrap_or(default))
@@ -514,8 +524,8 @@ mod enabled {
         if let Some(filter) = env("PLANCIA_FILTER") {
             steps.push(Message::SetFilter(tab, filter));
         }
-        if let Some(column) = env("PLANCIA_SORT").and_then(|v| v.parse().ok()) {
-            steps.push(Message::SortBy(tab, column));
+        if let Some((column, presses)) = sort_wanted() {
+            steps.extend((0..presses).map(|_| Message::SortBy(tab, column)));
         }
         // Each line is opened a moment after the one before, so that
         // what it shows has arrived.
@@ -882,8 +892,25 @@ mod enabled {
                     // moment at which a list is live: give it a while.
                     // `PLANCIA_HELM=<row>[:<tab>]` then opens a release.
                     None if !section.browses() => {
-                        let open_section = |tab, section| Task::done(Message::SelectSection(tab, section));
-                        let mut steps = open.chain(later(wait(1500), Msg::Ready(tab)));
+                        // `PLANCIA_SORT` presses the header of a column
+                        // of the view, as soon as the view is there.
+                        let sorted: Vec<Message> = sort_wanted()
+                            .into_iter()
+                            .flat_map(|(column, presses)| (0..presses).map(move |_| column))
+                            .filter_map(|column| match section {
+                                Section::Helm => Some(Message::Helm(tab, crate::helm::Event::Sort(column))),
+                                Section::ArgoCd => Some(Message::Argo(tab, crate::argo::Event::Sort(column))),
+                                Section::TrafficPaths => {
+                                    Some(Message::Traffic(tab, crate::traffic::Event::Sort(column)))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let sort = |opened: Task<Message>| {
+                            sorted.iter().cloned().fold(opened, |steps, message| steps.chain(Task::done(message)))
+                        };
+                        let open_section = |tab, section| sort(Task::done(Message::SelectSection(tab, section)));
+                        let mut steps = sort(open).chain(later(wait(1500), Msg::Ready(tab)));
                         if let Some(choice) = env("PLANCIA_HELM") {
                             let (row, shown) = choice.split_once(':').unwrap_or((&choice, ""));
                             let select = crate::helm::Event::Select(row.parse().unwrap_or(0));

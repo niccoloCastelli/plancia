@@ -5,9 +5,10 @@
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, row, scrollable, stack, text};
 use iced::{Alignment, Element, Length, Padding};
-use plancia_core::{ClusterEntry, ConnectionState, NamespacePhase, display_path};
+use plancia_core::{CellValue, ClusterEntry, ConnectionState, NamespacePhase, display_path, sort};
 use plancia_ui::space::*;
 use plancia_ui::style::{self, Banner, Btn};
+use plancia_ui::table::Align;
 use plancia_ui::typography::*;
 use plancia_ui::widget::{self, Field};
 use plancia_ui::{ColorToken as T, Icon, Status, Theme, chrome, font};
@@ -146,10 +147,16 @@ impl App {
             .padding(Padding::from([0.0, SPACE_3]))
             .height(TABLE_HEADER_HEIGHT)
             .align_y(Alignment::Center);
-        for (label, portion) in CATALOG_COLUMNS {
-            head = head.push(cell(widget::table_header(t, label), Length::FillPortion(portion)));
+        // The titles sort as those of every table do: the same button,
+        // the same arrow.
+        let title = |index: usize, label: &str| {
+            let sorted = self.catalog_sort.filter(|sort| sort.column == index).map(|sort| sort.descending);
+            plancia_ui::table::header_title(t, label, Align::Left, sorted, false, Some(Message::SortCatalog(index)))
+        };
+        for (index, (label, portion)) in CATALOG_COLUMNS.into_iter().enumerate() {
+            head = head.push(cell(title(index, label), Length::FillPortion(portion)));
         }
-        head = head.push(cell(widget::table_header(t, "Status"), Length::Fixed(STATUS_COLUMN)));
+        head = head.push(cell(title(CATALOG_COLUMNS.len(), "Status"), Length::Fixed(STATUS_COLUMN)));
 
         // Favourites first, in their own group; the rest below.
         let (favourites, others): (Vec<&ClusterEntry>, Vec<&ClusterEntry>) =
@@ -158,7 +165,17 @@ impl App {
         fn key<'e>(entry: &'e &ClusterEntry) -> (&'e std::path::Path, &'e str) {
             (entry.source.as_path(), entry.context.as_str())
         }
-        let (favourites, others) = (self.settings.arranged(favourites, key), self.settings.arranged(others, key));
+        let (mut favourites, mut others) =
+            (self.settings.arranged(favourites, key), self.settings.arranged(others, key));
+        // Sorted by a column, each group among itself.
+        for group in [&mut favourites, &mut others] {
+            crate::sorting::rows(
+                group,
+                self.catalog_sort,
+                |entry, column| self.catalog_sort_key(entry, column),
+                |entry| entry.context.clone(),
+            );
+        }
         let head = container(head).width(Length::Fill).style(style::table_head(t));
         let mut table = column![head, widget::divider_h(t)];
         let grouped = !favourites.is_empty();
@@ -179,6 +196,25 @@ impl App {
             scrollable(table).direction(plancia_ui::scroll::vertical()).height(Length::Fill).style(style::scroll(t)),
         )
         .into()
+    }
+
+    /// What a cluster is worth in a column of the Clusters page, for
+    /// sorting by it: the columns are Context (the name the cluster was
+    /// given, where it has one), Cluster, Server, Namespace, Kubeconfig
+    /// and Status.
+    fn catalog_sort_key(&self, entry: &ClusterEntry, column: usize) -> CellValue {
+        match column {
+            0 => sort::text(self.settings.cluster_name(&entry.source, &entry.context).unwrap_or(&entry.context)),
+            1 => sort::text(&entry.cluster),
+            2 => sort::text(entry.server.as_deref().unwrap_or_default()),
+            3 => sort::text(entry.namespace.as_deref().unwrap_or_default()),
+            4 => sort::text(&display_path(&entry.source)),
+            5 => {
+                let (status, word) = connection_status(&entry.state);
+                sort::status(Some((crate::sorting::level_of(status), word)))
+            }
+            _ => CellValue::Empty,
+        }
     }
 
     fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry, favourite: bool) -> Element<'a, Message> {

@@ -339,3 +339,131 @@ fn a_kind_that_cannot_be_read_says_so() {
     assert!(lines(&app).contains(&"web Service | Cannot be read".to_string()), "{:?}", lines(&app));
     assert!(lines(&app).contains(&"settings ConfigMap | Present".to_string()));
 }
+
+/// Another release, of one revision, with nothing in its manifest.
+fn release_of(namespace: &str, name: &str, status: &str, chart: &str, version: &str, deployed: &str) -> Value {
+    let release = json!({
+        "name": name, "namespace": namespace, "version": 1,
+        "info": {"status": status, "description": "", "last_deployed": deployed},
+        "chart": {"metadata": {"name": chart, "version": version, "appVersion": "1.0.0"}, "values": {}},
+        "config": {}, "manifest": "",
+    });
+    json!({
+        "metadata": {"name": format!("sh.helm.release.v1.{name}.v1"), "namespace": namespace,
+            "labels": {"owner": "helm", "name": name, "status": status, "version": "1"}},
+        "type": "helm.sh/release.v1",
+        "data": {"release": plancia_helm::encode(&release)},
+    })
+}
+
+#[test]
+fn a_header_sorts_the_releases_and_the_resources_of_one() {
+    use plancia_ui::table::Sort;
+    let runtime = Runtime::new().unwrap();
+    let behaviour = cluster()
+        .with_object("secrets", release_of("other", "Cache", "failed", "redis", "9.2.0", "2026-12-05T10:00:00Z"))
+        .with_object("secrets", release_of("shop", "api", "deployed", "api", "10.0.1", "2026-12-10T10:00:00Z"))
+        .with_object(
+            "secrets",
+            release_of("other", "queue", "pending-upgrade", "nats", "2.12.0", "2026-11-01T10:00:00Z"),
+        );
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    let send = |app: &mut App, event| {
+        let _ = app.update(Message::Helm(id, event));
+    };
+    let _ = app.update(Message::SelectSection(id, Section::Helm));
+    pump(&runtime, &mut app, id, "the releases", |app| helm(app).status == WatchStatus::Live && helm(app).len() == 4);
+    let names =
+        |app: &App| -> Vec<String> { (0..helm(app).len()).map(|at| helm(app).row(at).unwrap().name.clone()).collect() };
+    // By namespace and name while no column sorts.
+    assert_eq!(names(&app), ["Cache", "queue", "api", "web"]);
+    // By name, whatever its case, with a press on the header.
+    let ui = simulator(&app);
+    let pressed: Vec<Message> = {
+        let mut ui = ui;
+        ui.click("NAME").expect("the header of the name");
+        ui.into_messages().collect()
+    };
+    for message in pressed {
+        let _ = app.update(message);
+    }
+    assert_eq!(helm(&app).sort, Some(Sort { column: 0, descending: false }));
+    assert_eq!(names(&app), ["api", "Cache", "queue", "web"]);
+    // The panel stays on its release wherever its row goes.
+    send(&mut app, Event::Select(3));
+    send(&mut app, Event::Sort(0));
+    assert_eq!(names(&app), ["web", "queue", "Cache", "api"]);
+    assert!(helm(&app).is_selected(0) && !helm(&app).is_selected(3));
+    // By the version of the chart: 9.2 before 10.0 before 15.1.
+    send(&mut app, Event::Sort(3));
+    assert_eq!(names(&app), ["queue", "Cache", "api", "web"]);
+    // By status: the failed one first, then the one on its way.
+    send(&mut app, Event::Sort(5));
+    assert_eq!(names(&app), ["Cache", "queue", "api", "web"]);
+    // By when it was updated: the latest first.
+    send(&mut app, Event::Sort(7));
+    assert_eq!(names(&app), ["api", "Cache", "web", "queue"]);
+    // The filter keeps the order; a third press gives it up.
+    send(&mut app, Event::Filter("deployed".into()));
+    assert_eq!(names(&app), ["api", "web"]);
+    send(&mut app, Event::Filter(String::new()));
+    send(&mut app, Event::Sort(7));
+    send(&mut app, Event::Sort(7));
+    assert_eq!(
+        (helm(&app).sort, names(&app)),
+        (None, vec!["Cache".into(), "queue".into(), "api".into(), "web".to_string()])
+    );
+
+    // The Resources tab: the objects of the manifest by a column, and
+    // under an open one what is under it.
+    send(&mut app, Event::Show(Tab::Resources));
+    pump(&runtime, &mut app, id, "the objects", |app| live(app).lines().iter().all(|line| line.status.is_some()));
+    pump(&runtime, &mut app, id, "the pods", |app| lines(app).iter().any(|line| line.contains("CrashLoopBackOff")));
+    let deployment_at = live(&app).lines().iter().position(|line| line.kind == "Deployment").unwrap();
+    send(&mut app, Event::Toggle(deployment_at));
+    let at = position(&app, "web-1");
+    send(&mut app, Event::Toggle(at));
+    let short = |app: &App| -> Vec<String> {
+        live(app)
+            .lines()
+            .iter()
+            .map(|line| format!("{}{} {}", "  ".repeat(line.depth as usize), line.name, line.kind))
+            .collect()
+    };
+    let unsorted = short(&app);
+    assert_eq!(unsorted[..2], ["shop Namespace", "settings ConfigMap"], "in the order of the manifest");
+    send(&mut app, Event::SortResources(0));
+    assert_eq!(
+        short(&app),
+        [
+            "settings ConfigMap",
+            "shop Namespace",
+            // Three of one name: as the manifest has them.
+            "web Service",
+            "web Deployment",
+            "  web-1 ReplicaSet",
+            "    web-1-a Pod",
+            "    web-1-b Pod",
+            "web ServiceMonitor",
+            "web-tls Secret",
+        ]
+    );
+    // By status: what is degraded, then what is missing or not known,
+    // and the pod that crashes before the one that runs.
+    send(&mut app, Event::SortResources(1));
+    let by_status = short(&app);
+    assert_eq!(by_status[..4], ["web Deployment", "  web-1 ReplicaSet", "    web-1-b Pod", "    web-1-a Pod"]);
+    // A line still opens where it is, and the order holds when the
+    // cluster changes.
+    let at = position(&app, "web-1-b");
+    send(&mut app, Event::Toggle(at));
+    assert_eq!(short(&app)[2..5], ["    web-1-b Pod", "      main Container", "    web-1-a Pod"]);
+    // The sort is the tab's, whichever release it shows, and a third
+    // press gives it up.
+    assert_eq!(helm(&app).resources_sort, Some(Sort { column: 1, descending: false }));
+    send(&mut app, Event::Toggle(at));
+    send(&mut app, Event::SortResources(1));
+    send(&mut app, Event::SortResources(1));
+    assert_eq!((live(&app).sort, short(&app)), (None, unsorted));
+}

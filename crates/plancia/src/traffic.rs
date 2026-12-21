@@ -20,9 +20,10 @@ use std::sync::Arc;
 use plancia_core::gateway::{GROUP as GATEWAY, ROUTES};
 use plancia_core::traffic::{self, Backend, DISCOVERY, Endpoints, Entry, NETWORKING, Reach, Target, World};
 use plancia_core::{
-    ApiCatalog, DynamicObject, Level, ObjKey, Query, ResourceKind, ResourceStore, Scope, Update, WatchHandle,
-    WatchStatus,
+    ApiCatalog, CellValue, DynamicObject, Level, ObjKey, Query, ResourceKind, ResourceStore, Scope, Update,
+    WatchHandle, WatchStatus, sort,
 };
+use plancia_ui::table::Sort;
 
 /// What a watched kind is to a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +301,24 @@ pub struct Line {
     pub target: Option<(String, String, ObjKey)>,
 }
 
+impl Line {
+    /// What the line is worth in a column of the view, for sorting by
+    /// it: the columns are Name, Status, Host, Path, Port, Namespace
+    /// and Detail.
+    fn sort_key(&self, column: usize) -> CellValue {
+        match column {
+            0 => sort::text(&self.name),
+            1 => sort::status(self.status.as_ref().map(|(level, word)| (*level, word.as_str()))),
+            2 => sort::text(self.host.trim_start_matches("https://")),
+            3 => sort::text(&self.path),
+            4 => sort::natural(&self.port),
+            5 => sort::text(&self.namespace),
+            6 => sort::text(&self.detail),
+            _ => CellValue::Empty,
+        }
+    }
+}
+
 /// The lines of some entry points, with those in `expanded` open.
 fn lines_of(entries: &[Entry], expanded: &BTreeSet<LineId>) -> Vec<Line> {
     let mut lines = Vec::new();
@@ -446,6 +465,8 @@ pub enum Event {
     Scrolled(f32),
     Filter(String),
     OnlyProblems(bool),
+    /// The header of a column was pressed: sort by it.
+    Sort(usize),
     /// Move the selection by so many lines.
     Step(i32),
     /// Open (or close) the selected line with the keyboard.
@@ -469,6 +490,9 @@ pub struct Traffic {
     pub filter: String,
     pub only_problems: bool,
     pub offset: f32,
+    /// The column the tree is sorted by: the entry points by it, and
+    /// under each what it sends to, and under that the pods.
+    pub sort: Option<Sort>,
     selected: Option<LineId>,
 }
 
@@ -486,6 +510,7 @@ impl Traffic {
             filter: String::new(),
             only_problems: false,
             offset: 0.0,
+            sort: None,
             selected: None,
         };
         traffic.settle();
@@ -520,10 +545,23 @@ impl Traffic {
             .filter(|entry| !self.only_problems || entry.has_problem())
             .filter(|entry| needle.is_empty() || matches(entry, &needle))
             .collect();
-        self.lines = lines_of(&self.entries, &self.expanded);
+        self.lay_out();
         if self.selected.as_ref().is_some_and(|selected| !self.lines.iter().any(|line| line.id == *selected)) {
             self.selected = None;
         }
+    }
+
+    /// Make the lines again from the entry points and what is open, in
+    /// the order of the sorted column.
+    fn lay_out(&mut self) {
+        self.lines = lines_of(&self.entries, &self.expanded);
+        crate::sorting::tree(
+            &mut self.lines,
+            self.sort,
+            |line| usize::from(line.depth),
+            Line::sort_key,
+            |line| line.name.clone(),
+        );
     }
 
     /// What happened, and the object to open for it, if any.
@@ -534,7 +572,7 @@ impl Traffic {
                 true => traffic.expanded.insert(id),
                 false => traffic.expanded.remove(&id),
             };
-            traffic.lines = lines_of(&traffic.entries, &traffic.expanded);
+            traffic.lay_out();
         };
         match event {
             Event::Toggle(position) => {
@@ -555,6 +593,10 @@ impl Traffic {
             Event::OnlyProblems(only) => {
                 self.only_problems = only;
                 self.settle();
+            }
+            Event::Sort(column) => {
+                crate::sorting::pressed(&mut self.sort, column);
+                self.lay_out();
             }
             Event::Step(by) => {
                 if self.lines.is_empty() {

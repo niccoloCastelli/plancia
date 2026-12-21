@@ -19,11 +19,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::widget::text_editor;
-use plancia_core::{ApiCatalog, DynamicObject, ObjKey, Query, ResourceStore, Update, WatchHandle, WatchStatus};
+use plancia_core::{
+    ApiCatalog, CellValue, DynamicObject, ObjKey, Query, ResourceStore, Update, WatchHandle, WatchStatus, sort,
+};
 use plancia_helm::cli::{self, Action as CliAction};
 use plancia_helm::{DiffLine, ManifestObject, Release};
 use plancia_ui::code::CodeDoc;
 use plancia_ui::confirm::Confirm;
+use plancia_ui::table::Sort;
 use plancia_ui::toast::{self, Toasts};
 
 /// The revisions of every release, by namespace and name: each revision
@@ -46,6 +49,25 @@ pub struct Row {
     pub updated: Option<i64>,
     /// How many revisions the cluster keeps of it.
     pub revisions: usize,
+}
+
+impl Row {
+    /// What the release is worth in a column of the list, for sorting
+    /// by it: the columns are Name, Namespace, Chart, Version, App
+    /// version, Status, Revision and Updated.
+    fn sort_key(&self, column: usize) -> CellValue {
+        match column {
+            0 => sort::text(&self.name),
+            1 => sort::text(&self.namespace),
+            2 => sort::text(&self.chart),
+            3 => sort::natural(&self.chart_version),
+            4 => sort::natural(&self.app_version),
+            5 => sort::status(Some((plancia_helm::status_level(&self.status), &self.status))),
+            6 => CellValue::Number(self.revision),
+            7 => sort::time(self.updated),
+            _ => CellValue::Empty,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +137,10 @@ pub enum Ask {
 #[derive(Debug, Clone)]
 pub enum Event {
     Filter(String),
+    /// The header of a column of the releases was pressed: sort by it.
+    Sort(usize),
+    /// The same in the Resources tab of a release.
+    SortResources(usize),
     Select(usize),
     Close,
     Show(Tab),
@@ -175,6 +201,12 @@ pub struct Helm {
     /// The rows that show, after the namespace choice and the filter.
     shown: Vec<usize>,
     pub filter: String,
+    /// The column the releases are sorted by; by namespace and name
+    /// without one.
+    pub sort: Option<Sort>,
+    /// The column the Resources tab is sorted by, whichever release it
+    /// shows; in the order of the manifest without one.
+    pub resources_sort: Option<Sort>,
     pub detail: Option<Detail>,
     pub ask: Option<Ask>,
     /// Whether the cluster is protected or read-only.
@@ -209,6 +241,8 @@ impl Helm {
             rows: Vec::new(),
             shown: Vec::new(),
             filter: String::new(),
+            sort: None,
+            resources_sort: None,
             detail: None,
             ask: None,
             protect: Default::default(),
@@ -261,14 +295,21 @@ impl Helm {
             return;
         }
         let before = detail.live.take();
-        detail.live = Some(live::Live::open(
-            &self.store,
-            &self.catalog,
-            &detail.namespace,
-            detail.revision,
-            &detail.resources,
-            before,
-        ));
+        let mut live =
+            live::Live::open(&self.store, &self.catalog, &detail.namespace, detail.revision, &detail.resources, before);
+        live.sort_by(self.resources_sort);
+        detail.live = Some(live);
+    }
+
+    /// Put the releases that show in the order of the sorted column.
+    fn arrange(&mut self) {
+        let rows = &self.rows;
+        crate::sorting::rows(
+            &mut self.shown,
+            self.sort,
+            |&at, column| rows[at].sort_key(column),
+            |&at| rows[at].name.clone(),
+        );
     }
 
     fn decode(&mut self, key: &ObjKey) -> Result<Arc<Release>, String> {
@@ -362,6 +403,7 @@ impl Helm {
                             .any(|text| text.to_lowercase().contains(&filter)))
             })
             .collect();
+        self.arrange();
         // The release a pin asked for, now that it is listed.
         let wanted = self.reveal.as_ref().and_then(|(namespace, name)| {
             let mut shown = self.shown.iter().map(|&at| &self.rows[at]);
@@ -488,6 +530,16 @@ impl Helm {
             Event::Filter(filter) => {
                 self.filter = filter;
                 self.rebuild(namespaces);
+            }
+            Event::Sort(column) => {
+                crate::sorting::pressed(&mut self.sort, column);
+                self.rebuild(namespaces);
+            }
+            Event::SortResources(column) => {
+                crate::sorting::pressed(&mut self.resources_sort, column);
+                if let Some(live) = self.detail.as_mut().and_then(|detail| detail.live.as_mut()) {
+                    live.sort_by(self.resources_sort);
+                }
             }
             Event::Select(position) => {
                 let Some(row) = self.row(position).cloned() else { return Effect::None };

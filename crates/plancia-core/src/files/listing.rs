@@ -295,6 +295,47 @@ pub fn sort(entries: &mut [Entry]) {
     });
 }
 
+/// A column a listing can be sorted by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    Size,
+    Mode,
+    Modified,
+}
+
+/// Sort a listing by a column, as a file manager does: directories stay
+/// first, links to directories among them, whichever way the column is
+/// sorted, and inside each group the entries go by the column, then by
+/// name. Sizes go by their bytes, dates from the oldest to the newest
+/// (a date the container wrote in words after those that are known, by
+/// its text), and an entry that has no value in the column comes last.
+pub fn sort_by(entries: &mut Vec<Entry>, column: Column, descending: bool) {
+    use crate::sort;
+    use crate::view::CellValue;
+    let key = |entry: &Entry| match column {
+        Column::Name => sort::text(&entry.name),
+        // Only a file has a size worth comparing.
+        Column::Size => match (entry.kind, entry.size) {
+            (EntryKind::File, Some(size)) => CellValue::Number(i64::try_from(size).unwrap_or(i64::MAX)),
+            _ => CellValue::Empty,
+        },
+        Column::Mode => sort::text(&entry.mode),
+        Column::Modified => match &entry.modified {
+            Modified::At(seconds) => CellValue::Number(*seconds),
+            Modified::Text(text) => sort::text(text),
+            Modified::Unknown => CellValue::Empty,
+        },
+    };
+    let (mut directories, mut others): (Vec<Entry>, Vec<Entry>) =
+        std::mem::take(entries).into_iter().partition(|entry| entry.opens_as() == EntryKind::Directory);
+    for group in [&mut directories, &mut others] {
+        sort::rows(group, descending, key, |entry| entry.name.clone());
+    }
+    entries.extend(directories);
+    entries.extend(others);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +467,28 @@ mod tests {
         );
         sort(&mut entries);
         assert_eq!(names(&entries), ["etc", "Zed", "A", "b"]);
+    }
+
+    #[test]
+    fn a_listing_sorts_by_a_column_with_directories_still_first() {
+        let (mut entries, _) = parse_long(
+            "-rw-r--r-- 1 0 0 900 2026-11-30 09:00:01 +0000 b.log\n\
+             drwxr-xr-x 1 0 0 4096 2026-11-02 09:00:01 +0000 Zed\n\
+             -rw------- 1 0 0 12000 2026-10-01 09:00:01 +0000 A.txt\n\
+             drwx------ 1 0 0 64 2026-11-20 09:00:01 +0000 etc\n\
+             -rw-r--r-- 1 0 0 900 2026-12-01 09:00:01 +0000 a.log\n",
+        );
+        sort_by(&mut entries, Column::Size, false);
+        assert_eq!(names(&entries), ["etc", "Zed", "a.log", "b.log", "A.txt"], "by bytes, then by name");
+        sort_by(&mut entries, Column::Size, true);
+        assert_eq!(names(&entries), ["etc", "Zed", "A.txt", "a.log", "b.log"]);
+        sort_by(&mut entries, Column::Modified, false);
+        assert_eq!(names(&entries), ["Zed", "etc", "A.txt", "b.log", "a.log"], "the oldest first");
+        sort_by(&mut entries, Column::Modified, true);
+        assert_eq!(names(&entries), ["etc", "Zed", "a.log", "b.log", "A.txt"]);
+        sort_by(&mut entries, Column::Name, true);
+        assert_eq!(names(&entries), ["Zed", "etc", "b.log", "A.txt", "a.log"]);
+        sort_by(&mut entries, Column::Mode, false);
+        assert_eq!(names(&entries), ["etc", "Zed", "A.txt", "a.log", "b.log"]);
     }
 }

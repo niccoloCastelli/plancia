@@ -17,6 +17,7 @@ use plancia_ui::typography::*;
 use plancia_ui::{ColorToken as T, Icon, Status, chrome, detail, empty, font, form, widget};
 
 use crate::app::{App, ClusterTab, Message, TabId};
+use crate::browser_view::status_of;
 use crate::forwards::{Ask, Draft, Entry, Event, State};
 use crate::icons::{action, named};
 
@@ -43,45 +44,22 @@ pub const LOCAL_ID: &str = "forward-local";
 
 /// How a forward stands, in the vocabulary of every screen.
 pub fn forward_status(state: &State) -> Status {
-    match state {
-        State::Stopped => Status::Inactive,
-        State::Starting => Status::Progress,
-        State::Active { .. } => Status::Ok,
-        State::Retrying { .. } => Status::Warning,
-        State::Failed(_) => Status::Error,
-    }
-}
-
-/// What the Detail column says: the pod a Service is reached through,
-/// or why the forward waits or failed.
-fn detail_of(entry: &Entry) -> String {
-    match &entry.state {
-        State::Active { pod } if *pod != entry.spec.target.name => format!("Through pod {pod}"),
-        State::Retrying { reason, attempt } => widget::sentence(format!("{reason}; trying again (attempt {attempt})")),
-        State::Failed(reason) => widget::sentence(reason.clone()),
-        _ => String::new(),
-    }
+    status_of(state.level())
 }
 
 fn cells(entry: &Entry) -> Vec<Cell<'_>> {
     let spec = &entry.spec;
-    let starts = match (entry.saved, spec.autostart) {
-        (false, _) => "Not saved",
-        (true, true) => "Starts",
-        (true, false) => "Manual",
-    };
-    let target = &spec.target;
     vec![
         Cell::Text(Cow::Borrowed(entry.name())),
-        Cell::Text(Cow::Owned(format!("{} {}/{}", target.kind.word(), target.namespace, target.name))),
+        Cell::Text(Cow::Owned(entry.target_words())),
         Cell::Number(Cow::Owned(spec.port.to_string())),
         match entry.address() {
             Some(address) => Cell::Mono(Cow::Owned(address)),
             None => Cell::Secondary(Cow::Borrowed("Any free port")),
         },
         Cell::Status(forward_status(&entry.state), Cow::Borrowed(entry.state.word())),
-        Cell::Secondary(Cow::Borrowed(starts)),
-        Cell::Secondary(Cow::Owned(detail_of(entry))),
+        Cell::Secondary(Cow::Borrowed(entry.starts())),
+        Cell::Secondary(Cow::Owned(entry.detail())),
     ]
 }
 
@@ -124,9 +102,13 @@ impl App {
             let columns: &'static [Column] = COLUMNS.get_or_init(columns);
             let selected = model.selected_position();
             let ring = self.shows_ring(crate::keys::TABLE);
-            Table::new(t, columns, model.entries.len(), move |position| {
-                model.entries.get(position).map(cells).unwrap_or_default()
+            // The forwards in the order of the sorted column.
+            let listed = model.listed();
+            Table::new(t, columns, listed.len(), move |position| {
+                listed.get(position).map(|entry| cells(entry)).unwrap_or_default()
             })
+            .sort(model.sort)
+            .on_sort(move |column| Message::Forwards(id, Event::Sort(column)))
             .selected(selected)
             .focused(ring)
             .ring(selected.filter(|_| ring))
@@ -201,7 +183,7 @@ impl App {
             // It could not start: say so, with a way to try again.
             let again = widget::icon_button(t, Icon::RotateCw, "Try again", Some(send(Event::Start(entry_id))));
             let said = plancia_ui::status::status(t, forward_status(&entry.state), entry.state.word());
-            let said = plancia_ui::tip::tip(t, said, detail_of(entry));
+            let said = plancia_ui::tip::tip(t, said, entry.detail());
             return (row![said, again].spacing(SPACE_2).align_y(Alignment::Center).into(), None);
         };
         let mut control = row![

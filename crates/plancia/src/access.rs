@@ -14,12 +14,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use plancia_core::ApiCatalog;
 use plancia_core::access::{
     self, Asked, Level, ObjRef, OwnRules, Query, Rbac, Resolved, Risk, Scope, ScopeGroup, Subject, Verdict, What, Who,
     Why,
 };
+use plancia_core::{ApiCatalog, CellValue, sort};
 use plancia_ui::Status;
+use plancia_ui::table::Sort;
 
 /// Whose access the view shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +153,20 @@ pub struct Line {
     pub binding: Option<ObjRef>,
 }
 
+impl Line {
+    /// What the line is worth in a column of the list, for sorting by
+    /// it: the columns are Resource, Verbs, Granted by and Risk.
+    fn sort_key(&self, column: usize) -> CellValue {
+        match column {
+            0 => sort::text(&self.label),
+            1 => sort::text(&self.verbs),
+            2 => sort::text(&self.granted),
+            3 => sort::status(self.mark.as_ref().map(|(mark, word)| (crate::sorting::level_of(*mark), word.as_str()))),
+            _ => CellValue::Empty,
+        }
+    }
+}
+
 /// What the user did, or what came back from the cluster.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -166,6 +181,8 @@ pub enum Event {
     /// The user or the group, as typed so far.
     Typed(String),
     Filter(String),
+    /// The header of a column was pressed: sort by it.
+    Sort(usize),
     /// Read the roles and bindings again.
     Refresh,
     /// The read of this number came back.
@@ -227,6 +244,9 @@ pub struct Access {
     pub user: String,
     pub group: String,
     pub filter: String,
+    /// The column the list is sorted by: the scopes by it, under each
+    /// the roles that grant there, and under each role its rules.
+    pub sort: Option<Sort>,
     pub snapshot: Option<Arc<Snapshot>>,
     pub loading: bool,
     /// One's own rules as the server reports them, for a namespace: only
@@ -416,6 +436,11 @@ impl Access {
             }
             Event::Filter(filter) => {
                 self.filter = filter;
+                self.rebuild();
+                Effect::None
+            }
+            Event::Sort(column) => {
+                crate::sorting::pressed(&mut self.sort, column);
                 self.rebuild();
                 Effect::None
             }
@@ -683,6 +708,13 @@ impl Access {
         };
         self.groups = access::outline(&self.resolved);
         self.lines = lines(&self.groups, &self.filter, &self.closed, &self.opened);
+        crate::sorting::tree(
+            &mut self.lines,
+            self.sort,
+            |line| usize::from(line.depth),
+            Line::sort_key,
+            |line| line.label.clone(),
+        );
         if self.selected_line().is_none() {
             self.selected = None;
         }
@@ -932,6 +964,56 @@ mod tests {
         assert_eq!(secrets.mark, Some((Status::Warning, "Risky: reads secrets".to_string())));
         assert_eq!(access.lines[2].mark, Some((Status::Warning, "1 flagged".to_string())));
         assert_eq!(access.counts(), (2, 2));
+    }
+
+    #[test]
+    fn a_header_sorts_the_scopes_and_what_is_under_each() {
+        let mut access = loaded();
+        access.update(Event::Namespace("shop".into()), None);
+        access.update(Event::Name("web".into()), None);
+        let unsorted = ["Cluster-wide", "ClusterRole gone", "Namespace shop", "pods", "secrets"];
+        assert_eq!(labels(&access), unsorted);
+        // The selection is on a line, not on a place.
+        access.update(Event::Step(1), None);
+        access.update(Event::Step(3), None);
+        assert_eq!(access.selected_line().map(|line| line.label.as_str()), Some("pods"));
+        // By resource, descending: the scopes turn around, and under
+        // each what it grants.
+        access.update(Event::Sort(0), None);
+        assert_eq!(access.sort, Some(Sort { column: 0, descending: false }));
+        assert_eq!(labels(&access), unsorted, "it was in that order already");
+        access.update(Event::Sort(0), None);
+        assert_eq!(labels(&access), ["Namespace shop", "secrets", "pods", "Cluster-wide", "ClusterRole gone"]);
+        assert_eq!(access.selected_line().map(|line| line.label.as_str()), Some("pods"));
+        // By risk: what is flagged first; a line that opens keeps its
+        // lines under it.
+        access.update(Event::Sort(3), None);
+        access.update(Event::Toggle(access.lines.iter().position(|line| line.label == "pods").unwrap()), None);
+        let risk: Vec<(u8, &str, Option<&str>)> = access
+            .lines
+            .iter()
+            .map(|line| (line.depth, line.label.as_str(), line.mark.as_ref().map(|mark| mark.1.as_str())))
+            .collect();
+        assert_eq!(
+            risk,
+            [
+                (0, "Namespace shop", Some("1 flagged")),
+                (1, "secrets", Some("Risky: reads secrets")),
+                (1, "pods", None),
+                (2, "operator", None),
+                (2, "view", None),
+                (0, "Cluster-wide", None),
+                (1, "ClusterRole gone", Some("Role not found")),
+            ]
+        );
+        // A third press: the order of the scopes again.
+        access.update(Event::Sort(3), None);
+        access.update(Event::Sort(3), None);
+        assert_eq!(access.sort, None);
+        assert_eq!(
+            labels(&access),
+            ["Cluster-wide", "ClusterRole gone", "Namespace shop", "pods", "view", "operator", "secrets"]
+        );
     }
 
     #[test]

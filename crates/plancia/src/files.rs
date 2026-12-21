@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use plancia_core::files::listing::Column;
 use plancia_core::files::{self, Entry, EntryKind, FilesError, Listing, Moved, Place};
 use plancia_ui::code::CodeDoc;
 use plancia_ui::toast::Kind;
@@ -150,6 +151,8 @@ pub enum Event {
     Dismiss(u64),
     /// The list was scrolled to this offset; its view is this tall.
     Scrolled(f32, f32),
+    /// The header of a column was pressed: sort by it.
+    Sort(Column),
     /// A key for the list.
     Key(ListKey),
     /// Give the keyboard to the path field.
@@ -228,6 +231,15 @@ pub enum Effect {
     FocusPath,
 }
 
+/// Put the entries of a directory in the order of the sorted column, or
+/// in that of a listing: directories first, then by name.
+fn arrange(entries: &mut Vec<Entry>, sort: Option<(Column, bool)>) {
+    match sort {
+        Some((column, descending)) => files::listing::sort_by(entries, column, descending),
+        None => files::listing::sort(entries),
+    }
+}
+
 /// The files of one container.
 #[derive(Debug)]
 pub struct Files {
@@ -248,6 +260,10 @@ pub struct Files {
     /// it last said.
     pub offset: f32,
     viewport: f32,
+    /// The column the entries are sorted by and whether descending, in
+    /// every directory of the tab; directories first, then by name,
+    /// without one.
+    pub sort: Option<(Column, bool)>,
     /// The row the keyboard is on, by its place in the list.
     pub current: Option<usize>,
     /// The directory that was left by going up: its row is the current
@@ -274,6 +290,7 @@ impl Files {
             offset: 0.0,
             // Until the list says: a dock of the usual height.
             viewport: 4.0 * ROW_HEIGHT,
+            sort: None,
             current: None,
             came_from: None,
             not_text: Default::default(),
@@ -484,8 +501,29 @@ impl Files {
                 (self.offset, self.viewport) = (offset, viewport);
                 Vec::new()
             }
+            Event::Sort(column) => {
+                // As every header that sorts: ascending, then descending,
+                // then back to the order of the listing.
+                self.sort = match self.sort {
+                    Some((sorted, false)) if sorted == column => Some((column, true)),
+                    Some((sorted, true)) if sorted == column => None,
+                    _ => Some((column, false)),
+                };
+                // The keyboard stays on its entry, wherever that goes.
+                let current = self.current.and_then(|at| Some(self.listing.as_ref()?.entries.get(at)?.name.clone()));
+                let sort = self.sort;
+                if let Some(listing) = &mut self.listing {
+                    arrange(&mut listing.entries, sort);
+                    self.current = current.and_then(|name| listing.entries.iter().position(|entry| entry.name == name));
+                }
+                self.reveal().into_iter().collect()
+            }
             Event::Listed(request, _) if request != self.request => Vec::new(),
-            Event::Listed(_, Ok(listing)) => {
+            Event::Listed(_, Ok(mut listing)) => {
+                // A listing arrives in its own order: directories first.
+                if self.sort.is_some() {
+                    arrange(&mut listing.entries, self.sort);
+                }
                 let moved = self.listing.as_ref().is_none_or(|shown| shown.path != listing.path);
                 self.typed.clone_from(&listing.path);
                 let rows = listing.entries.len();
@@ -782,6 +820,46 @@ mod tests {
         // The top has nothing above it.
         let (mut top, _) = Files::open(place());
         assert_eq!(top.update(Event::Up), [Effect::List("/".into(), 2)]);
+    }
+
+    #[test]
+    fn a_header_sorts_the_entries_in_every_directory_of_the_tab() {
+        let mut files = in_etc();
+        let names = |files: &Files| -> Vec<String> {
+            files.listing.as_ref().unwrap().entries.iter().map(|entry| entry.name.clone()).collect()
+        };
+        let unsorted = names(&files);
+        assert_eq!(unsorted[0], "ssl", "the directory first");
+        // The keyboard is on a file; it stays on it.
+        files.update(Event::Key(ListKey::Down));
+        files.update(Event::Key(ListKey::Down));
+        let on = |files: &Files| files.current.map(|at| names(files)[at].clone());
+        assert_eq!(on(&files).as_deref(), Some("hosts"));
+        // By size: the directory stays first, the files by their bytes,
+        // what has no size last.
+        files.update(Event::Sort(Column::Size));
+        assert_eq!(files.sort, Some((Column::Size, false)));
+        assert_eq!(names(&files), ["ssl", "hosts", "huge.bin", "mtab", "null"]);
+        assert_eq!(on(&files).as_deref(), Some("hosts"));
+        files.update(Event::Sort(Column::Size));
+        assert_eq!(names(&files), ["ssl", "mtab", "null", "huge.bin", "hosts"]);
+        assert_eq!(on(&files).as_deref(), Some("hosts"));
+        // Another directory arrives in the same order.
+        let request = match files.update(Event::Open("ssl".into())).as_slice() {
+            [Effect::List(_, request)] => *request,
+            other => panic!("not a listing: {other:?}"),
+        };
+        let small = entry("small.pem", EntryKind::File, Some(10));
+        let large = entry("large.pem", EntryKind::File, Some(9000));
+        files.update(Event::Listed(request, Ok(listing("/etc/ssl", vec![small, large]))));
+        assert_eq!(names(&files), ["large.pem", "small.pem"]);
+        // By name, then a third press: the order of a listing again.
+        files.update(Event::Sort(Column::Name));
+        assert_eq!(names(&files), ["large.pem", "small.pem"]);
+        files.update(Event::Sort(Column::Name));
+        assert_eq!(names(&files), ["small.pem", "large.pem"]);
+        files.update(Event::Sort(Column::Name));
+        assert_eq!((files.sort, names(&files)), (None, vec!["large.pem".to_string(), "small.pem".into()]));
     }
 
     #[test]

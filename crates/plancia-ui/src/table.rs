@@ -194,6 +194,60 @@ pub fn tree_width(tree: &TreeCell<'_>) -> f32 {
         .ceil()
 }
 
+/// The title of a column in the header of a table: its name in small
+/// capitals, the arrow of the sort when the table is sorted by it
+/// (`sorted` says whether descending), and on hover the mark that says
+/// an unsorted column can be sorted. A press sends `on_press`; without
+/// it the title is plain. [`Table`] draws its header with it, and so
+/// does a list that lays its rows out itself, so that every header that
+/// sorts looks and behaves the same.
+pub fn header_title<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    title: &str,
+    align: Align,
+    sorted: Option<bool>,
+    dragged: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let name = text(title.to_uppercase()).size(TABLE_HEADER).font(font::UI_SEMIBOLD).wrapping(Wrapping::None);
+    let mut label = row![name].spacing(SPACE_1).align_y(Alignment::Center);
+    if let Some(descending) = sorted {
+        let arrow = if descending { Icon::ArrowDown } else { Icon::ArrowUp };
+        label = label.push(widget::icon(theme, arrow, ICON_XS, T::Text));
+    }
+    let sortable = on_press.is_some();
+    let end = Padding { right: end_gap(align), ..Padding::ZERO };
+    // Cut inside the gap, so a title too long for its column
+    // never reaches the line either.
+    let label = container(label).center_y(Length::Fill).width(Length::Fill).clip(true);
+    let label = match align {
+        Align::Left => label,
+        Align::Right => label.align_right(Length::Fill),
+    };
+    let label = container(label).width(Length::Fill).height(Length::Fill).padding(end);
+    let title: Element<'a, M> = button(label)
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::table_header(theme, sorted.is_some() || dragged))
+        .on_press_maybe(on_press)
+        .into();
+    // An unsorted column that can be sorted says so on hover.
+    if sortable && sorted.is_none() {
+        let hint = container(widget::icon(theme, Icon::ArrowUpDown, ICON_XS, T::TextMuted))
+            .center_y(Length::Fill)
+            .width(Length::Fill);
+        // At the right it keeps clear of the line and its handle.
+        let hint = match align {
+            Align::Left => hint.align_right(Length::Fill).padding(Padding { right: SPACE_3, ..Padding::ZERO }),
+            Align::Right => hint.align_left(Length::Fill),
+        };
+        hover(title, hint)
+    } else {
+        title
+    }
+}
+
 /// The column a table is sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sort {
@@ -815,51 +869,10 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             // The header stays in place above the scrolling rows.
             let mut header: Vec<Element<'a, M>> = Vec::with_capacity(columns.len());
             for (index, (column, width)) in columns.iter().zip(&widths).enumerate() {
-                let sorted = sort.filter(|s| s.column == index);
+                let sorted = sort.filter(|s| s.column == index).map(|s| s.descending);
                 let dragged = reordering.is_some_and(|(column, _)| column == index);
-                let title = text(column.title.to_uppercase())
-                    .size(TABLE_HEADER)
-                    .font(font::UI_SEMIBOLD)
-                    .wrapping(Wrapping::None);
-                let mut label = row![title].spacing(SPACE_1).align_y(Alignment::Center);
-                if let Some(sorted) = sorted {
-                    let arrow = if sorted.descending { Icon::ArrowDown } else { Icon::ArrowUp };
-                    label = label.push(widget::icon(theme, arrow, ICON_XS, T::Text));
-                }
                 let on_press = on_sort.as_ref().map(|f| f(index));
-                let sortable = on_press.is_some();
-                let end = Padding { right: end_gap(column.align), ..Padding::ZERO };
-                // Cut inside the gap, so a title too long for its column
-                // never reaches the line either.
-                let label = container(label).center_y(Length::Fill).width(Length::Fill).clip(true);
-                let label = match column.align {
-                    Align::Left => label,
-                    Align::Right => label.align_right(Length::Fill),
-                };
-                let label = container(label).width(Length::Fill).height(Length::Fill).padding(end);
-                let title: Element<'a, M> = button(label)
-                    .padding(0)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(style::table_header(theme, sorted.is_some() || dragged))
-                    .on_press_maybe(on_press)
-                    .into();
-                // An unsorted column that can be sorted says so on hover.
-                let title = if sortable && sorted.is_none() {
-                    let hint = container(widget::icon(theme, Icon::ArrowUpDown, ICON_XS, T::TextMuted))
-                        .center_y(Length::Fill)
-                        .width(Length::Fill);
-                    // At the right it keeps clear of the line and its handle.
-                    let hint = match column.align {
-                        Align::Left => {
-                            hint.align_right(Length::Fill).padding(Padding { right: SPACE_3, ..Padding::ZERO })
-                        }
-                        Align::Right => hint.align_left(Length::Fill),
-                    };
-                    hover(title, hint)
-                } else {
-                    title
-                };
+                let title = header_title(theme, &column.title, column.align, sorted, dragged, on_press);
                 // Dragged sideways, the header moves its column. The name
                 // stays first.
                 let title = match on_reorder.clone().filter(|_| index > 0) {
