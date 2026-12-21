@@ -300,7 +300,12 @@ fn a_service_account_and_a_pod_lead_to_the_view() {
     let detail = app.tab(id).unwrap().browser.detail.as_ref().unwrap();
     assert_eq!(detail.account, Some(("shop".to_string(), "web".to_string())));
     send(&runtime, &mut app, id, Event::Kind(Kind::Group));
-    drive(&mut app, |ui| ui.click("Check access").map(drop));
+    // In a pod's panel it is an icon beside Logs and Shell, which keep
+    // their labels whole at the panel's usual width.
+    shows(&app, &["Logs", "Shell"]);
+    hides(&app, &["Check access"]);
+    picture(&app, "access-pod-side-panel");
+    let _ = app.update(Message::Browse(id, Action::CheckAccess));
     assert_eq!(app.tab(id).unwrap().section, Section::Access);
     assert_eq!(access(&app, id).subject(), Some(web()));
     // What has no service account has no such button.
