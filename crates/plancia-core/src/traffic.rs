@@ -40,6 +40,9 @@ pub struct World<'a> {
     /// The routes of the Gateway API, each with its kind (`HTTPRoute`).
     pub routes: Vec<(&'a str, &'a DynamicObject)>,
     pub gateways: Option<Vec<&'a DynamicObject>>,
+    /// The ListenerSets: listeners kept apart from the Gateway they are
+    /// added to, which a route may attach to in its place.
+    pub listener_sets: Option<Vec<&'a DynamicObject>>,
     pub services: Option<Vec<&'a DynamicObject>>,
     /// The EndpointSlices and, for a cluster that serves none, the
     /// Endpoints objects; `None` while neither is read.
@@ -182,9 +185,13 @@ impl Backend {
 /// that stands for one (a ListenerSet, a Service of a mesh).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parent {
-    /// `Gateway`, or the kind the route names.
+    /// `Gateway`, or the kind the route names when that is all that is
+    /// known of it.
     pub kind: String,
     pub gateway: ObjKey,
+    /// The ListenerSet the route names, when it reaches its Gateway
+    /// through one.
+    pub through: Option<ObjKey>,
     /// The listener it names; `None` for all of them.
     pub listener: Option<String>,
     /// The listeners it attaches to, as `https · HTTPS 443`.
@@ -225,10 +232,14 @@ impl Entry {
                 }
                 _ => parent.gateway.name.clone(),
             };
-            match (parent.listeners.is_empty(), &parent.listener) {
+            let said = match (parent.listeners.is_empty(), &parent.listener) {
                 (false, _) => format!("{} {gateway} \u{b7} {}", parent.kind, parent.listeners.join(", ")),
                 (true, Some(listener)) => format!("{} {gateway} \u{b7} {listener}", parent.kind),
                 (true, None) => format!("{} {gateway}", parent.kind),
+            };
+            match &parent.through {
+                Some(set) => format!("{said} \u{b7} ListenerSet {}", set.name),
+                None => said,
             }
         });
         parents.collect::<Vec<_>>().join("; ")
@@ -316,6 +327,7 @@ struct Index<'a> {
     legacy: HashMap<Place<'a>, &'a DynamicObject>,
     pods: HashMap<&'a str, Vec<&'a DynamicObject>>,
     gateways: HashMap<Place<'a>, &'a DynamicObject>,
+    listener_sets: HashMap<Place<'a>, &'a DynamicObject>,
 }
 
 impl<'a> Index<'a> {
@@ -338,7 +350,15 @@ impl<'a> Index<'a> {
         for pod in world.pods.iter().flatten() {
             pods.entry(place(pod).0).or_default().push(pod);
         }
-        Self { world, services: by_place(&world.services), slices, legacy, pods, gateways: by_place(&world.gateways) }
+        Self {
+            world,
+            services: by_place(&world.services),
+            slices,
+            legacy,
+            pods,
+            gateways: by_place(&world.gateways),
+            listener_sets: by_place(&world.listener_sets),
+        }
     }
 
     /// One backend of a rule of an entry point in `namespace`.
@@ -585,20 +605,53 @@ impl<'a> Index<'a> {
             let Some(name) = parent["name"].as_str() else { continue };
             let home = gateway::namespace_of(route, parent);
             let listener = parent["sectionName"].as_str().filter(|section| !section.is_empty()).map(str::to_string);
-            if !gateway::refers_to_gateway(parent) {
-                // Not a Gateway: it is named, and nothing more is known of it.
-                let kind = parent["kind"].as_str().unwrap_or("Gateway").to_string();
-                let gateway = ObjKey::new(Some(home), name);
-                parents.push(Parent { kind, gateway, listener, listeners: Vec::new(), found: None });
-                continue;
-            }
-            let held = self.gateways.get(&(home, name));
-            let mut listeners = Vec::new();
-            for listener in held.into_iter().flat_map(|gateway| items(&gateway.data, "/spec/listeners")) {
-                let Some(listener_name) = listener["name"].as_str() else { continue };
-                if !held.is_some_and(|gateway| gateway::attaches(route, gateway, listener_name)) {
+            let named = |kind: &str, found| Parent {
+                kind: kind.to_string(),
+                gateway: ObjKey::new(Some(home), name),
+                through: None,
+                listener: listener.clone(),
+                listeners: Vec::new(),
+                found,
+            };
+            // Where the listeners are, which of them the route attaches
+            // to, and the Gateway they belong to.
+            let (holder, attached, gateway, through): (_, Vec<&Value>, _, _) = if gateway::refers_to_gateway(parent) {
+                let held = self.gateways.get(&(home, name)).copied();
+                let attached = held.into_iter().flat_map(|gateway| {
+                    items(&gateway.data, "/spec/listeners").filter(move |listener| {
+                        listener["name"].as_str().is_some_and(|listener| gateway::attaches(route, gateway, listener))
+                    })
+                });
+                (held, attached.collect(), ObjKey::new(Some(home), name), None)
+            } else if is_listener_set(parent) {
+                let set = ObjKey::new(Some(home), name);
+                let Some(held) = self.listener_sets.get(&(home, name)).copied() else {
+                    // Not read yet, or not there: it is named as it is.
+                    let found = self.world.listener_sets.as_ref().map(|_| false);
+                    if found == Some(false) && own.is_none() {
+                        own = Some((Level::Warning, format!("ListenerSet {set} not found")));
+                    }
+                    parents.push(named("ListenerSet", found));
                     continue;
-                }
+                };
+                // The set says which Gateway its listeners are added to.
+                let of = &held.data["spec"]["parentRef"];
+                let gateway =
+                    ObjKey::new(Some(gateway::namespace_of(held, of)), of["name"].as_str().unwrap_or_default());
+                let attached = items(&held.data, "/spec/listeners").filter(|listener| {
+                    parent["sectionName"].as_str().is_none_or(|section| listener["name"] == section)
+                        && parent["port"].as_i64().is_none_or(|port| listener["port"].as_i64() == Some(port))
+                });
+                let place = (gateway.namespace.as_deref().unwrap_or_default(), gateway.name.as_str());
+                (self.gateways.get(&place).copied(), attached.collect(), gateway.clone(), Some(set))
+            } else {
+                // Something else (a Service of a mesh): only its name is known.
+                parents.push(named(parent["kind"].as_str().unwrap_or("Gateway"), None));
+                continue;
+            };
+            let mut listeners = Vec::new();
+            for listener in attached {
+                let listener_name = listener["name"].as_str().unwrap_or_default();
                 listeners.push(format!("{listener_name} \u{b7} {}", gateway::port_of(listener)));
                 tls |= listener.get("tls").is_some() || matches!(listener["protocol"].as_str(), Some("HTTPS" | "TLS"));
                 if let Some(host) = listener["hostname"].as_str().filter(|host| !host.is_empty())
@@ -607,12 +660,11 @@ impl<'a> Index<'a> {
                     listener_hosts.push(host.to_string());
                 }
             }
-            let found = self.world.gateways.as_ref().map(|_| held.is_some());
+            let found = self.world.gateways.as_ref().map(|_| holder.is_some());
             if found == Some(false) && own.is_none() {
-                own = Some((Level::Warning, format!("Gateway {home}/{name} not found")));
+                own = Some((Level::Warning, format!("Gateway {gateway} not found")));
             }
-            let key = ObjKey::new(Some(home), name);
-            parents.push(Parent { kind: "Gateway".to_string(), gateway: key, listener, listeners, found });
+            parents.push(Parent { kind: "Gateway".to_string(), gateway, through, listener, listeners, found });
         }
         // What the Gateways answered: a route they refused carries nothing.
         if let CellValue::Status { label, level } = gateway::route_status(route)
@@ -740,6 +792,15 @@ fn route_match(kind: &str, rule: &Value) -> String {
     }
 }
 
+/// The API group of the ListenerSet while it was experimental.
+const EXPERIMENTAL: &str = "gateway.networking.x-k8s.io";
+
+/// Whether a parent reference of a route is to a ListenerSet.
+fn is_listener_set(parent: &Value) -> bool {
+    matches!(parent["kind"].as_str(), Some("ListenerSet" | "XListenerSet"))
+        && parent["group"].as_str().is_none_or(|group| group == GATEWAY || group == EXPERIMENTAL)
+}
+
 fn rule_redirects(rule: &Value) -> bool {
     items(rule, "/filters").any(|filter| filter["type"] == "RequestRedirect")
 }
@@ -830,11 +891,16 @@ pub fn reaches(world: &World<'_>) -> BTreeSet<String> {
     }
     for (_, route) in &world.routes {
         found.extend(route.metadata.namespace.clone());
-        let parents = items(&route.data, "/spec/parentRefs").filter(|parent| gateway::refers_to_gateway(parent));
+        let parents = items(&route.data, "/spec/parentRefs")
+            .filter(|parent| gateway::refers_to_gateway(parent) || is_listener_set(parent));
         let backends = items(&route.data, "/spec/rules").flat_map(|rule| items(rule, "/backendRefs"));
         for reference in parents.chain(backends) {
             found.insert(gateway::namespace_of(route, reference).to_string());
         }
+    }
+    // And the Gateways the ListenerSets held are added to.
+    for set in world.listener_sets.iter().flatten() {
+        found.insert(gateway::namespace_of(set, &set.data["spec"]["parentRef"]).to_string());
     }
     found.remove("");
     found
@@ -941,6 +1007,7 @@ mod tests {
         ingresses: Vec<DynamicObject>,
         routes: Vec<DynamicObject>,
         gateways: Vec<DynamicObject>,
+        listener_sets: Vec<DynamicObject>,
         services: Vec<DynamicObject>,
         slices: Vec<DynamicObject>,
         legacy: Vec<DynamicObject>,
@@ -954,6 +1021,7 @@ mod tests {
                 ingresses: self.ingresses.iter().collect(),
                 routes: self.routes.iter().map(|route| ("HTTPRoute", route)).collect(),
                 gateways: Some(self.gateways.iter().collect()),
+                listener_sets: Some(self.listener_sets.iter().collect()),
                 services: Some(self.services.iter().collect()),
                 endpoints: Some(Endpoints {
                     slices: self.slices.iter().collect(),
@@ -1279,11 +1347,85 @@ mod tests {
         assert!(lost.has_problem());
         assert_eq!(lost.backends[0].host, "*");
 
-        // A parent that is not a Gateway is named as what it is.
-        let set = json!([{"group": GATEWAY, "kind": "ListenerSet", "name": "tenant", "namespace": "edge", "sectionName": "web"}]);
-        let through = held(plain(set, accepted.clone())).paths().remove(0);
-        assert_eq!(through.via(), "ListenerSet edge/tenant \u{b7} web");
+        // A parent that is neither a Gateway nor a ListenerSet is named as
+        // what it is.
+        let mesh = json!([{"group": "", "kind": "Service", "name": "web"}]);
+        let through = held(plain(mesh, accepted.clone())).paths().remove(0);
+        assert_eq!(through.via(), "Service web");
         assert_eq!(through.own, None);
+    }
+
+    #[test]
+    fn a_route_reaches_its_gateway_through_a_listener_set() {
+        // The listeners of a tenant, kept apart from the Gateway of the
+        // namespace `infra` they are added to.
+        let set = object(json!({
+            "metadata": {"name": "tenant", "namespace": "tenants"},
+            "spec": {"parentRef": {"group": GATEWAY, "kind": "Gateway", "name": "edge", "namespace": "infra"},
+                "listeners": [
+                    {"name": "console", "port": 443, "protocol": "HTTPS", "hostname": "console.tenant.example.com",
+                        "tls": {"mode": "Terminate"}},
+                    {"name": "plain", "port": 8080, "protocol": "HTTP", "hostname": "plain.tenant.example.com"}]},
+        }));
+        let attached = |section: Value| {
+            let mut parent = json!({"group": GATEWAY, "kind": "ListenerSet", "name": "tenant", "namespace": "tenants"});
+            if !section.is_null() {
+                parent["sectionName"] = section;
+            }
+            route(
+                "shop",
+                "console",
+                json!({"parentRefs": [parent], "rules": [{"backendRefs": [{"name": "web", "port": 80}]}]}),
+            )
+        };
+        let held = |route: DynamicObject, sets: Vec<DynamicObject>| Held {
+            routes: vec![route],
+            gateways: vec![gateway()],
+            listener_sets: sets,
+            services: vec![web("shop", "web")],
+            slices: vec![slice("shop", "web", "http", &[("web-a", true)])],
+            ..Held::default()
+        };
+        // One listener of the set: its Gateway, port, host and TLS.
+        let one = held(attached(json!("console")), vec![set.clone()]).paths().remove(0);
+        assert_eq!(one.via(), "Gateway infra/edge \u{b7} console \u{b7} HTTPS 443 \u{b7} ListenerSet tenant");
+        assert_eq!(one.hosts, ["console.tenant.example.com"]);
+        assert!(one.tls && one.backends[0].tls);
+        let parent = &one.parents[0];
+        assert_eq!((parent.kind.as_str(), parent.found), ("Gateway", Some(true)));
+        assert_eq!(parent.gateway, ObjKey::new(Some("infra"), "edge"));
+        assert_eq!(parent.through, Some(ObjKey::new(Some("tenants"), "tenant")));
+        // No section: every listener of the set.
+        let all = held(attached(Value::Null), vec![set.clone()]).paths().remove(0);
+        assert_eq!(
+            all.via(),
+            "Gateway infra/edge \u{b7} console \u{b7} HTTPS 443, plain \u{b7} HTTP 8080 \u{b7} ListenerSet tenant"
+        );
+        assert_eq!(all.hosts, ["console.tenant.example.com", "plain.tenant.example.com"]);
+        // A listener without TLS is not said to have it.
+        let plain = held(attached(json!("plain")), vec![set.clone()]).paths().remove(0);
+        assert!(!plain.tls);
+
+        // The set is gone: that is what is wrong with the route.
+        let lost = held(attached(json!("console")), Vec::new()).paths().remove(0);
+        assert_eq!(lost.own, Some((Level::Warning, "ListenerSet tenants/tenant not found".to_string())));
+        assert_eq!(lost.via(), "ListenerSet tenants/tenant \u{b7} console");
+        // Its Gateway is gone.
+        let mut orphan = held(attached(json!("console")), vec![set.clone()]);
+        orphan.gateways.clear();
+        assert_eq!(orphan.paths()[0].own, Some((Level::Warning, "Gateway infra/edge not found".to_string())));
+        // While the sets are not read, nothing is said against the route.
+        let reading = held(attached(json!("console")), vec![set.clone()]);
+        let mut world = reading.world();
+        world.listener_sets = None;
+        let waiting = &paths(&world, &BTreeSet::new())[0];
+        assert_eq!(
+            (waiting.via().as_str(), waiting.parents[0].found),
+            ("ListenerSet tenants/tenant \u{b7} console", None)
+        );
+        // The namespaces to read: the set's, and through it its Gateway's.
+        let reached: Vec<String> = reaches(&held(attached(json!("console")), vec![set]).world()).into_iter().collect();
+        assert_eq!(reached, ["infra", "shop", "tenants"]);
     }
 
     #[test]

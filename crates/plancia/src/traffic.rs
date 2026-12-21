@@ -31,6 +31,8 @@ enum Role {
     /// A route, of this kind.
     Route(&'static str),
     Gateway,
+    /// Listeners kept apart from their Gateway, which routes attach to.
+    ListenerSet,
     Service,
     Slice,
     /// The Endpoints objects of a cluster that serves no EndpointSlices.
@@ -113,8 +115,13 @@ impl Sources {
             if !chosen.is_empty() {
                 let routes =
                     ROUTES.into_iter().flat_map(|kind| self.of(Role::Route(kind)).map(move |route| (kind, route)));
-                let entries =
-                    World { ingresses: self.of(Role::Ingress).collect(), routes: routes.collect(), ..World::default() };
+                // A ListenerSet leads on to its Gateway, wherever that is.
+                let entries = World {
+                    ingresses: self.of(Role::Ingress).collect(),
+                    routes: routes.collect(),
+                    listener_sets: Some(self.of(Role::ListenerSet).collect()),
+                    ..World::default()
+                };
                 reached.extend(traffic::reaches(&entries));
             }
             let reached = Some(&reached);
@@ -124,6 +131,9 @@ impl Sources {
             }
             want(Role::Pod, "", "Pod", reached);
             want(Role::Gateway, GATEWAY, "Gateway", reached);
+            if !want(Role::ListenerSet, GATEWAY, "ListenerSet", reached) {
+                want(Role::ListenerSet, "gateway.networking.x-k8s.io", "XListenerSet", reached);
+            }
             want(Role::Grant, GATEWAY, "ReferenceGrant", reached);
         }
         wanted
@@ -172,7 +182,7 @@ impl Sources {
                     held.status = status.clone();
                 }
                 changed = true;
-                entries |= matches!(held.role, Role::Ingress | Role::Route(_));
+                entries |= matches!(held.role, Role::Ingress | Role::Route(_) | Role::ListenerSet);
             }
         }
         // An entry point that came may lead somewhere new.
@@ -206,6 +216,7 @@ impl Sources {
             ingresses: self.of(Role::Ingress).collect(),
             routes: routes.collect(),
             gateways: self.known(Role::Gateway),
+            listener_sets: self.known(Role::ListenerSet),
             services: self.known(Role::Service),
             endpoints,
             pods: self.known(Role::Pod),

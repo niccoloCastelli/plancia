@@ -373,8 +373,8 @@ reaches your pods. Every Ingress and every Gateway API route of the
 namespaces you chose is a line. Open it to see, for each host and path,
 the Service it sends to with its port, and open a Service to see the pods
 behind it and whether each is ready. A route also says which Gateway and
-listener it is attached to, and a host with TLS declared reads
-`https://`.
+listener it is attached to, also when it reaches them through a
+ListenerSet, and a host with TLS declared reads `https://`.
 
 What is broken is said on its line and on the closed line above it: a
 Service that does not exist, a port the Service does not have, a Service
