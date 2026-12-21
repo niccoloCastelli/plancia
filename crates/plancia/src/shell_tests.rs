@@ -270,7 +270,7 @@ fn the_left_menu_resizes_within_its_limits_and_collapses() {
     }
     // A group's icon opens its kinds as a menu beside it.
     drive(&mut app, |ui| ui.click(selector::id(nav::collapsed_id("Workloads"))).map(drop));
-    assert_eq!(app.shell.group_menu, Some(Section::Workloads));
+    assert_eq!(app.shell.group_menu, Some(Section::Workloads.into()));
     assert!(shows(&app, "Pods") && shows(&app, "Deployments"));
     drive(&mut app, |ui| ui.click("Pods").map(drop));
     assert_eq!(app.tab(id).unwrap().section, Section::Workloads);
@@ -765,7 +765,7 @@ fn a_shortcut_closes_an_open_menu_and_runs() {
     assert_eq!(app.active_tab().unwrap().context, "beta", "Ctrl+Tab went to the next cluster");
 
     // The menu of a group of the collapsed left menu.
-    let _ = app.update(Message::Shell(Msg::GroupMenu(Some(Section::Workloads))));
+    let _ = app.update(Message::Shell(Msg::GroupMenu(Some(Section::Workloads.into()))));
     assert!(app.shell.group_menu.is_some());
     ctrl(&mut app, "/");
     assert_eq!(app.shell.group_menu, None);
@@ -866,7 +866,7 @@ fn api_groups_of_custom_resources_open_and_close_on_their_own() {
 
     // Collapsed, the section's menu lists the API groups as sections.
     let _ = app.update(Message::Shell(Msg::ToggleSidebar));
-    let _ = app.update(Message::Shell(Msg::GroupMenu(Some(section))));
+    let _ = app.update(Message::Shell(Msg::GroupMenu(Some(section.into()))));
     for group in &groups {
         assert!(shows(&app, &group.title), "{} heads its kinds in the menu", group.title);
         assert!(shows(&app, &group.kinds[0].0));

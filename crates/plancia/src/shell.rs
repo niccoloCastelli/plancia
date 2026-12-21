@@ -22,6 +22,7 @@ use crate::clusters::{ClusterDialog, ClusterMsg};
 use crate::icons::{action, named};
 use crate::keys::{self, CLUSTER_BAR, Command, DOCK, LEFT_MENU, POD_COMB, POPUP, SIDE_PANEL, TABLE, VIEW_HEADER};
 use crate::section::Section;
+use crate::sidebar::Group;
 use crate::view::connection_status;
 
 /// The titles of the menus in the title bar.
@@ -331,6 +332,8 @@ impl App {
                 tab.browser.popup_open()
                     || tab.browser.ask.is_some()
                     || tab.forwards.ask.is_some()
+                    || tab.view_ask.is_some()
+                    || tab.pins.ask.is_some()
                     || tab.helm.as_ref().is_some_and(|h| h.ask.is_some())
                     || tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())
                     || tab.automations.ask.is_some()
@@ -378,7 +381,9 @@ impl App {
 
     /// The rows of the menu of a group of the collapsed left menu: its
     /// kinds, the current one checked.
-    fn group_menu_items(&self, section: Section) -> Vec<MenuItem<Message>> {
+    fn group_menu_items(&self, group: Group) -> Vec<MenuItem<Message>> {
+        // The pinned objects, or the saved views.
+        let Group::Section(section) = group else { return self.kept_menu_items(group) };
         let Some(tab) = self.active_tab() else { return Vec::new() };
         let Some(catalog) = tab.browser.catalog() else {
             return vec![MenuItem::disabled("Waiting for the cluster...")];
@@ -415,7 +420,7 @@ impl App {
         } else if let Some(context) = &self.rail_menu {
             Some(self.cluster_menu_items(context))
         } else {
-            self.shell.group_menu.map(|section| self.group_menu_items(section))
+            self.shell.group_menu.map(|group| self.group_menu_items(group))
         }
     }
 
@@ -450,12 +455,22 @@ impl App {
                 layers.push(menu::at(at, menu::menu(t, items, row), Message::RailMenu(None)));
             }
         }
-        if let Some(section) = self.shell.group_menu {
-            let sections = self.active_tab().map(Self::sections).unwrap_or_default();
-            let index = sections.iter().position(|s| *s == section).unwrap_or_default();
-            let items = self.group_menu_items(section);
-            let x = CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH;
-            let y = TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index);
+        if let Some(group) = self.shell.group_menu {
+            let groups = self.active_tab().map(|tab| self.sidebar_groups(tab)).unwrap_or_default();
+            let index = groups.iter().position(|shown| *shown == group).unwrap_or_default();
+            let items = self.group_menu_items(group);
+            let (x, y) = match group {
+                // Under the row of the pin: the Pinned group is the first
+                // of the left menu, so its rows follow its own.
+                Group::Pin(at) => (
+                    CLUSTER_BAR_WIDTH + BORDER_WIDTH + SPACE_2 + nav::CHILD_INDENT,
+                    TITLE_BAR + BORDER_WIDTH + nav::row_bottom(at + 1) - self.shell.nav_scroll,
+                ),
+                _ => (
+                    CLUSTER_BAR_WIDTH + BORDER_WIDTH + SIDEBAR_COLLAPSED_WIDTH,
+                    TITLE_BAR + BORDER_WIDTH + nav::collapsed_y(index),
+                ),
+            };
             let at = menu::place(
                 Point::new(x, y),
                 iced::Size::new(MENU_WIDTH, menu::height(&items)),
@@ -484,6 +499,12 @@ impl App {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.argo_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.views_dialog(tab)) {
+            layers.push(dialog);
+        }
+        if let Some(dialog) = self.active_tab().and_then(|tab| self.pins_dialog(tab)) {
             layers.push(dialog);
         }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.automations_dialog(tab)) {
@@ -767,8 +788,11 @@ pub enum Msg {
     SidebarDragEnd,
     /// Collapse or expand the left menu.
     ToggleSidebar,
-    /// Open the menu of a group of the collapsed left menu, or close it.
-    GroupMenu(Option<Section>),
+    /// Open the menu of a group of the collapsed left menu, or of a row
+    /// of the Pinned group, or close it.
+    GroupMenu(Option<Group>),
+    /// The left menu is scrolled this far from its top.
+    NavScrolled(f32),
     /// Open or close a group inside a group of the left menu, by its key
     /// in the settings (`sidebar::subgroup_key`).
     ToggleSubgroup(String),
@@ -796,7 +820,7 @@ pub struct State {
     /// The left menu's edge is being dragged.
     pub dragging: bool,
     /// The group of the collapsed left menu whose menu is open.
-    pub group_menu: Option<Section>,
+    pub group_menu: Option<Group>,
     /// The list of keyboard shortcuts is open.
     pub shortcuts: bool,
     /// The dialog of a cluster that is open: rename, settings or remove.
@@ -806,6 +830,8 @@ pub struct State {
     pub toasts: plancia_ui::toast::Toasts,
     /// How far the tiles of the cluster bar are scrolled.
     pub cluster_scroll: f32,
+    /// How far the left menu is scrolled.
+    pub nav_scroll: f32,
     /// The button of the open dialog that has focus, left to right.
     /// `None` until a key is used: focus is then on Cancel or Close.
     pub dialog_button: Option<usize>,
@@ -856,6 +882,7 @@ impl Default for State {
             cluster_dialog: None,
             toasts: Default::default(),
             cluster_scroll: 0.0,
+            nav_scroll: 0.0,
             dialog_button: None,
             dialog_of: None,
             from_keyboard: false,
@@ -890,6 +917,10 @@ impl App {
                 }
                 // The list of the Access view, while it has lines.
                 if tab.section == Section::Access && !tab.access.lines.is_empty() {
+                    regions.push(TABLE);
+                }
+                // The tree of the traffic paths, while it has lines.
+                if tab.section == Section::TrafficPaths && tab.traffic.as_ref().is_some_and(|t| t.len() > 0) {
                     regions.push(TABLE);
                 }
                 // The pod honeycomb, where one shows with pods in it.
@@ -951,7 +982,7 @@ impl App {
             .menu
             .map(|index| format!("bar:{index}"))
             .or_else(|| self.rail_menu.as_ref().map(|context| format!("cluster:{context}")))
-            .or_else(|| self.shell.group_menu.map(|section| format!("group:{}", section.key())));
+            .or_else(|| self.shell.group_menu.map(|group| format!("group:{group:?}")));
         if menu != self.shell.menu_of {
             self.shell.menu_of = menu;
             self.shell.menu_row = None;
@@ -963,6 +994,14 @@ impl App {
             Some("ask")
         } else if self.active_tab().is_some_and(|tab| tab.forwards.ask.is_some()) {
             Some("forwards-ask")
+        } else if let Some(ask) = self.active_tab().and_then(|tab| tab.view_ask.as_ref()) {
+            Some(match ask {
+                crate::views::Ask::SaveAs { .. } => "view-save",
+                crate::views::Ask::Rename { .. } => "view-rename",
+                crate::views::Ask::Delete { .. } => "view-delete",
+            })
+        } else if self.active_tab().is_some_and(|tab| tab.pins.ask.is_some()) {
+            Some("pin-missing")
         } else if self.active_tab().is_some_and(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
             Some("helm-ask")
         } else if self.active_tab().is_some_and(|tab| tab.argo.as_ref().is_some_and(|argo| argo.ask.is_some())) {
@@ -1022,6 +1061,8 @@ impl App {
                 | Message::Menu(Some(_))
                 | Message::RailMenu(Some(_))
                 | Message::ShowDialog(_)
+                | Message::Views(..)
+                | Message::Pins(..)
         ) {
             self.shell.group_menu = None;
         }
@@ -1125,6 +1166,10 @@ impl App {
             }
             Msg::GroupMenu(section) => {
                 self.shell.group_menu = section;
+                Task::none()
+            }
+            Msg::NavScrolled(offset) => {
+                self.shell.nav_scroll = offset;
                 Task::none()
             }
             Msg::ToggleSubgroup(key) => {
@@ -1381,6 +1426,7 @@ impl App {
             Command::Settings
             | Command::Quit
             | Command::NamespaceChecklist
+            | Command::ViewsMenu
             | Command::FocusFilter
             | Command::FoldYaml
             | Command::UnfoldYaml
@@ -1409,6 +1455,19 @@ impl App {
         if let Some(tab) = self.active_tab().filter(|tab| tab.forwards.ask.is_some()) {
             let answer = |event| Message::Forwards(tab.id, event);
             return Some((vec![answer(crate::forwards::Event::Cancel), answer(crate::forwards::Event::Confirm)], 0));
+        }
+        // A dialog of the saved views: Cancel, then the action.
+        if let Some(tab) = self.active_tab().filter(|tab| tab.view_ask.is_some()) {
+            let answer = |event| Message::Views(tab.id, event);
+            return Some((vec![answer(crate::views::Event::Cancel), answer(crate::views::Event::Confirm)], 0));
+        }
+        // A pin whose object is gone: keep it, or take it off.
+        if let Some(tab) = self.active_tab()
+            && let Some(pin) = &tab.pins.ask
+        {
+            let answer = |event| Message::Pins(tab.id, event);
+            let unpin = crate::pins::Event::Set(vec![pin.clone()], false);
+            return Some((vec![answer(crate::pins::Event::Keep), answer(unpin)], 0));
         }
         // A question of the Helm section: Cancel, then the action.
         if let Some(tab) = self.active_tab().filter(|tab| tab.helm.as_ref().is_some_and(|helm| helm.ask.is_some())) {
@@ -1514,6 +1573,8 @@ impl App {
                 {
                     tab.browser.ask = None;
                     tab.forwards.ask = None;
+                    tab.view_ask = None;
+                    tab.pins.ask = None;
                     if let Some(helm) = &mut tab.helm {
                         helm.ask = None;
                     }
@@ -1586,6 +1647,17 @@ impl App {
             Key::Named(Named::ArrowLeft) => NavKey::Left,
             Key::Named(Named::ArrowRight) => NavKey::Right,
             Key::Named(Named::Enter) => NavKey::Enter,
+            // The menu key opens the menu of a pinned object's row.
+            Key::Named(Named::ContextMenu) => {
+                let pin = self.active_tab().and_then(|tab| self.pin_at_row(tab, self.shell.nav_cursor?));
+                return match pin {
+                    Some(at) => {
+                        self.shell.focus.used_keyboard();
+                        self.run_from_keyboard(Message::Shell(Msg::GroupMenu(Some(Group::Pin(at)))))
+                    }
+                    None => Task::none(),
+                };
+            }
             _ => return Task::none(),
         };
         let Some(tab) = self.active_tab() else { return Task::none() };
@@ -1614,6 +1686,9 @@ impl App {
             }
             _ if region == TABLE && self.active_tab().is_some_and(|tab| tab.section == Section::Access) => {
                 self.key_in_access(key)
+            }
+            _ if region == TABLE && self.active_tab().is_some_and(|tab| tab.section == Section::TrafficPaths) => {
+                self.key_in_traffic(key)
             }
             _ if region == TABLE || region == SIDE_PANEL => self.key_in_browser_region(region, key, modifiers),
             _ if region == DOCK => self.key_in_dock(key, modifiers),

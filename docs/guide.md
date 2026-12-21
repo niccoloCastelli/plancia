@@ -198,6 +198,43 @@ Every kind has a list that follows the cluster live.
 While the pointer is on a list its rows do not move: new ones wait behind
 an "N new" line.
 
+### Saved views
+
+A **saved view** is a list as you arranged it, under a name: the
+namespaces chosen, the filter, and the columns with their order, widths
+and sort.
+
+- The **Views** button in the header of a list, after the namespaces
+  (Ctrl+Shift+B), opens the saved views of that kind. **Save as new
+  view…** keeps the list as it is now; under a name the kind already has,
+  the button says **Replace view**.
+- Choosing a view arranges the list in one step. Every view of the
+  cluster is also in the **Views** group of the left menu and in the
+  command palette, and from there it first goes to its list.
+- When you change the list afterwards the button says **modified**.
+  **Save changes** updates the view; choosing the view again puts the
+  list back.
+- **Rename…** and **Delete view…** act on the view that is applied.
+- A view belongs to the cluster you saved it in. **In every cluster**
+  makes it available in all of them (and back). Namespaces another
+  cluster does not have are left out there, and Plancia says which.
+
+### Pinned resources
+
+**Pin** keeps one object at hand: a pod, a Deployment, a ConfigMap, a
+custom resource, a Helm release. Pin from the row's menu or with the pin
+button of the side panel; Unpin is in the same places.
+
+Pinned objects are listed in the **Pinned** group at the top of the left
+menu, for each cluster, with their namespace and how they stand. A press
+goes to the object's list and opens its side panel; the right button (or
+the menu key) on a row has **Unpin**. The group lists eight and keeps the
+rest behind an "N more" row. An object that was deleted stays in the
+group, marked **missing**: pressing it asks whether to unpin it, and it
+is found again if it comes back under the same name.
+
+Pins are not favourites: the star marks a cluster, the pin one object.
+
 ## One resource
 
 Enter, or a press on a row, opens the **side panel**: properties, labels,
@@ -418,6 +455,28 @@ An Application shows its source and destination, its resources, its last
 operation and its history, and can be synced (all or some resources,
 pruning, dry run), refreshed, stopped and rolled back.
 
+## Traffic paths
+
+**Traffic paths**, under Network in the left menu, shows how traffic
+reaches your pods. Every Ingress and every Gateway API route of the
+namespaces you chose is a line. Open it to see, for each host and path,
+the Service it sends to with its port, and open a Service to see the pods
+behind it and whether each is ready. A route also says which Gateway and
+listener it is attached to, also when it reaches them through a
+ListenerSet, and a host with TLS declared reads `https://`.
+
+What is broken is said on its line and on the closed line above it: a
+Service that does not exist, a port the Service does not have, a Service
+with no endpoints or with none ready, a selector that matches no pods, a
+route to a Service of another namespace that no ReferenceGrant allows.
+**Only problems** keeps the lines with something wrong, and the filter
+looks at names, hosts, paths and Services. A press on a line opens that
+object in its list, with its side panel. The view only reads.
+
+The list of Services has an **Endpoints** column that warns of a Service
+without endpoints. The side panel of a Service says which Ingresses and
+routes reach it, and that of an Ingress or a route shows its path.
+
 ## Flux, cert-manager, the Gateway API and autoscalers
 
 Each of these is a section of the left menu with a list for every kind,
@@ -575,6 +634,7 @@ Cmd, except Ctrl+Tab.
 | Ctrl+Shift+F | Fleet: every open cluster side by side |
 | Ctrl+B | Collapse or expand the left menu |
 | Ctrl+Shift+N | Namespace checklist |
+| Ctrl+Shift+B | Saved views of the list |
 | Ctrl+N | Create resource, from a template or a YAML file |
 | `/` or Ctrl+F | Filter the list |
 | Tab, Shift+Tab (F6, Shift+F6) | Next or previous part of the window |
@@ -602,7 +662,7 @@ On this computer it keeps, under `~/.config/plancia/`:
 
 | File or folder | What |
 |---|---|
-| `settings.toml` | The settings, with the highlights and the saved searches of logs, and the saved port forwards of each cluster |
+| `settings.toml` | The settings, with the highlights and the saved searches of logs, and for each cluster its saved port forwards, saved views and pins |
 | `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `templates/` | The templates you saved in Create resource |

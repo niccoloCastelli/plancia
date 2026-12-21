@@ -31,7 +31,21 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::PortForwards => "cable",
         // Someone, checked: what a subject may do.
         Section::Access => "user-round-check",
+        // The view only: the lines of its tree keep the icons of their kinds.
+        Section::TrafficPaths => "spline",
     }
+}
+
+/// The icon of saved views: of their group in the left menu and of
+/// their control in the view header. A bookmark is the thing saved;
+/// `save` is the action of saving.
+pub fn views() -> Option<Icon> {
+    Some(Icon::Bookmark)
+}
+
+/// The icon of taking a pin off.
+pub fn unpin() -> Option<Icon> {
+    Some(Icon::PinOff)
 }
 
 pub fn section_icon(section: Section) -> Option<Icon> {

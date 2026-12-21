@@ -37,10 +37,12 @@ mod ecosystem;
 mod files;
 mod fleet;
 mod forwards;
+mod kept;
 mod logs;
 mod palette;
 mod protect;
 mod secret;
+mod traffic;
 mod tray;
 
 fn fixture(name: &str) -> PathBuf {
@@ -318,6 +320,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
             "Automations",
             "Port forwards",
             "Access",
+            "Traffic paths"
         ]
     );
     // What a cluster may not have is not in its menu until it says it has
@@ -327,7 +330,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         Section::ALL.iter().filter(|s| !s.is_integration() && s.inside().is_none()).map(|s| s.label()).collect();
     assert_eq!(shown.len(), 14);
     shows(&app, &shown);
-    hides(&app, &["Flux", "cert-manager", "Gateway API", "Port forwards"]);
+    hides(&app, &["Flux", "cert-manager", "Gateway API", "Port forwards", "Traffic paths"]);
     for section in Section::ALL {
         let _ = app.update(Message::SelectSection(id, section));
         let mut ui = simulator(&app);
@@ -338,8 +341,9 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
                 assert!(!section.browses());
             }
             None if section == Section::Cluster => assert!(ui.find("Connection").is_ok()),
-            None if matches!(section, Section::Helm | Section::ArgoCd) => {
-                assert!(ui.find("Waiting for the connection...").is_ok())
+            None if matches!(section, Section::Helm | Section::ArgoCd | Section::TrafficPaths) => {
+                assert!(ui.find("Waiting for the connection...").is_ok());
+                assert!(!section.browses());
             }
             // Automations are files: they need no connection.
             None if section == Section::Automations => {
@@ -364,7 +368,7 @@ fn every_section_is_in_the_sidebar_and_has_a_page() {
         }
     }
     let built: Vec<Section> = Section::ALL.into_iter().filter(|s| s.planned().is_none()).collect();
-    assert_eq!(built.len(), 19, "every section is built");
+    assert_eq!(built.len(), 20, "every section is built");
 }
 
 #[test]
@@ -946,6 +950,8 @@ fn perform(runtime: &Runtime, app: &mut App, id: TabId, effect: Effect) {
         | Effect::OpenFiles(..)
         | Effect::NodeShell(_)
         | Effect::Upload(..)
+        | Effect::Pin(..)
+        | Effect::View(_)
         | Effect::FocusFilter => {}
         Effect::Automate(name, targets) => {
             let _ = app.update(Message::Automations(id, crate::automations::Event::RunOn(name, targets)));
@@ -3085,6 +3091,7 @@ fn the_row_menu_scales_restarts_and_deletes_after_asking() {
         [
             "Copy name",
             "Copy as kubectl command",
+            "Pin",
             "-",
             "Logs",
             "Scale\u{2026}",
@@ -3173,7 +3180,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     act_on(&runtime, &mut app, id, Action::Context(0));
     // Logs is offered once the pods under the row are known.
     pump(&runtime, &mut app, id, "the pods under the row", |app| menu_labels(app, id).contains(&"Logs".to_string()));
-    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Shell on node\u{2026}", "Cordon", "Drain", "-", "Delete"]);
+    assert_eq!(menu_labels(&app, id)[4..], ["Logs", "Shell on node\u{2026}", "Cordon", "Drain", "-", "Delete"]);
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Cordon(true))));
     assert_eq!(server.object("nodes", None, "node-00").unwrap()["spec"]["unschedulable"], true);
     shows(&app, &["Cordoned node-00"]);
@@ -3190,7 +3197,7 @@ fn nodes_and_cron_jobs_have_their_operations_and_failures_are_said() {
     act_on(&runtime, &mut app, id, Action::Context(0));
     // Logs is offered once the pods under the row are known.
     pump(&runtime, &mut app, id, "the pods under the row", |app| menu_labels(app, id).contains(&"Logs".to_string()));
-    assert_eq!(menu_labels(&app, id)[3..], ["Logs", "Suspend", "Trigger now", "-", "Delete"]);
+    assert_eq!(menu_labels(&app, id)[4..], ["Logs", "Suspend", "Trigger now", "-", "Delete"]);
     act_on(&runtime, &mut app, id, Action::Run(Command::Do(Operation::Trigger)));
     let toasts = app.tab(id).unwrap().browser.toasts.shown();
     assert!(toasts.iter().any(|toast| toast.text.starts_with("Started job backup-manual-")), "{toasts:?}");
