@@ -178,25 +178,20 @@ impl Backend {
         self.problems.first().map(Problem::words)
     }
 
-    /// How it stands beside its flag: what it has behind it, whatever is
-    /// wrong on the way there. `None` while that is not read yet.
+    /// How it stands, for its line of a tree: what it has behind it, or
+    /// what is wrong with it together with the reason, in one status
+    /// (`0 endpoints, selector matches no pods`). `None` while that is
+    /// not read yet.
     pub fn standing(&self) -> Option<(Level, String)> {
-        let none = || Some((Level::Error, "0 endpoints".to_string()));
-        match self.problems.first() {
-            None => self.state.clone(),
-            Some(Problem::ServiceMissing) => Some((Level::Error, "Not found".to_string())),
-            Some(Problem::NoPods | Problem::NoEndpoints { .. }) => none(),
-            Some(Problem::NoneReady(_) | Problem::PortMissing(_) | Problem::NoGrant) => {
-                let empty = |problem: &Problem| matches!(problem, Problem::NoPods | Problem::NoEndpoints { .. });
-                match (self.ready(), self.endpoints.len()) {
-                    (_, 0) if self.problems.iter().any(empty) => none(),
-                    (_, 0) => None,
-                    (ready, all) if ready == all => Some((Level::Ok, format!("{ready}/{all} ready"))),
-                    (0, all) => Some((Level::Error, format!("0/{all} ready"))),
-                    (ready, all) => Some((Level::Progress, format!("{ready}/{all} ready"))),
-                }
-            }
-        }
+        let Some(problem) = self.problems.first() else { return self.state.clone() };
+        let words = match problem {
+            Problem::NoPods => "0 endpoints, selector matches no pods".to_string(),
+            Problem::NoEndpoints { manual: false } => "0 endpoints".to_string(),
+            Problem::NoEndpoints { manual: true } => "0 endpoints, none added by hand".to_string(),
+            Problem::NoneReady(all) => format!("0/{all} ready"),
+            other => other.words(),
+        };
+        Some((problem.level(), words))
     }
 
     pub fn service(&self) -> Option<&ObjKey> {
@@ -502,7 +497,8 @@ impl<'a> Index<'a> {
             && !backend.endpoints.is_empty()
         {
             let (ready, total) = (backend.ready(), backend.endpoints.len());
-            let level = if ready == total { Level::Ok } else { Level::Progress };
+            // Some of them ready: it answers, and is not whole.
+            let level = if ready == total { Level::Ok } else { Level::Warning };
             backend.state = Some((level, format!("{ready}/{total} ready")));
         }
         backend
@@ -991,7 +987,7 @@ pub fn service_endpoints<'a>(service: &DynamicObject, slices: impl Iterator<Item
         (_, 0) => status(Problem::NoEndpoints { manual: true }.words(), Level::Warning),
         (0, all) => status(format!("0/{all} ready"), Level::Warning),
         (ready, all) if ready == all => status(format!("{ready}/{all}"), Level::Ok),
-        (ready, all) => status(format!("{ready}/{all}"), Level::Progress),
+        (ready, all) => status(format!("{ready}/{all}"), Level::Warning),
     }
 }
 
@@ -1141,7 +1137,7 @@ mod tests {
         assert_eq!(
             said(entry),
             [
-                "https://shop.example.com / -> shop/web:80 \u{2192} 8080 2/3 ready [Progress]",
+                "https://shop.example.com / -> shop/web:80 \u{2192} 8080 2/3 ready [Warning]",
                 "https://shop.example.com /api (exact) -> shop/api:http (80) \u{2192} 8080 1/1 ready [Ok]",
                 // Only the endpoints that carry the port asked for count.
                 "admin.example.com / -> shop/web:metrics (9090) 1/1 ready [Ok]",
@@ -1228,18 +1224,26 @@ mod tests {
         assert_eq!(entry.broken(), 7);
         assert_eq!(entry.status(), Some((Level::Error, "7 of 8 \u{b7} Service not found".to_string())));
         assert!(entry.backends.iter().flat_map(|b| &b.problems).all(|p| !p.explanation().is_empty()));
-        // In a tree the problem is a badge on the line, and the status
-        // beside it says what stands behind the line all the same.
+        // In a tree a closed entry point carries the roll-up as a badge;
+        // the line of a backend says what is wrong, with the reason, as
+        // its status.
         assert_eq!(entry.flag(), Some("7 of 8 \u{b7} Service not found".to_string()));
         assert_eq!(entry.standing(), Some((Level::Error, "1/8 backends".to_string())));
-        let beside: Vec<_> = entry.backends.iter().map(|backend| (backend.flag(), backend.standing())).collect();
-        let error = |word: &str| Some((Level::Error, word.to_string()));
-        assert_eq!(beside[0], (Some("Service not found".to_string()), error("Not found")));
-        assert_eq!(beside[1], (Some("No endpoints".to_string()), error("0 endpoints")));
-        assert_eq!(beside[3], (Some("No ready endpoints (0/2)".to_string()), error("0/2 ready")));
-        // A wrong port: the Service has its endpoints, and is not reached.
-        assert_eq!(beside[4].1, Some((Level::Ok, "1/1 ready".to_string())));
-        assert_eq!(beside[7], (None, Some((Level::Ok, "1/1 ready".to_string()))));
+        let said: Vec<String> = entry.backends.iter().map(|backend| backend.standing().unwrap().1).collect();
+        assert_eq!(
+            said,
+            [
+                "Service not found",
+                "0 endpoints",
+                "0 endpoints, selector matches no pods",
+                "0/2 ready",
+                "Port 8081 not on the Service",
+                "Port \"grpc\" not on the Service",
+                "0 endpoints, none added by hand",
+                "1/1 ready",
+            ]
+        );
+        assert!(entry.backends[..7].iter().all(|backend| backend.standing().unwrap().0 == Level::Error));
     }
 
     #[test]
@@ -1509,7 +1513,7 @@ mod tests {
         let seen: Vec<(&str, bool)> = backend.endpoints.iter().map(|e| (e.name.as_str(), e.ready)).collect();
         assert_eq!(seen, [("192.0.2.9", false), ("web-a", true), ("web-b", false)]);
         assert_eq!(backend.endpoints[0].pod, None);
-        assert_eq!(backend.state, Some((Level::Progress, "1/3 ready".to_string())));
+        assert_eq!(backend.state, Some((Level::Warning, "1/3 ready".to_string())));
         // A pod in two slices, one per address family, is one endpoint.
         let both = Held {
             slices: vec![slice("shop", "web", "http", &[("web-a", true)]), {
@@ -1571,7 +1575,7 @@ mod tests {
         };
         let web = web("shop", "web");
         assert_eq!(cell(&web, &[slice("shop", "web", "http", &[("a", true), ("b", true)])]), "2/2 [Ok]");
-        assert_eq!(cell(&web, &[slice("shop", "web", "http", &[("a", true), ("b", false)])]), "1/2 [Progress]");
+        assert_eq!(cell(&web, &[slice("shop", "web", "http", &[("a", true), ("b", false)])]), "1/2 [Warning]");
         assert_eq!(cell(&web, &[slice("shop", "web", "http", &[("a", false)])]), "0/1 ready [Warning]");
         assert_eq!(cell(&web, &[slice("shop", "web", "http", &[])]), "No endpoints [Warning]");
         assert_eq!(cell(&web, &[]), "No endpoints [Warning]");

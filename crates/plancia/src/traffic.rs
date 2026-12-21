@@ -290,9 +290,9 @@ pub struct Line {
     pub detail: String,
     /// `None` while the cluster has not said enough.
     pub status: Option<(Level, String)>,
-    /// What is wrong with the line or under it, for its badge: a broken
-    /// backend's problem, and on an entry point how many of its backends
-    /// with the first problem, so that a closed line shows it.
+    /// On a closed entry point with something wrong behind it: how many
+    /// of its backends and the first problem, for its badge. The line
+    /// of the backend itself says it in its status.
     pub flag: Option<String>,
     /// What is wrong, in a sentence.
     pub explanation: String,
@@ -306,9 +306,20 @@ fn lines_of(entries: &[Entry], expanded: &BTreeSet<LineId>) -> Vec<Line> {
     for entry in entries {
         let id = LineId { kind: entry.kind.clone(), key: entry.key.clone(), backend: None, endpoint: None };
         let open = expanded.contains(&id);
-        let hosts = match entry.hosts.as_slice() {
+        // The hosts as the rules of the entry point have them, and with
+        // `https://` where TLS is declared for one.
+        let plain = match entry.hosts.as_slice() {
             [] => "*".to_string(),
             hosts => hosts.join(", "),
+        };
+        let secure = |host: &String| {
+            let tls =
+                entry.backends.iter().any(|backend| backend.tls && (backend.host == *host || backend.host == plain));
+            if tls { format!("https://{host}") } else { host.clone() }
+        };
+        let hosts = match entry.hosts.as_slice() {
+            [] => "*".to_string(),
+            hosts => hosts.iter().map(secure).collect::<Vec<_>>().join(", "),
         };
         let detail = [entry.via(), if entry.tls { "TLS".to_string() } else { String::new() }];
         lines.push(Line {
@@ -322,7 +333,9 @@ fn lines_of(entries: &[Entry], expanded: &BTreeSet<LineId>) -> Vec<Line> {
             port: String::new(),
             detail: detail.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} "),
             status: entry.standing(),
-            flag: entry.flag(),
+            // The roll-up shows while the broken backend does not: an
+            // open entry point has it on the line below.
+            flag: entry.flag().filter(|_| !open),
             explanation: String::new(),
             target: Some((entry.group.to_string(), entry.kind.clone(), entry.key.clone())),
             id: id.clone(),
@@ -333,7 +346,7 @@ fn lines_of(entries: &[Entry], expanded: &BTreeSet<LineId>) -> Vec<Line> {
         for (at, backend) in entry.backends.iter().enumerate() {
             let id = LineId { backend: Some(at), ..id.clone() };
             let open = expanded.contains(&id);
-            lines.push(backend_line(backend, id.clone(), open));
+            lines.push(backend_line(backend, &plain, id.clone(), open));
             if !open {
                 continue;
             }
@@ -360,7 +373,10 @@ fn lines_of(entries: &[Entry], expanded: &BTreeSet<LineId>) -> Vec<Line> {
     lines
 }
 
-fn backend_line(backend: &Backend, id: LineId, open: bool) -> Line {
+/// The line of a backend under an entry point whose hosts read `shared`:
+/// the host shows only where it is not that of the whole entry point (an
+/// Ingress with several hosts), so that it is said once.
+fn backend_line(backend: &Backend, shared: &str, id: LineId, open: bool) -> Line {
     let (what, name, namespace, target) = match &backend.target {
         Target::Service(key) => (
             What::Kind("Service".to_string()),
@@ -385,12 +401,16 @@ fn backend_line(backend: &Backend, id: LineId, open: bool) -> Line {
         what,
         name,
         namespace,
-        host: if backend.tls { format!("https://{}", backend.host) } else { backend.host.clone() },
+        host: match (backend.host == shared, backend.tls) {
+            (true, _) => String::new(),
+            (false, true) => format!("https://{}", backend.host),
+            (false, false) => backend.host.clone(),
+        },
         path: backend.path.clone(),
         port: backend.port.clone(),
         detail: detail.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} "),
         status: backend.standing(),
-        flag: backend.flag(),
+        flag: None,
         explanation: backend.problems.iter().map(|p| p.explanation()).collect::<Vec<_>>().join(" "),
         target,
     }

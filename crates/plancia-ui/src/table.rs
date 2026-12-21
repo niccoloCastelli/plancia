@@ -167,7 +167,9 @@ pub const TREE_INDENT: f32 = SPACE_5;
 /// the icon and the badge, with their gaps.
 fn tree_chrome(tree: &TreeCell<'_>) -> f32 {
     let icon = if tree.icon.is_some() && !tree.note { ICON_MD + NAV_GAP } else { 0.0 };
-    let badge = tree.badge.iter().chain(&tree.flag).map(|badge| badge_width(badge) + NAV_GAP).sum::<f32>();
+    // The flag is not counted: the name comes before it, and it is cut
+    // to what the name leaves.
+    let badge = tree.badge.as_ref().map_or(0.0, |badge| badge_width(badge) + NAV_GAP);
     let status = tree
         .status
         .as_ref()
@@ -187,7 +189,9 @@ fn badge_width(label: &str) -> f32 {
 
 /// The width that shows a tree cell whole, for fitting its column.
 pub fn tree_width(tree: &TreeCell<'_>) -> f32 {
-    (tree_chrome(tree) + aside_width(tree) + tree.label.chars().count() as f32 * UI * UI_ADVANCE + SPACE_2).ceil()
+    let flag = tree.flag.as_ref().map_or(0.0, |flag| badge_width(flag) + NAV_GAP);
+    (tree_chrome(tree) + aside_width(tree) + flag + tree.label.chars().count() as f32 * UI * UI_ADVANCE + SPACE_2)
+        .ceil()
 }
 
 /// The column a table is sorted by.
@@ -1217,6 +1221,19 @@ fn cell_view<'a, M: Clone + 'a>(
             let left = room - label.chars().count() as f32 * UI * UI_ADVANCE - SPACE_2;
             let label: Element<'a, M> = plain(label, if note { T::TextMuted } else { T::Text }).into();
             line = line.push(if cut { tip::tip(theme, label, whole) } else { label });
+            // What is wrong has what the name leaves, before the remark
+            // does: cut if need be, whole in its tooltip, and left out
+            // when there is no room for a few letters of it.
+            let flag_chrome = NAV_GAP + ICON_XS + 3.0 * SPACE_1;
+            let flag = flag.filter(|_| left - flag_chrome >= 6.0 * UI_SMALL * UI_ADVANCE).map(|flag| {
+                let whole = flag.to_string();
+                let (shown, cut) = fit(flag, left - flag_chrome, UI_SMALL * UI_ADVANCE);
+                (shown, cut.then_some(whole))
+            });
+            let taken = |(shown, _): &(Cow<'a, str>, Option<String>)| {
+                flag_chrome + shown.chars().count() as f32 * UI_SMALL * UI_ADVANCE
+            };
+            let left = left - flag.as_ref().map_or(0.0, taken);
             if let Some((words, why)) = aside.filter(|_| left >= 3.0 * UI_SMALL * UI_ADVANCE) {
                 let (words, _) = fit(words, left, UI_SMALL * UI_ADVANCE);
                 let words = text(words).size(UI_SMALL).color(theme.color(T::TextMuted)).wrapping(Wrapping::None);
@@ -1226,14 +1243,19 @@ fn cell_view<'a, M: Clone + 'a>(
                 line = line.push(Space::new().width(SPACE_3)).push(status::status(theme, state, word));
             }
             // The OOM count first, then what else is wrong.
-            let badges = [(badge, Icon::OomKilled), (flag, Icon::CircleAlert)];
-            for (badge, glyph) in badges.into_iter().filter_map(|(badge, glyph)| Some((badge?, glyph))) {
+            let badges = [(badge.map(|badge| (badge, None)), Icon::OomKilled), (flag, Icon::CircleAlert)];
+            for ((badge, whole), glyph) in badges.into_iter().filter_map(|(badge, glyph)| Some((badge?, glyph))) {
                 let mark = widget::icon(theme, glyph, ICON_XS, T::DangerText);
                 let word = text(badge).size(UI_SMALL).font(font::UI_MEDIUM).color(theme.color(T::DangerText));
-                let badge =
+                let badge: Element<'a, M> =
                     container(row![mark, word.wrapping(Wrapping::None)].spacing(SPACE_1).align_y(Alignment::Center))
                         .padding(Padding::from([0.0, SPACE_1]))
-                        .style(style::danger_badge(theme));
+                        .style(style::danger_badge(theme))
+                        .into();
+                let badge = match whole {
+                    Some(whole) => tip::tip(theme, badge, whole),
+                    None => badge,
+                };
                 line = line.push(Space::new().width(NAV_GAP)).push(badge);
             }
             (line.into(), None)
