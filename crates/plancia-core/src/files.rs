@@ -316,7 +316,10 @@ impl ClusterSession {
             // What the links lead to: the same directory with the links
             // followed. Without an answer they stay links of an unknown end.
             let followed = self.run(place, &words(&["ls", "-lAnL", "--", &dir]), LISTING_LIMIT, &action).await;
-            if let Ok(followed) = followed {
+            // An `ls` that could not follow at all says nothing of any.
+            if let Ok(followed) = followed
+                && !followed.stdout.is_empty()
+            {
                 listing::resolve_links(&mut entries, &String::from_utf8_lossy(&followed.stdout));
             }
         }

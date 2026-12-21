@@ -25,7 +25,7 @@ fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
     };
     // 2026-12-01 10:11:12 UTC.
     let modified = Modified::At(1_796_119_872);
-    Entry { name: name.into(), kind, size, mode: mode.into(), modified, target: None, leads_to: None }
+    Entry { name: name.into(), kind, size, mode: mode.into(), modified, target: None, leads_to: None, broken: false }
 }
 
 fn etc() -> Listing {
@@ -35,7 +35,7 @@ fn etc() -> Listing {
     let mut dir_link = entry("certs", EntryKind::Link, Some(9));
     (dir_link.target, dir_link.leads_to) = (Some("ssl/certs".into()), Some(EntryKind::Directory));
     let mut broken = entry("old.conf", EntryKind::Link, Some(4));
-    broken.target = Some("gone".into());
+    (broken.target, broken.broken) = (Some("gone".into()), true);
     Listing {
         path: "/etc".into(),
         entries: vec![

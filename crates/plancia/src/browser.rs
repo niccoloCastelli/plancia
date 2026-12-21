@@ -2702,7 +2702,8 @@ impl Browser {
             sentence: "The shell is root on the node and can change anything on it. It runs through a privileged \
                        pod that Plancia starts on the node and deletes when the shell ends."
                 .to_string(),
-            objects: vec![node.clone()],
+            // The title names the node: no list repeats it.
+            objects: Vec::new(),
             action: "Open root shell".to_string(),
             destructive: false,
         };
