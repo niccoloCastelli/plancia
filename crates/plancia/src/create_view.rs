@@ -15,7 +15,7 @@ use plancia_ui::typography::*;
 use plancia_ui::{ColorToken as T, Icon, Status, font, toast, widget};
 
 use crate::app::{Active, App, ClusterTab, Message, TabId};
-use crate::create::{Create, Effect, Event, NAME_ID, Note, Source, State};
+use crate::create::{Create, Effect, Event, NAME_ID, Note, Source, State, Tone};
 
 /// The name of the tab, and the row of the menu that opens it.
 pub const TITLE: &str = crate::dock::CREATE_TITLE;
@@ -43,6 +43,8 @@ const SAID_WIDTH: f32 = 360.0;
 const SAID_WIDTH_NARROW: f32 = 260.0;
 /// Below this width of the dock the narrow widths are used.
 const NARROW: f32 = 900.0;
+/// The least width the editor is left with.
+const EDITOR_LEAST: f32 = 260.0;
 
 impl App {
     /// Where the user's templates are kept: beside the settings.
@@ -289,7 +291,8 @@ impl App {
             .direction(plancia_ui::scroll::vertical())
             .height(Length::Fill)
             .width(if narrow { LIST_WIDTH_NARROW } else { LIST_WIDTH })
-            .style(style::scroll(t));
+            // The dock is short: the thumb shows that there is more.
+            .style(style::scroll_shown(t));
 
         let editor = container(plancia_ui::editor::view(t, &create.editor, move |event| send(Event::Editor(event))))
             .height(Length::Fill)
@@ -383,8 +386,13 @@ impl App {
             State::Editing => {}
         }
         // What the server said, document by document.
-        if let Some((good, summary)) = create.summary() {
-            said.push(widget::banner(t, if good { Banner::Success } else { Banner::Error }, summary, None));
+        if let Some((tone, summary)) = create.summary() {
+            let look = match tone {
+                Tone::Good => Banner::Success,
+                Tone::Heed => Banner::Info,
+                Tone::Bad => Banner::Error,
+            };
+            said.push(widget::banner(t, look, summary, None));
             for (at, line) in create.results.iter().enumerate() {
                 // The status mark with its word, as everywhere. The ok
                 // mark is for what happened: what would, and what did
@@ -416,12 +424,23 @@ impl App {
             }
         }
 
-        let mut body = row![list, editor].spacing(SPACE_3).height(Length::Fill);
+        // The editor keeps a width worth typing in: in a dock too narrow
+        // for all three, what the server said takes the place of the
+        // templates for as long as there is something to say.
+        let room = width - 2.0 * SPACE_4;
+        let list_width = if narrow { LIST_WIDTH_NARROW } else { LIST_WIDTH };
+        let said_width = if narrow { SAID_WIDTH_NARROW } else { SAID_WIDTH };
+        let crowded = !said.is_empty() && room - list_width - said_width - 2.0 * SPACE_3 < EDITOR_LEAST;
+        let mut body = row![].spacing(SPACE_3).height(Length::Fill);
+        if !crowded {
+            body = body.push(list);
+        }
+        body = body.push(editor);
         if !said.is_empty() {
             let said = scrollable(column(said).spacing(SPACE_2).padding(Padding { right: SPACE_3, ..Padding::ZERO }))
                 .direction(plancia_ui::scroll::vertical())
                 .height(Length::Fill)
-                .width(if narrow { SAID_WIDTH_NARROW } else { SAID_WIDTH })
+                .width(said_width)
                 .style(style::scroll(t));
             body = body.push(said);
         }

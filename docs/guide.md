@@ -214,7 +214,9 @@ cluster has Prometheus.
   "Ends with a line break" under it.
 - **Edit values** on a Secret edits them decoded. Each key has a field for
   its name and one for its value, which can have several lines and is
-  hidden until its eye is pressed. **Add key** adds one. The bin marks
+  hidden until its eye is pressed. **Add key** adds one; a key that is not valid, or is there twice, says so
+  under its field, and **Save** stays off until every key is right and
+  something has changed. The bin marks
   a key as removed: it stays in its place, struck out, with **Undo**, and
   goes when you save. A value that is not text (a keystore, a binary key) says its size
   and is kept exactly as it is, also under a new key name. **Save** sends

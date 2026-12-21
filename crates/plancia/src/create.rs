@@ -115,6 +115,16 @@ pub struct Line {
     pub outcome: Result<Applied, String>,
 }
 
+/// How the sentence over the results reads: what it says is good, is
+/// to be read before going on, or is bad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    /// A dry run that would change objects that exist.
+    Heed,
+    Bad,
+}
+
 /// What a template's row asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
@@ -605,7 +615,7 @@ impl Create {
     }
 
     /// The sentence over the results: how the last send went.
-    pub fn summary(&self) -> Option<(bool, String)> {
+    pub fn summary(&self) -> Option<(Tone, String)> {
         if self.results.is_empty() {
             return None;
         }
@@ -626,17 +636,22 @@ impl Create {
             .collect();
         let parts = parts.join(", ");
         Some(match (self.dry_run, failed) {
-            (true, 0) => (true, format!("The server accepts {}: {parts}. Nothing was changed yet.", objects(done))),
+            // Green only when all of it is new: an update of what exists
+            // is to be read first.
+            (true, 0) => (
+                if would(true) == 0 { Tone::Good } else { Tone::Heed },
+                format!("The server accepts {}: {parts}. Nothing was changed yet.", objects(done)),
+            ),
             (true, _) if parts.is_empty() => {
-                (false, format!("The server refuses {} of {}. Nothing was changed.", failed, self.results.len()))
+                (Tone::Bad, format!("The server refuses {} of {}. Nothing was changed.", failed, self.results.len()))
             }
             (true, _) => (
-                false,
+                Tone::Bad,
                 format!("The server refuses {} of {}; {parts}. Nothing was changed.", failed, self.results.len()),
             ),
-            (false, 0) => (true, format!("Applied {}.", objects(done))),
-            (false, _) if done == 0 => (false, "Nothing was applied.".to_string()),
-            (false, _) => (false, format!("Applied {}; {} could not be.", objects(done), failed)),
+            (false, 0) => (Tone::Good, format!("Applied {}.", objects(done))),
+            (false, _) if done == 0 => (Tone::Bad, "Nothing was applied.".to_string()),
+            (false, _) => (Tone::Bad, format!("Applied {}; {} could not be.", objects(done), failed)),
         })
     }
 }
@@ -711,7 +726,7 @@ mod tests {
         assert_eq!(
             create.summary(),
             Some((
-                false,
+                Tone::Bad,
                 "The server refuses 1 of 3; 1 would be created, 1 would be updated. Nothing was changed.".into()
             ))
         );
@@ -748,7 +763,7 @@ mod tests {
         assert_eq!(create.update(Event::Choose(3)), Effect::None);
         let made = applied("Deployment", "my-app", Change::Created);
         let _ = create.update(Event::Sent(run, false, vec![(0, Ok(made.clone()))]));
-        assert_eq!(create.summary(), Some((true, "Applied 1 object.".into())));
+        assert_eq!(create.summary(), Some((Tone::Good, "Applied 1 object.".into())));
         assert_eq!(create.update(Event::Show(0)), Effect::Show(made.kind, made.key));
         // Typing makes what the server said stale.
         let _ = create.update(Event::Editor(editor::Event::Action(TextAction::Edit(TextEdit::Insert('#')))));
@@ -786,7 +801,7 @@ mod tests {
         let Effect::Send { run, dry_run: true, .. } = create.update(Event::Validate) else { panic!("a dry run") };
         let _ = create.update(Event::Sent(run, true, checked()));
         let said = "The server accepts 3 objects: 2 would be created, 1 would be updated. Nothing was changed yet.";
-        assert_eq!(create.summary(), Some((true, said.into())));
+        assert_eq!(create.summary(), Some((Tone::Heed, said.into())));
         // Apply after it needs no second dry run: it asks at once.
         assert_eq!(create.update(Event::Apply), Effect::None);
         let ask = create.ask.clone().expect("a question");

@@ -273,6 +273,12 @@ pub fn scroll(theme: &Theme) -> impl Fn(&iced::Theme, scrollable::Status) -> scr
     crate::scroll::style(theme)
 }
 
+/// [`scroll`] with a thumb that shows whenever there is more than fits,
+/// also while the pointer is elsewhere.
+pub fn scroll_shown(theme: &Theme) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style + '_ {
+    crate::scroll::style_shown(theme)
+}
+
 /// The fill of a table row: the selected row is tinted, and selection
 /// wins over hover; other rows are filled only while hovered. The hairline
 /// under each row is a [`divider`].
