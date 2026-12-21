@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The header of a list never squeezes its icon buttons: on a narrow page
+  (the side panel open) Create resource, Choose columns and Refresh move
+  into a More actions menu.
+- Saved views: the applied view has its check at the left of its row in
+  the Views menu, the Views group of the left menu shows a view's kind in
+  words only where two views share a name, and the dialogs of views and
+  pins look like the app's other questions.
+
 ## 1.2.0
 
 - Saved views: a list as it was arranged (namespaces, filter, columns
