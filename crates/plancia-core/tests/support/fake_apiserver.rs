@@ -593,7 +593,15 @@ impl Cluster {
     }
 
     /// Answer a write. `None` when the request is not one the server takes.
-    fn write(&self, method: &str, target: &Target<'_>, dry_run: bool, body: &[u8]) -> Option<(u16, String)> {
+    /// `apply` is a server-side apply: the patch creates what is not there.
+    fn write(
+        &self,
+        method: &str,
+        target: &Target<'_>,
+        dry_run: bool,
+        apply: bool,
+        body: &[u8],
+    ) -> Option<(u16, String)> {
         let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let gone = |name: &str| (404, failure(404, "NotFound", &format!("{} \\\"{name}\\\" not found", target.plural)));
         let success =
@@ -612,10 +620,29 @@ impl Cluster {
                 self.change(target.plural, with_namespace(json!({"metadata": {"name": name}})), true);
                 success
             }
+            ("PATCH", Some(name), None) if apply && self.get(target.plural, target.namespace, name).is_none() => {
+                let object = with_namespace(body);
+                if !dry_run {
+                    self.change(target.plural, object.clone(), false);
+                }
+                (201, self.get(target.plural, target.namespace, name).unwrap_or(object).to_string())
+            }
             ("PATCH", Some(name), sub @ (None | Some("scale"))) => {
                 let Some(mut object) = self.get(target.plural, target.namespace, name) else { return Some(gone(name)) };
+                // A patch that names a resource version is refused when
+                // the object has moved on from it.
+                let sent = &body["metadata"]["resourceVersion"];
+                if !apply && !sent.is_null() && *sent != object["metadata"]["resourceVersion"] {
+                    let message = format!(
+                        "Operation cannot be fulfilled on {} \\\"{name}\\\": the object has been modified; please apply your changes to the latest version and try again",
+                        target.plural
+                    );
+                    return Some((409, failure(409, "Conflict", &message)));
+                }
+                let held = object.clone();
                 merge(&mut object, &body);
-                if !dry_run {
+                // Applying what is already there changes nothing.
+                if !dry_run && !(apply && object == held) {
                     self.change(target.plural, object.clone(), false);
                 }
                 let stored = self.get(target.plural, target.namespace, name).unwrap_or(object);
@@ -819,7 +846,8 @@ async fn serve(mut socket: TcpStream, cluster: Arc<Cluster>) {
     let body = &request[start.min(request.len())..];
     let written = match target(path) {
         Some(target) if behaviour.writable && method != "GET" => {
-            cluster.write(method, &target, param("dryRun").is_some(), body)
+            let apply = head.to_ascii_lowercase().contains("application/apply-patch+yaml");
+            cluster.write(method, &target, param("dryRun").is_some(), apply, body)
         }
         _ => None,
     };
