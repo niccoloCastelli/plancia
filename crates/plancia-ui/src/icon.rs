@@ -134,6 +134,7 @@ icons! {
     Trash2 => "lucide" / "trash-2",
     Unplug => "lucide" / "unplug",
     UserRoundCog => "lucide" / "user-round-cog",
+    UserRoundCheck => "lucide" / "user-round-check",
     Waypoints => "lucide" / "waypoints",
     Workflow => "lucide" / "workflow",
     LayoutGrid => "lucide" / "layout-grid",

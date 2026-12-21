@@ -29,8 +29,8 @@ pub fn section_icon_name(section: Section) -> &'static str {
         Section::CustomResources => "puzzle",
         Section::Automations => "workflow",
         Section::PortForwards => "cable",
-        // What may be done, checked: the shield with the tick.
-        Section::Access => "shield-check",
+        // Someone, checked: what a subject may do.
+        Section::Access => "user-round-check",
     }
 }
 
@@ -129,7 +129,7 @@ pub mod action {
     /// Keep something: a port-forward.
     pub const SAVE: &str = "save";
     /// Show what a service account may do, in the Access view.
-    pub const CHECK_ACCESS: &str = "shield-check";
+    pub const CHECK_ACCESS: &str = "user-round-check";
 }
 
 /// The icon with this file name, if it is bundled.
@@ -186,6 +186,10 @@ mod tests {
             assert!(named(name).is_some(), "{name}");
         }
         assert_eq!(section_icon(Section::AccessControl), Some(Icon::Lock));
+        // The Access view and Check access have an icon of their own,
+        // not the shield of a protected cluster.
+        assert_eq!(section_icon(Section::Access), Some(Icon::UserRoundCheck));
+        assert_eq!(named(action::CHECK_ACCESS), Some(Icon::UserRoundCheck));
         // The integrations have icons of their own.
         assert_eq!(section_icon(Section::Flux), Some(Icon::Waves));
         assert_eq!(section_icon(Section::CertManager), Some(Icon::Award));
