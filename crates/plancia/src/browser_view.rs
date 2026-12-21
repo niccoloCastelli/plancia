@@ -445,8 +445,7 @@ impl App {
         let least = if compact { HEADER_FILTER_FLOOR } else { HEADER_FILTER_MIN };
         let field = room.clamp(least, HEADER_FILTER_WIDTH);
         let hint = (field >= HEADER_FILTER_MIN).then_some("/");
-        let placeholder = if field >= HEADER_FILTER_MIN { "Filter this list" } else { "Filter" };
-        let search = input::filter(t, placeholder, &tab.browser.filter, Some(FILTER_ID), hint, move |value| {
+        let search = input::filter(t, "Filter this list", &tab.browser.filter, Some(FILTER_ID), hint, move |value| {
             Message::SetFilter(id, value)
         });
         if room - HEADER_FILTER_WIDTH >= SPACE_3 + plancia_ui::measure::width(&count, MONO, font::MONO) {
