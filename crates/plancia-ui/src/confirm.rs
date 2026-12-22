@@ -249,7 +249,6 @@ pub fn question<'a, M: Clone + 'a>(
     on_cancel: M,
     on_confirm: M,
 ) -> Element<'a, M> {
-    let cancel = chrome::dialog_button(theme, "Cancel", Btn::Secondary, ring == Some(CANCEL), Some(on_cancel.clone()));
     let action = chrome::dialog_button(
         theme,
         action.into(),
@@ -257,9 +256,39 @@ pub fn question<'a, M: Clone + 'a>(
         ring == Some(ACTION),
         Some(on_confirm),
     );
+    asked(theme, title.into(), sentence.into(), action, ring, on_cancel)
+}
+
+/// [`question`] for an answer that cannot be taken back but deletes
+/// nothing, as quitting in the middle of something: the action has the
+/// colour of danger and no bin.
+pub fn grave_question<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    title: impl Into<String>,
+    sentence: impl Into<String>,
+    action: impl Into<String>,
+    ring: Option<usize>,
+    on_cancel: M,
+    on_confirm: M,
+) -> Element<'a, M> {
+    let button = widget::labelled_button(theme, None, action, Btn::Danger, Some(on_confirm));
+    let action = crate::focus::ring(theme, button, ring == Some(ACTION), crate::space::RADIUS_MD);
+    asked(theme, title.into(), sentence.into(), action, ring, on_cancel)
+}
+
+/// The dialog of a small question, around its action button.
+fn asked<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    title: String,
+    sentence: String,
+    action: Element<'a, M>,
+    ring: Option<usize>,
+    on_cancel: M,
+) -> Element<'a, M> {
+    let cancel = chrome::dialog_button(theme, "Cancel", Btn::Secondary, ring == Some(CANCEL), Some(on_cancel.clone()));
     let body = column![
-        widget::heading(theme, title.into()),
-        text(sentence.into()).size(UI).color(theme.color(T::Text)),
+        widget::heading(theme, title),
+        text(sentence).size(UI).color(theme.color(T::Text)),
         row![Space::new().width(Length::Fill), cancel, action].spacing(SPACE_2),
     ]
     .spacing(SPACE_3)

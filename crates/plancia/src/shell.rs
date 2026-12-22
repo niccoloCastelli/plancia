@@ -1585,18 +1585,17 @@ impl App {
         let sentence =
             format!("{what} Quitting ends Helm halfway, which can leave the release pending and block later upgrades.");
         // Quitting is the answer that cannot be taken back: it is the
-        // danger button, and Cancel has the focus from the start, shown
+        // danger button (without the bin: nothing is deleted), and Cancel has the focus from the start, shown
         // however the question was opened.
         let focused = match self.shell.dialog_button {
             Some(plancia_ui::confirm::ACTION) => plancia_ui::confirm::ACTION,
             _ => plancia_ui::confirm::CANCEL,
         };
-        Some(plancia_ui::confirm::question(
+        Some(plancia_ui::confirm::grave_question(
             self.theme(),
             "Quit while Helm is running?",
             sentence,
             "Quit",
-            true,
             Some(focused),
             Message::QuitAnswered(false),
             Message::QuitAnswered(true),
