@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - Opening a big Helm release no longer freezes the window. A release
   whose Secret holds megabytes is decoded on a thread of its own, and

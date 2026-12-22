@@ -11,7 +11,7 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 ## Status
 
-Version **1.2.3**. Every milestone of the [specification](docs/spec.md)
+Version **1.3.0**. Every milestone of the [specification](docs/spec.md)
 is done, from M0, Foundation, to M9, the 1.0 release, and the versions
 since have added to it. How to use Plancia is in
 the [user guide](docs/guide.md); what each version brought is in the
@@ -136,15 +136,25 @@ it: see [Build and run](#build-and-run).
   it needs no `helm` command: chart and versions, history, the values you
   supplied and the ones the chart computes with, the manifest, the notes,
   what the release installed, and the difference between two revisions.
-  Roll back, upgrade and uninstall run the `helm` command when it is
-  installed.
+  Install, upgrade, roll back and uninstall run the `helm` command when
+  it is installed. A chart is installed, and a release upgraded, from a
+  page in three steps: the chart (of a repository, an `oci://` registry,
+  a folder, an archive or a URL), your values beside the chart's own, and
+  a preview of what Helm would make of it, rendered without touching the
+  cluster. A command is followed while it runs, with what Helm says, the
+  objects of the release as they are in the cluster, and what holds it
+  back in plain words. Logins for private repositories and registries are
+  kept in the system keyring and lent to each `helm` command.
 
 - Argo CD lists the Applications of the cluster with their sync and health,
   grouped by project or ApplicationSet, read from Argo CD's custom
   resources with cluster access alone. An Application shows its source
   and destination, its resources, its last operation and its history, and
   can be synced (all or some resources, pruning, dry run), refreshed,
-  stopped and rolled back.
+  stopped and rolled back. Its Diff tab shows what a sync would change,
+  resource by resource: the comparison Argo CD itself makes, asked of
+  Argo CD's API server through the cluster with a login kept in the
+  system keyring.
 
 - Traffic paths, under Network, shows how traffic reaches your pods:
   every Ingress and every Gateway API route of the namespaces you chose
