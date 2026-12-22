@@ -618,8 +618,21 @@ impl App {
             "Settings file",
             self.settings_path().map(|p| display_path(&p)).unwrap_or_else(|| "not saved".to_string()),
         );
+        // Where the logins Plancia keeps are, and why when it is not
+        // the keyring.
+        let logins = Field::new(
+            "Logins",
+            match &self.logins_place {
+                plancia_core::vault::Place::Asking => "Asking the system keyring".to_string(),
+                plancia_core::vault::Place::Keyring => "In the system keyring, as \"Plancia logins\"".to_string(),
+                plancia_core::vault::Place::File(why) => format!(
+                    "In logins.toml beside the settings file, readable by you alone and not encrypted. The \
+                     system keyring is not used: {why}."
+                ),
+            },
+        );
         #[cfg_attr(not(feature = "screenshot"), allow(unused_mut))]
-        let mut files_rows = vec![about_file];
+        let mut files_rows = vec![about_file, logins];
         // For development only: how the title bar came to be drawn.
         #[cfg(feature = "screenshot")]
         files_rows.push(Field::new(

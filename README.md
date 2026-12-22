@@ -186,7 +186,8 @@ it: see [Build and run](#build-and-run).
   server, so it needs no port-forward; the settings of a cluster can name
   an address or a Service instead, or turn it off. A Prometheus at an
   address that wants a login gets a password or a token, kept in
-  `logins.toml` beside the settings, readable by you alone. Without
+  the system keyring (in `logins.toml` beside the settings, readable by
+  you alone, where there is no keyring). Without
   Prometheus the
   page shows the readings of metrics-server it collected while open.
 

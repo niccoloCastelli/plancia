@@ -381,6 +381,12 @@ pub enum Message {
     SortCatalog(usize),
     /// The settings file was written, or why it could not be.
     SettingsSaved(Result<(), String>),
+    /// The keyring answered at startup: the logins, and where they are
+    /// kept.
+    LoginsRead(Box<plancia_core::vault::Kept>),
+    /// The logins were kept after a change: where they are now, or why
+    /// they could not be kept.
+    LoginsSaved(Result<plancia_core::vault::Place, String>),
     DismissNotice,
     CopyRepository,
     Window(WindowCmd),
@@ -428,9 +434,16 @@ pub struct App {
     pub settings: Settings,
     /// Where the settings are saved; `None` keeps them in memory only.
     settings_path: Option<PathBuf>,
-    /// The logins of the clusters' Prometheus, kept in a file of their
-    /// own beside the settings.
+    /// The logins of the clusters' Prometheus, kept in the desktop's
+    /// keyring, or in a file of their own beside the settings.
     pub logins: plancia_core::Logins,
+    /// Where the logins are kept.
+    pub logins_place: plancia_core::vault::Place,
+    /// The desktop's keyring, where there is one.
+    vault: Option<std::sync::Arc<dyn plancia_core::vault::Vault>>,
+    /// A login changed before the keyring answered: it is kept once it
+    /// has.
+    logins_unkept: bool,
     /// How far back the charts of Prometheus go: one choice for every
     /// chart, kept while the app runs.
     pub usage_range: plancia_core::prometheus::Range,
@@ -556,10 +569,39 @@ impl App {
         settings_path: Option<PathBuf>,
         notice: Option<String>,
     ) -> (Self, Task<Message>) {
+        // Tests keep away from the keyring of whoever runs them.
+        #[cfg(test)]
+        let vault = Err("it is not used in tests".to_string());
+        #[cfg(not(test))]
+        let vault = match &settings_path {
+            Some(path) => plancia_core::vault::system(path),
+            None => Err("the settings are not saved".to_string()),
+        };
+        Self::with_vault(open_context, settings, settings_path, notice, vault)
+    }
+
+    /// [`App::with_settings`], with the keyring the logins are kept in,
+    /// or why there is none.
+    pub fn with_vault(
+        open_context: Option<String>,
+        settings: Settings,
+        settings_path: Option<PathBuf>,
+        notice: Option<String>,
+        vault: Result<std::sync::Arc<dyn plancia_core::vault::Vault>, String>,
+    ) -> (Self, Task<Message>) {
+        use plancia_core::vault::Place;
         let dock = plancia_ui::dock::State::with_height(f32::from(settings.dock_height));
+        // The logins of the file are there at once. A keyring is asked
+        // off this thread, since it may want to be unlocked first: its
+        // answer brings the logins it holds and what the file says.
         let (logins, unread) = match &settings_path {
             Some(path) => plancia_core::Logins::load(&plancia_core::Logins::path_beside(path)),
             None => Default::default(),
+        };
+        let (vault, logins_place, unread) = match vault {
+            Ok(vault) if settings_path.is_some() => (Some(vault), Place::Asking, None),
+            Ok(_) => (None, Place::File("the settings are not saved".to_string()), unread),
+            Err(why) => (None, Place::File(why), unread),
         };
         let notice = match (notice, unread) {
             (Some(notice), Some(unread)) => Some(format!("{notice}; {unread}")),
@@ -577,6 +619,9 @@ impl App {
             settings,
             settings_path,
             logins,
+            logins_place,
+            vault,
+            logins_unkept: false,
             usage_range: Default::default(),
             notice,
             menu: None,
@@ -607,7 +652,8 @@ impl App {
         devtools::boot(&mut app);
         let system = iced::system::theme().map(|mode| Message::SystemDark(mode != iced::theme::Mode::Light));
         let load = app.load_catalog();
-        (app, Task::batch([load, system]))
+        let logins = app.read_logins();
+        (app, Task::batch([load, system, logins]))
     }
 
     pub fn theme(&self) -> &'static Theme {
@@ -1024,6 +1070,8 @@ impl App {
             | Message::Create(_, crate::create::Event::Sent(..) | crate::create::Event::Read(..))
             | Message::CatalogLoaded(_)
             | Message::SettingsSaved(_)
+            | Message::LoginsRead(_)
+            | Message::LoginsSaved(_)
             | Message::WindowResized
             | Message::Maximized(_)
             | Message::WindowOpened
@@ -1746,6 +1794,22 @@ impl App {
                 }
                 Task::none()
             }
+            Message::LoginsRead(kept) => self.logins_read(*kept),
+            Message::LoginsSaved(result) => {
+                match result {
+                    Ok(place) => {
+                        if let (plancia_core::vault::Place::File(why), true) = (&place, self.logins_place != place) {
+                            self.notice = Some(format!(
+                                "The keyring could not keep the logins ({why}): they are in logins.toml beside \
+                                 the settings, readable by you alone."
+                            ));
+                        }
+                        self.logins_place = place;
+                    }
+                    Err(error) => self.notice = Some(format!("The logins could not be saved: {error}")),
+                }
+                Task::none()
+            }
             Message::DismissNotice => {
                 self.notice = None;
                 Task::none()
@@ -2349,20 +2413,84 @@ impl App {
         Task::batch([self.cluster_history(id), self.run(id, Effect::None)])
     }
 
-    /// Write the logins file after a login changed.
-    pub(crate) fn save_logins(&mut self) -> Task<Message> {
-        let Some(path) = self.settings_path().map(|path| plancia_core::Logins::path_beside(&path)) else {
-            return Task::none();
-        };
-        let logins = self.logins.clone();
+    /// Ask the keyring for the logins, at startup.
+    pub(crate) fn read_logins(&self) -> Task<Message> {
+        let (Some(vault), Some(file)) = (self.vault.clone(), self.logins_file()) else { return Task::none() };
         Task::perform(
             async move {
-                match tokio::task::spawn_blocking(move || logins.save(&path)).await {
-                    Ok(result) => result.map_err(|err| err.to_string()),
+                let read = move || plancia_core::vault::load(Ok(&*vault), &file);
+                tokio::task::spawn_blocking(read).await.unwrap_or_else(|err| plancia_core::vault::Kept {
+                    place: plancia_core::vault::Place::File(format!("it could not be asked ({err})")),
+                    ..Default::default()
+                })
+            },
+            |kept| Message::LoginsRead(Box::new(kept)),
+        )
+    }
+
+    /// The keyring answered: its logins are the ones used from now on,
+    /// and a cluster whose login is another now asks Prometheus again.
+    fn logins_read(&mut self, kept: plancia_core::vault::Kept) -> Task<Message> {
+        use plancia_core::vault::Place;
+        let before: Vec<_> = self.tabs.iter().map(|tab| (tab.id, self.prometheus_login(&tab.context))).collect();
+        let unkept = std::mem::take(&mut self.logins_unkept);
+        // A keyring that could not be asked at all brings no logins:
+        // those of the file stay.
+        let unasked = matches!(kept.place, Place::File(_)) && kept.logins.is_empty();
+        self.logins = match (unkept, unasked) {
+            (_, true) => self.logins.clone(),
+            (true, false) => kept.logins.with(&self.logins),
+            (false, false) => kept.logins,
+        };
+        self.logins_place = kept.place;
+        if let Some(warning) = kept.warning {
+            self.notice = Some(match self.notice.take() {
+                Some(notice) => format!("{notice}; {warning}"),
+                None => warning,
+            });
+        }
+        if kept.moved > 0 {
+            let said = match kept.moved {
+                1 => "Moved 1 login from logins.toml into the keyring".to_string(),
+                moved => format!("Moved {moved} logins from logins.toml into the keyring"),
+            };
+            self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
+        }
+        let again: Vec<TabId> = before
+            .into_iter()
+            .filter(|(id, login)| self.tab(*id).is_some_and(|tab| self.prometheus_login(&tab.context) != *login))
+            .map(|(id, _)| id)
+            .collect();
+        let mut tasks: Vec<Task<Message>> = again.into_iter().map(|id| self.find_prometheus(id)).collect();
+        if unkept {
+            tasks.push(self.save_logins());
+        }
+        Task::batch(tasks)
+    }
+
+    /// The logins file beside the settings.
+    fn logins_file(&self) -> Option<PathBuf> {
+        self.settings_path().map(|path| plancia_core::Logins::path_beside(&path))
+    }
+
+    /// Keep the logins after one changed: in the keyring, or in the
+    /// logins file where there is none.
+    pub(crate) fn save_logins(&mut self) -> Task<Message> {
+        let Some(file) = self.logins_file() else { return Task::none() };
+        if self.logins_place == plancia_core::vault::Place::Asking {
+            self.logins_unkept = true;
+            return Task::none();
+        }
+        let (logins, place, vault) = (self.logins.clone(), self.logins_place.clone(), self.vault.clone());
+        Task::perform(
+            async move {
+                let save = move || plancia_core::vault::save(&logins, &place, vault.as_deref(), &file);
+                match tokio::task::spawn_blocking(save).await {
+                    Ok(result) => result,
                     Err(err) => Err(err.to_string()),
                 }
             },
-            Message::SettingsSaved,
+            Message::LoginsSaved,
         )
     }
 
