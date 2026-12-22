@@ -47,10 +47,43 @@ pub fn entry_id(name: &str) -> String {
     format!("files-entry:{name}")
 }
 
-/// The widths of the columns after the name.
-const SIZE_WIDTH: f32 = 90.0;
-const MODE_WIDTH: f32 = 96.0;
-const MODIFIED_WIDTH: f32 = 132.0;
+/// The columns of the list: the name takes what the others leave.
+pub(crate) fn columns() -> Vec<plancia_ui::table::Column> {
+    use plancia_ui::table::{Column, ColumnWidth};
+    vec![
+        Column::new("Name", ColumnWidth::Fill(1)).at_least(160.0),
+        Column::new("Size", ColumnWidth::Fixed(90.0)).right(),
+        Column::new("Mode", ColumnWidth::Fixed(96.0)).right(),
+        Column::new("Modified", ColumnWidth::Fixed(132.0)).right(),
+    ]
+}
+
+/// The columns a list shows, by their place in [`columns`]: the size in
+/// a listing that has the details, the permissions and the date where
+/// there is room for them.
+pub(crate) fn shown_columns(detailed: bool, width: f32) -> Vec<usize> {
+    let mut shown = vec![0];
+    if detailed {
+        shown.push(1);
+        if width >= ROOM_FOR_MODE {
+            shown.push(2);
+        }
+        if width >= ROOM_FOR_MODIFIED {
+            shown.push(3);
+        }
+    }
+    shown
+}
+
+/// The widths of the columns after the name in a list, `None` for one
+/// that does not show.
+#[derive(Debug, Clone, Copy, Default)]
+struct Widths {
+    size: Option<f32>,
+    mode: Option<f32>,
+    modified: Option<f32>,
+}
+
 const ACTIONS_WIDTH: f32 = 2.0 * CONTROL_HEIGHT;
 /// Below this width the permissions go, then the date.
 const ROOM_FOR_MODE: f32 = 640.0;
@@ -144,7 +177,8 @@ impl App {
                     if let Some(remark) = files.listing.as_ref().and_then(|listing| listing.remark.clone()) {
                         page = page.push(widget::banner(t, Banner::Info, remark, None));
                     }
-                    page = page.push(listing(t, files, width - 2.0 * SPACE_4, keyboard, on));
+                    let grid = self.grids.get(crate::grid::GridId::Files);
+                    page = page.push(listing(t, files, grid, width - 2.0 * SPACE_4, keyboard, on));
                 }
             }
             if !files.transfers.is_empty() {
@@ -232,13 +266,19 @@ fn cell<'a>(t: &'a Theme, value: String, width: f32, mono: bool) -> Element<'a, 
         .font(if mono { font::MONO } else { font::UI })
         .color(t.color(T::TextSecondary))
         .wrapping(Wrapping::None);
-    container(value).width(width).align_right(width).padding(Padding { right: SPACE_3, ..Padding::ZERO }).into()
+    container(value)
+        .width(width)
+        .align_right(width)
+        .padding(Padding { right: SPACE_3, ..Padding::ZERO })
+        .clip(true)
+        .into()
 }
 
 /// The entries of the directory: a header, then the rows in view.
 fn listing<'a>(
     t: &'a Theme,
     files: &'a Files,
+    grid: &'a crate::grid::Grid,
     width: f32,
     keyboard: Keyboard,
     on: impl Fn(Event) -> Message + Copy + 'a,
@@ -255,15 +295,30 @@ fn listing<'a>(
             .into();
     }
     let detailed = shown.detail == files::Detail::Full;
-    let (with_mode, with_modified) = (detailed && width >= ROOM_FOR_MODE, detailed && width >= ROOM_FOR_MODIFIED);
+    // The columns that show, and the room they share: what the buttons
+    // of a row and the scrollbar leave.
+    let places = shown_columns(detailed, width);
+    let columns: Vec<plancia_ui::table::Column> = places.iter().map(|at| grid.columns()[*at].clone()).collect();
+    let inner = width - ACTIONS_WIDTH - SCROLLBAR_WIDTH;
+    let laid = crate::grid::bounded(&columns, inner, 0.0);
+    let width_of =
+        |column: usize| places.iter().position(|place| *place == column).filter(|at| *at > 0).map(|at| laid[at]);
+    let widths = Widths { size: width_of(1), mode: width_of(2), modified: width_of(3) };
+    let room = move |column: usize| {
+        let at = places.iter().position(|place| *place == column).unwrap_or_default();
+        crate::grid::room(&columns, at, inner, 0.0)
+    };
     // The titles sort as those of every table do: the same button, the
     // same arrow.
     let title = |label: &str, column: Column, align: Align| {
         let sorted = files.sort.filter(|(sorted, _)| *sorted == column).map(|(_, descending)| descending);
         plancia_ui::table::header_title(t, label, align, sorted, false, Some(on(Event::Sort(column))))
     };
-    let head_cell =
-        |label: &str, column: Column, width: f32| container(title(label, column, Align::Right)).width(width);
+    // The name takes what is left, so the edge between two columns
+    // resizes the one at its right.
+    let head_cell = |label: &str, column: Column, at: usize, width: f32| {
+        grid.header(t, title(label, column, Align::Right), at, width, plancia_ui::table::Edge::Left, room(at))
+    };
     let mut head = row![
         container(title("Name", Column::Name, Align::Left))
             .width(Length::Fill)
@@ -271,14 +326,14 @@ fn listing<'a>(
     ]
     .align_y(Alignment::Center)
     .height(TABLE_HEADER_HEIGHT);
-    if detailed {
-        head = head.push(head_cell("Size", Column::Size, SIZE_WIDTH));
+    if let Some(width) = widths.size {
+        head = head.push(head_cell("Size", Column::Size, 1, width));
     }
-    if with_mode {
-        head = head.push(head_cell("Mode", Column::Mode, MODE_WIDTH));
+    if let Some(width) = widths.mode {
+        head = head.push(head_cell("Mode", Column::Mode, 2, width));
     }
-    if with_modified {
-        head = head.push(head_cell("Modified", Column::Modified, MODIFIED_WIDTH));
+    if let Some(width) = widths.modified {
+        head = head.push(head_cell("Modified", Column::Modified, 3, width));
     }
     head = head.push(Space::new().width(ACTIONS_WIDTH + SCROLLBAR_WIDTH));
 
@@ -293,7 +348,7 @@ fn listing<'a>(
         for at in range {
             let state = style::RowState { selected: files.current == Some(at), focused: keyboard.focused };
             let ring = keyboard.ring && files.current == Some(at);
-            list = list.push(entry_row(t, files, &entries[at], state, ring, detailed, with_mode, with_modified, on));
+            list = list.push(entry_row(t, files, &entries[at], state, ring, widths, on));
         }
         list = list.push(Space::new().height(below));
         scrollable(list.padding(Padding { right: SCROLLBAR_WIDTH, ..Padding::ZERO }))
@@ -305,21 +360,19 @@ fn listing<'a>(
             .style(style::scroll(t))
             .into()
     });
-    column![head, widget::divider_h(t), container(rows).height(Length::Fill)].height(Length::Fill).into()
+    let list = column![head, widget::divider_h(t), container(rows).height(Length::Fill)].height(Length::Fill);
+    grid.tracked(list, |column| (plancia_ui::table::Edge::Left, room(column)))
 }
 
 /// One row: a button as wide as the list, so that the pointer over any
 /// part of it fills the whole row, with the buttons of the row inside.
-#[allow(clippy::too_many_arguments)]
 fn entry_row<'a>(
     t: &'a Theme,
     files: &'a Files,
     entry: &'a Entry,
     state: style::RowState,
     ring: bool,
-    detailed: bool,
-    with_mode: bool,
-    with_modified: bool,
+    widths: Widths,
     on: impl Fn(Event) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
     let mut label = row![
@@ -337,14 +390,14 @@ fn entry_row<'a>(
         .padding(Padding::from([0.0, SPACE_2]))
         .clip(true);
     let mut line = row![name].align_y(Alignment::Center).height(ROW_HEIGHT);
-    if detailed {
-        line = line.push(cell(t, size(entry), SIZE_WIDTH, false));
+    if let Some(width) = widths.size {
+        line = line.push(cell(t, size(entry), width, false));
     }
-    if with_mode {
-        line = line.push(cell(t, entry.mode.clone(), MODE_WIDTH, true));
+    if let Some(width) = widths.mode {
+        line = line.push(cell(t, entry.mode.clone(), width, true));
     }
-    if with_modified {
-        line = line.push(cell(t, modified(entry), MODIFIED_WIDTH, false));
+    if let Some(width) = widths.modified {
+        line = line.push(cell(t, modified(entry), width, false));
     }
     // The eye of a file that cannot be looked at stays, disabled, and
     // its tooltip says why and what to do instead.

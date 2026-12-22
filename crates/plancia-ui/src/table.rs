@@ -290,6 +290,92 @@ pub fn dragged_width(start: f32, anchor: f32, x: f32) -> f32 {
     (start + x - anchor).clamp(MIN_COLUMN, MAX_COLUMN)
 }
 
+/// The edge of a header cell that resizes its column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    /// The right edge: the column grows to the right, as in [`Table`].
+    Right,
+    /// The left edge, for a column that is held to the right side of its
+    /// list: it grows to the left, into the column that takes the rest.
+    Left,
+}
+
+/// The cell of a column's header, `width` wide, with the handle that
+/// resizes the column on its `edge`: a short line, in the accent colour
+/// while `active` (the column is being dragged). A press on the handle
+/// sends `grab`, a double click `fit`. [`Table`] draws its header with
+/// it, and so does a list that lays its rows out itself, so that every
+/// column is resized the same way. While a column is dragged the list
+/// goes under [`resize_tracker`].
+pub fn resizable<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    title: impl Into<Element<'a, M>>,
+    width: f32,
+    edge: Edge,
+    active: bool,
+    grab: M,
+    fit: M,
+) -> Element<'a, M> {
+    let line = container(Space::new())
+        .width(BORDER_WIDTH)
+        .height(TABLE_HEADER_HEIGHT * 0.5)
+        .style(style::resize_line(theme, true, active));
+    let line = container(line).width(RESIZE_HANDLE_WIDTH).height(Length::Fill).center_y(Length::Fill);
+    let line = match edge {
+        Edge::Right => line.align_right(RESIZE_HANDLE_WIDTH),
+        Edge::Left => line.align_left(RESIZE_HANDLE_WIDTH),
+    };
+    let handle = mouse_area(line)
+        .interaction(iced::mouse::Interaction::ResizingHorizontally)
+        .on_press(grab)
+        .on_double_click(fit);
+    let handle = container(handle).width(width);
+    let handle = match edge {
+        Edge::Right => handle.align_right(width),
+        Edge::Left => handle.align_left(width),
+    };
+    iced::widget::stack![container(title).width(width).clip(true), handle].into()
+}
+
+/// `content` while one of its columns is being resized: the whole of it
+/// follows the pointer, so the drag goes on when the pointer leaves the
+/// handle. `drag` is called with the pointer's x as it moves, and
+/// `release` is sent when the button is let go.
+pub fn resize_tracker<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    release: M,
+    drag: impl Fn(f32) -> M + 'a,
+) -> Element<'a, M> {
+    let tracker = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .interaction(iced::mouse::Interaction::ResizingHorizontally)
+        .on_release(release)
+        .on_move(move |point| drag(point.x));
+    iced::widget::stack![content.into(), tracker].into()
+}
+
+/// The room a cell's content takes when it shows whole, for fitting a
+/// column to its content: a rough measure, by the number of characters.
+pub fn cell_width(cell: &Cell<'_>) -> f32 {
+    let ui = |value: &str| value.chars().count() as f32 * UI * UI_ADVANCE;
+    match cell {
+        Cell::Empty => 0.0,
+        Cell::Text(value) | Cell::Secondary(value) | Cell::Number(value) => ui(value),
+        Cell::Mono(value) => value.chars().count() as f32 * MONO * MONO_ADVANCE,
+        // The mark stands before the word.
+        Cell::Status(_, word) => STATUS_DOT + 6.0 + ui(word),
+        Cell::Tree(tree) => tree_width(tree),
+    }
+}
+
+/// The width that shows the title of a column and the widest of `cells`
+/// whole, in a column aligned to `align`.
+pub fn fitted_width<'c>(title: &str, align: Align, cells: impl Iterator<Item = Cell<'c>>) -> f32 {
+    // The title in small capitals, and the arrow of a sort after it.
+    let title = (title.chars().count() + 3) as f32 * UI * UI_ADVANCE;
+    let widest = cells.map(|cell| cell_width(&cell)).fold(title, f32::max);
+    (widest + UI * UI_ADVANCE + SPACE_2 + end_gap(align)).ceil().clamp(MIN_COLUMN, MAX_COLUMN)
+}
+
 /// What happens to a header that is dragged sideways to move its column.
 /// The first column, the name, stays where it is: it is never dragged and
 /// nothing is dropped before it.
@@ -891,27 +977,15 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 };
                 // The right edge of the cell resizes the column.
                 let cell: Element<'a, M> = match &on_resize {
-                    Some(on_resize) => {
-                        let line = container(Space::new())
-                            .width(BORDER_WIDTH)
-                            .height(TABLE_HEADER_HEIGHT * 0.5)
-                            .style(style::resize_line(theme, true, resizing == Some(index)));
-                        let handle = mouse_area(
-                            container(line)
-                                .width(RESIZE_HANDLE_WIDTH)
-                                .height(Length::Fill)
-                                .align_right(RESIZE_HANDLE_WIDTH)
-                                .center_y(Length::Fill),
-                        )
-                        .interaction(iced::mouse::Interaction::ResizingHorizontally)
-                        .on_press(on_resize(index, Resize::Grab(*width)))
-                        .on_double_click(on_resize(index, Resize::Fit));
-                        iced::widget::stack![
-                            container(title).width(*width).clip(true),
-                            container(handle).width(*width).align_right(*width)
-                        ]
-                        .into()
-                    }
+                    Some(on_resize) => resizable(
+                        theme,
+                        title,
+                        *width,
+                        Edge::Right,
+                        resizing == Some(index),
+                        on_resize(index, Resize::Grab(*width)),
+                        on_resize(index, Resize::Fit),
+                    ),
                     None => container(title).width(*width).clip(true).into(),
                 };
                 header.push(cell);
@@ -1147,15 +1221,9 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
             };
             // While a column is dragged the whole table follows the
             // pointer, so the drag goes on when it leaves the handle.
-            match on_resize.clone().filter(|_| resizing.is_some()) {
-                Some(on_resize) => {
-                    let column = resizing.unwrap_or_default();
-                    let release = on_resize(column, Resize::Drop);
-                    let tracker = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-                        .interaction(iced::mouse::Interaction::ResizingHorizontally)
-                        .on_release(release)
-                        .on_move(move |point| on_resize(column, Resize::Drag(point.x)));
-                    iced::widget::stack![table, tracker].into()
+            match on_resize.clone().zip(resizing) {
+                Some((on_resize, column)) => {
+                    resize_tracker(table, on_resize(column, Resize::Drop), move |x| on_resize(column, Resize::Drag(x)))
                 }
                 None => table,
             }

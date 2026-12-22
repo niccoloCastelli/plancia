@@ -23,9 +23,7 @@ use crate::automations::{Ask, Automations, Editor, Event, LineKind, RunLine, Sho
 use crate::browser::Action;
 use crate::browser_view::panel_layout;
 
-static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
-
-fn columns() -> Vec<Column> {
+pub(crate) fn columns() -> Vec<Column> {
     vec![
         Column::new("Name", ColumnWidth::Fill(4)).at_least(180.0),
         Column::new("Runs", ColumnWidth::Fixed(132.0)),
@@ -78,6 +76,39 @@ const NAMED: usize = 8;
 
 fn mono<'a>(t: &'a plancia_ui::Theme, value: impl Into<String>, token: T) -> iced::widget::Text<'a> {
     text(value.into()).size(MONO).font(font::MONO).color(t.color(token))
+}
+
+/// The cells of a line of the library.
+pub(crate) fn library_cells(model: &Automations, position: usize) -> Vec<Cell<'_>> {
+    let Some(entry) = model.entry(position) else { return Vec::new() };
+    let name = Cell::Tree(TreeCell {
+        flag: None,
+        icon: Icon::by_name("workflow"),
+        kind: Cow::Borrowed("Automation"),
+        label: Cow::Owned(entry.name()),
+        ..TreeCell::default()
+    });
+    let scope = Cell::Secondary(Cow::Borrowed(entry.scope.label()));
+    match &entry.automation {
+        Ok(automation) => {
+            let on = crate::automations::applies_words(automation);
+            let description = if entry.overridden {
+                Cell::Status(Status::Inactive, Cow::Borrowed(crate::automations::OVERRIDDEN))
+            } else {
+                Cell::Secondary(Cow::Borrowed(automation.description.as_str()))
+            };
+            vec![
+                name,
+                Cell::Text(Cow::Borrowed(automation.mode.label())),
+                Cell::Text(Cow::Owned(on)),
+                scope,
+                description,
+            ]
+        }
+        Err(error) => {
+            vec![name, Cell::Empty, Cell::Empty, scope, Cell::Status(Status::Error, Cow::Borrowed(error.as_str()))]
+        }
+    }
 }
 
 impl App {
@@ -208,50 +239,14 @@ impl App {
         if model.len() == 0 {
             return empty::empty(t, Icon::Search, "No automation matches", "None matches the filter.", None);
         }
-        let columns: &'static [Column] = COLUMNS.get_or_init(columns);
-        Table::new(t, columns, model.len(), move |position| {
-            let Some(entry) = model.entry(position) else { return Vec::new() };
-            let name = Cell::Tree(TreeCell {
-                flag: None,
-                icon: Icon::by_name("workflow"),
-                kind: Cow::Borrowed("Automation"),
-                label: Cow::Owned(entry.name()),
-                ..TreeCell::default()
-            });
-            let scope = Cell::Secondary(Cow::Borrowed(entry.scope.label()));
-            match &entry.automation {
-                Ok(automation) => {
-                    let on = crate::automations::applies_words(automation);
-                    let description = if entry.overridden {
-                        Cell::Status(Status::Inactive, Cow::Borrowed(crate::automations::OVERRIDDEN))
-                    } else {
-                        Cell::Secondary(Cow::Borrowed(automation.description.as_str()))
-                    };
-                    vec![
-                        name,
-                        Cell::Text(Cow::Borrowed(automation.mode.label())),
-                        Cell::Text(Cow::Owned(on)),
-                        scope,
-                        description,
-                    ]
-                }
-                Err(error) => {
-                    vec![
-                        name,
-                        Cell::Empty,
-                        Cell::Empty,
-                        scope,
-                        Cell::Status(Status::Error, Cow::Borrowed(error.as_str())),
-                    ]
-                }
-            }
-        })
-        .selection(move |position| model.is_selected(position))
-        .id(table_id())
-        .sort(model.sort)
-        .on_sort(move |column| send(Event::Sort(column)))
-        .on_select(move |position| send(Event::Select(position)))
-        .view()
+        let grid = self.grids.get(crate::grid::GridId::Automations);
+        grid.on(Table::new(t, grid.columns(), model.len(), move |position| library_cells(model, position)))
+            .selection(move |position| model.is_selected(position))
+            .id(table_id())
+            .sort(model.sort)
+            .on_sort(move |column| send(Event::Sort(column)))
+            .on_select(move |position| send(Event::Select(position)))
+            .view()
     }
 
     /// The side panel: the selected automation, or a new one, as YAML.

@@ -379,6 +379,11 @@ pub enum Message {
     /// The header of a column of the Clusters page was pressed: sort
     /// by it.
     SortCatalog(usize),
+    /// The columns of a table other than a resource list: the edge of
+    /// one was dragged, or the table was moved sideways.
+    Grid(crate::grid::GridId, crate::grid::Event),
+    /// Shift was pressed or let go, for the wheel over such a table.
+    GridShift(bool),
     /// The settings file was written, or why it could not be.
     SettingsSaved(Result<(), String>),
     /// The keyring answered at startup: the logins, and where they are
@@ -426,6 +431,9 @@ pub struct App {
     /// The column the Clusters page is sorted by, inside each of its
     /// groups; in the order of the cluster bar without one.
     pub catalog_sort: Option<plancia_ui::table::Sort>,
+    /// The columns of every table but the resource lists: their widths
+    /// and the one being dragged.
+    pub grids: crate::grid::Grids,
     pub tabs: Vec<ClusterTab>,
     pub active: Active,
     /// What the fleet page holds of the open clusters, while it shows.
@@ -622,6 +630,7 @@ impl App {
             catalog: Catalog::default(),
             catalog_loaded: false,
             catalog_sort: None,
+            grids: crate::grid::Grids::open(&settings.table_widths),
             tabs: Vec::new(),
             active: Active::Catalog,
             fleet: None,
@@ -831,6 +840,11 @@ impl App {
                 _ => None,
             }));
         }
+        // Shift, for the wheel over a table that scrolls sideways.
+        subs.push(iced::keyboard::listen().filter_map(|event| match event {
+            iced::keyboard::Event::ModifiersChanged(modifiers) => Some(Message::GridShift(modifiers.shift())),
+            _ => None,
+        }));
         subs.push(self.shell_subscription());
         subs.push(devtools::subscription());
         Subscription::batch(subs)
@@ -1133,6 +1147,8 @@ impl App {
             | Message::LoginsRead(_)
             | Message::LoginsSaved(_)
             | Message::WindowResized
+            | Message::Grid(_, crate::grid::Event::Hover(_) | crate::grid::Event::Sideways(_))
+            | Message::GridShift(_)
             | Message::Maximized(_)
             | Message::WindowOpened
             | Message::Tray(crate::tray::Event::Ready | crate::tray::Event::Unavailable(_))
@@ -1881,6 +1897,28 @@ impl App {
             }
             Message::SortCatalog(column) => {
                 crate::sorting::pressed(&mut self.catalog_sort, column);
+                Task::none()
+            }
+            Message::Grid(id, event) => {
+                // A double click on an edge fits the column to what the
+                // table holds now.
+                let fit = match event {
+                    crate::grid::Event::Resize(column, plancia_ui::table::Resize::Fit)
+                    | crate::grid::Event::Bounded(column, _, plancia_ui::table::Resize::Fit, _) => {
+                        self.grid_fit(id, column)
+                    }
+                    _ => None,
+                };
+                if self.grids.update(id, event, |_| fit)
+                    && self.settings.set_table_widths(id.key(), self.grids.kept(id))
+                {
+                    self.save_settings()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::GridShift(held) => {
+                self.grids.shift = held;
                 Task::none()
             }
             Message::ToggleFavourite(context) => {

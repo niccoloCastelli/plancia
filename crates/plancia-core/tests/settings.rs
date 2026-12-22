@@ -801,3 +801,23 @@ fn settings_of_older_versions_load_without_views_and_pins() {
     let pin = &loaded.settings.pins_of(Path::new("/k"), "dev")[0];
     assert_eq!((pin.group.as_str(), pin.namespace.as_deref(), pin.name.as_str()), ("", None, "n1"));
 }
+
+#[test]
+fn the_widths_of_the_other_tables_are_kept_by_table_and_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plancia/settings.toml");
+    let mut settings = Settings::default();
+    let widths: std::collections::BTreeMap<String, u16> = [("Version".to_string(), 148)].into();
+    assert!(settings.set_table_widths("helm-releases", widths.clone()));
+    assert!(!settings.set_table_widths("helm-releases", widths.clone()), "nothing changed");
+    assert!(!settings.set_table_widths("clusters", Default::default()), "nothing to forget");
+    settings.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[table-widths.helm-releases]") && text.contains("Version = 148"), "{text}");
+    let again = Settings::load(&path);
+    assert_eq!(again.warning, None);
+    assert_eq!(again.settings.table_widths["helm-releases"], widths);
+    // No width left: the table is forgotten.
+    assert!(settings.set_table_widths("helm-releases", Default::default()));
+    assert!(settings.table_widths.is_empty());
+}

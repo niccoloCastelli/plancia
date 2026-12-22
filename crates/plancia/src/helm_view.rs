@@ -23,7 +23,7 @@ use crate::browser_view::{panel_layout, status_of};
 use crate::helm::{Ask, Detail, Event, Helm, Tab};
 
 /// The columns of the release list.
-fn columns() -> Vec<Column> {
+pub(crate) fn columns() -> Vec<Column> {
     // Their least widths fit the page beside the left menu in a window
     // of the default size.
     vec![
@@ -36,6 +36,70 @@ fn columns() -> Vec<Column> {
         Column::new("Revision", ColumnWidth::Fixed(76.0)).right(),
         Column::new("Updated", ColumnWidth::Fixed(76.0)).right(),
     ]
+}
+
+/// The cells of a line of the release list.
+pub(crate) fn release_cells(helm: &Helm, position: usize, now: i64) -> Vec<Cell<'_>> {
+    let Some(release) = helm.row(position) else { return Vec::new() };
+    vec![
+        Cell::Text(Cow::Borrowed(release.name.as_str())),
+        Cell::Secondary(Cow::Borrowed(release.namespace.as_str())),
+        // A big release is still being decoded.
+        match release.reading {
+            true => Cell::Secondary(Cow::Borrowed("Reading\u{2026}")),
+            false => Cell::Text(Cow::Borrowed(release.chart.as_str())),
+        },
+        Cell::Mono(Cow::Borrowed(release.chart_version.as_str())),
+        Cell::Mono(Cow::Borrowed(release.app_version.as_str())),
+        Cell::Status(status_of(plancia_helm::status_level(&release.status)), Cow::Borrowed(release.status.as_str())),
+        Cell::Number(Cow::Owned(release.revision.to_string())),
+        match release.updated {
+            Some(at) => Cell::Number(Cow::Owned(age(now - at))),
+            None => Cell::Empty,
+        },
+    ]
+}
+
+/// The cells of a line of the Resources tab of a release, as many as
+/// the panel has columns for.
+pub(crate) fn resource_cells(live: &crate::helm::live::Live, position: usize, tier: usize) -> Vec<Cell<'_>> {
+    let Some(line) = live.line(position) else { return Vec::new() };
+    let icon = match line.container {
+        Some(_) => Icon::by_name("container"),
+        None => crate::icons::icon_of(&line.kind, line.custom),
+    };
+    let badge = match line.oom {
+        0 => None,
+        _ if line.single => Some(Cow::Borrowed("OOM")),
+        count => Some(Cow::Owned(format!("{count} OOM"))),
+    };
+    let name = Cell::Tree(TreeCell {
+        flag: None,
+        depth: line.depth,
+        toggle: line.toggle,
+        icon,
+        kind: Cow::Borrowed(line.kind.as_str()),
+        label: Cow::Borrowed(line.name.as_str()),
+        badge,
+        status: None,
+        note: false,
+        aside: None,
+    });
+    let mut cells = vec![
+        name,
+        match &line.status {
+            Some((level, word)) => Cell::Status(status_of(*level), Cow::Borrowed(word.as_str())),
+            None => Cell::Secondary(Cow::Borrowed("Loading\u{2026}")),
+        },
+        line.ready.as_deref().map_or(Cell::Empty, |ready| Cell::Number(Cow::Borrowed(ready))),
+    ];
+    if tier >= 1 {
+        cells.push(line.restarts.map_or(Cell::Empty, |count| Cell::Number(Cow::Owned(count.to_string()))));
+    }
+    if tier >= 2 {
+        cells.push(Cell::Secondary(Cow::Borrowed(line.kind.as_str())));
+    }
+    cells
 }
 
 impl App {
@@ -135,39 +199,16 @@ impl App {
         }
         let now = self.now;
         let body: Element<'a, Message> = if helm.len() > 0 {
-            // The columns are the same on every draw; the table borrows them.
-            let columns: &'static [Column] = COLUMNS.get_or_init(columns);
-            Table::new(t, columns, helm.len(), move |position| {
-                let Some(release) = helm.row(position) else { return Vec::new() };
-                vec![
-                    Cell::Text(Cow::Borrowed(release.name.as_str())),
-                    Cell::Secondary(Cow::Borrowed(release.namespace.as_str())),
-                    // A big release is still being decoded.
-                    match release.reading {
-                        true => Cell::Secondary(Cow::Borrowed("Reading\u{2026}")),
-                        false => Cell::Text(Cow::Borrowed(release.chart.as_str())),
-                    },
-                    Cell::Mono(Cow::Borrowed(release.chart_version.as_str())),
-                    Cell::Mono(Cow::Borrowed(release.app_version.as_str())),
-                    Cell::Status(
-                        status_of(plancia_helm::status_level(&release.status)),
-                        Cow::Borrowed(release.status.as_str()),
-                    ),
-                    Cell::Number(Cow::Owned(release.revision.to_string())),
-                    match release.updated {
-                        Some(at) => Cell::Number(Cow::Owned(age(now - at))),
-                        None => Cell::Empty,
-                    },
-                ]
-            })
-            .offset(helm.table_offset)
-            .selection(move |position| helm.is_selected(position))
-            .id(table_id())
-            .sort(helm.sort)
-            .on_sort(move |column| Message::Helm(id, Event::Sort(column)))
-            .on_select(move |position| Message::Helm(id, Event::Select(position)))
-            .on_scroll(move |offset, _| Message::HelmScrolled(id, offset))
-            .view()
+            let grid = self.grids.get(crate::grid::GridId::HelmReleases);
+            grid.on(Table::new(t, grid.columns(), helm.len(), move |position| release_cells(helm, position, now)))
+                .offset(helm.table_offset)
+                .selection(move |position| helm.is_selected(position))
+                .id(table_id())
+                .sort(helm.sort)
+                .on_sort(move |column| Message::Helm(id, Event::Sort(column)))
+                .on_select(move |position| Message::Helm(id, Event::Select(position)))
+                .on_scroll(move |offset, _| Message::HelmScrolled(id, offset))
+                .view()
         } else if helm.total() > 0 {
             empty::empty(
                 t,
@@ -520,63 +561,27 @@ impl App {
         };
         // A narrow panel leaves the kind to the icon and its tooltip, and
         // the restarts to the lists; the OOM mark shows at any width.
-        let tier = usize::from(width >= RESTARTS_COLUMN_FROM) + usize::from(width >= KIND_COLUMN_FROM);
-        let columns: &'static [Column] = RESOURCE_COLUMNS[tier].get_or_init(|| resource_columns(tier));
-        let table = Table::new(t, columns, live.len(), move |position| {
-            let Some(line) = live.line(position) else { return Vec::new() };
-            let icon = match line.container {
-                Some(_) => Icon::by_name("container"),
-                None => crate::icons::icon_of(&line.kind, line.custom),
-            };
-            let badge = match line.oom {
-                0 => None,
-                _ if line.single => Some(Cow::Borrowed("OOM")),
-                count => Some(Cow::Owned(format!("{count} OOM"))),
-            };
-            let name = Cell::Tree(TreeCell {
-                flag: None,
-                depth: line.depth,
-                toggle: line.toggle,
-                icon,
-                kind: Cow::Borrowed(line.kind.as_str()),
-                label: Cow::Borrowed(line.name.as_str()),
-                badge,
-                status: None,
-                note: false,
-                aside: None,
-            });
-            let mut cells = vec![
-                name,
-                match &line.status {
-                    Some((level, word)) => Cell::Status(status_of(*level), Cow::Borrowed(word.as_str())),
-                    None => Cell::Secondary(Cow::Borrowed("Loading\u{2026}")),
-                },
-                line.ready.as_deref().map_or(Cell::Empty, |ready| Cell::Number(Cow::Borrowed(ready))),
-            ];
-            if tier >= 1 {
-                cells.push(line.restarts.map_or(Cell::Empty, |count| Cell::Number(Cow::Owned(count.to_string()))));
-            }
-            if tier >= 2 {
-                cells.push(Cell::Secondary(Cow::Borrowed(line.kind.as_str())));
-            }
-            cells
-        })
-        .offset(live.offset)
-        // A narrow panel shows fewer columns: the arrow only where the
-        // sorted one is among them.
-        .sort(live.sort.filter(|sort| sort.column < columns.len()))
-        .on_sort(move |column| Message::Helm(id, Event::SortResources(column)))
-        .dimmed(move |position| live.line(position).is_some_and(|line| line.missing))
-        .on_toggle(move |position| Message::Helm(id, Event::Toggle(position)))
-        .on_scroll(move |offset, _| Message::Helm(id, Event::Listed(offset)))
-        .on_select(move |position| match live.line(position) {
-            Some(line) => {
-                let (group, kind, key) = line.target.clone();
-                Message::Reveal(id, group, kind, key)
-            }
-            None => Message::Helm(id, Event::Listed(live.offset)),
-        })
-        .view();
+        let tier = resource_tier(width);
+        let grid = self.grids.get(crate::grid::GridId::HelmResources);
+        let columns = &grid.columns()[..RESOURCE_COLUMNS + tier];
+        let table = grid
+            .on(Table::new(t, columns, live.len(), move |position| resource_cells(live, position, tier)))
+            .offset(live.offset)
+            // A narrow panel shows fewer columns: the arrow only where the
+            // sorted one is among them.
+            .sort(live.sort.filter(|sort| sort.column < columns.len()))
+            .on_sort(move |column| Message::Helm(id, Event::SortResources(column)))
+            .dimmed(move |position| live.line(position).is_some_and(|line| line.missing))
+            .on_toggle(move |position| Message::Helm(id, Event::Toggle(position)))
+            .on_scroll(move |offset, _| Message::Helm(id, Event::Listed(offset)))
+            .on_select(move |position| match live.line(position) {
+                Some(line) => {
+                    let (group, kind, key) = line.target.clone();
+                    Message::Reveal(id, group, kind, key)
+                }
+                None => Message::Helm(id, Event::Listed(live.offset)),
+            })
+            .view();
         let note = widget::muted(t, "Live from the cluster. A row opens the list of its kind on that object.");
         column![
             container(note).padding(Padding { top: SPACE_3, bottom: SPACE_2, left: SPACE_4, right: SPACE_4 }),
@@ -631,25 +636,24 @@ impl App {
 const RESTARTS_COLUMN_FROM: f32 = 560.0;
 const KIND_COLUMN_FROM: f32 = 700.0;
 
-/// The columns of the Resources tab of a release: tier 0 for a narrow
-/// panel, 1 with the restarts, 2 with the kind too.
-pub(crate) fn resource_columns(tier: usize) -> Vec<Column> {
-    let mut columns = vec![
+/// The columns of the Resources tab of a release. A narrow panel shows
+/// the first [`RESOURCE_COLUMNS`] of them, a wider one the restarts
+/// too, and the widest the kind as well.
+pub(crate) fn resource_columns() -> Vec<Column> {
+    vec![
         Column::new("Name", ColumnWidth::Fill(2)).at_least(190.0),
         Column::new("Status", ColumnWidth::Fill(1)).at_least(120.0),
         Column::new("Ready", ColumnWidth::Fixed(52.0)).right(),
-    ];
-    if tier >= 1 {
-        columns.push(Column::new("Restarts", ColumnWidth::Fixed(72.0)).right());
-    }
-    if tier >= 2 {
-        columns.push(Column::new("Kind", ColumnWidth::Fixed(132.0)));
-    }
-    columns
+        Column::new("Restarts", ColumnWidth::Fixed(72.0)).right(),
+        Column::new("Kind", ColumnWidth::Fixed(132.0)),
+    ]
 }
 
-static RESOURCE_COLUMNS: [std::sync::OnceLock<Vec<Column>>; 3] =
-    [std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+/// How many columns the Resources tab shows in a narrow panel.
+pub(crate) const RESOURCE_COLUMNS: usize = 3;
 
-/// The columns of the release list, made once.
-static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
+/// How many columns the Resources tab shows in a panel `width` wide
+/// beyond those of a narrow one: the restarts, then the kind.
+pub(crate) fn resource_tier(width: f32) -> usize {
+    usize::from(width >= RESTARTS_COLUMN_FROM) + usize::from(width >= KIND_COLUMN_FROM)
+}

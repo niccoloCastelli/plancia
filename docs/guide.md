@@ -192,6 +192,12 @@ Every kind has a list that follows the cluster live.
   Escape gives up. The name stays first. The layout is kept for each
   kind; Reset columns, the last row of that button's list, brings back
   the columns as they come.
+- **The other tables** resize the same way, by the edge of a header and
+  with a double click to fit: Traffic paths, Helm, Argo CD, Access, the
+  automations, the port forwards, the files of a container and the
+  Clusters page. Their widths are kept for each table. In the files of a
+  container and the Resources tab of an Application the name takes what
+  is left, so an edge there resizes the column at its right.
 - **Select** with a press, Ctrl and Shift for several, Ctrl+A for all, or
   the arrow keys.
 - **Expand** a row with its chevron, or Right: a Deployment shows its

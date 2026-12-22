@@ -278,9 +278,12 @@ fn the_resources_of_a_release_show_how_they_stand_and_follow_the_cluster() {
     picture(&app, "helm-resources-open");
     shows(&app, &["web-1-a", "web-1-b", "OOM", "main"]);
     // A wider panel has room for the restarts, and wider still for the kind.
-    let titles = |tier| crate::helm_view::resource_columns(tier).into_iter().map(|c| c.title).collect::<Vec<_>>();
-    assert_eq!(titles(0), ["Name", "Status", "Ready"]);
-    assert_eq!(titles(2), ["Name", "Status", "Ready", "Restarts", "Kind"]);
+    let titles = |width: f32| {
+        let shown = crate::helm_view::RESOURCE_COLUMNS + crate::helm_view::resource_tier(width);
+        crate::helm_view::resource_columns().into_iter().take(shown).map(|c| c.title).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(400.0), ["Name", "Status", "Ready"]);
+    assert_eq!(titles(800.0), ["Name", "Status", "Ready", "Restarts", "Kind"]);
 
     // The cluster changes: the pod recovers, an object goes, one arrives.
     server.apply("pods", pod("web-1-b", true));

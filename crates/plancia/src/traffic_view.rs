@@ -22,9 +22,7 @@ use crate::icons::{icon_of, section_icon};
 use crate::section::Section;
 use crate::traffic::{Event, Line, Panel, Traffic, What};
 
-static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
-
-fn columns() -> Vec<Column> {
+pub(crate) fn columns() -> Vec<Column> {
     vec![
         // The name, its kind after it and, on a closed entry point,
         // the badge of what is wrong behind it.
@@ -61,7 +59,7 @@ fn line_icon(line: &Line) -> (Option<Icon>, Cow<'_, str>) {
     }
 }
 
-fn cells(line: &Line) -> Vec<Cell<'_>> {
+pub(crate) fn cells(line: &Line) -> Vec<Cell<'_>> {
     let (icon, kind) = line_icon(line);
     let name = Cell::Tree(TreeCell {
         depth: line.depth,
@@ -165,10 +163,13 @@ impl App {
         let body: Element<'a, Message> = if model.len() == 0 {
             self.traffic_empty(model)
         } else {
-            let columns: &'static [Column] = COLUMNS.get_or_init(columns);
+            let grid = self.grids.get(crate::grid::GridId::Traffic);
             let selected = model.selected_position();
             let ring = self.shows_ring(crate::keys::TABLE);
-            Table::new(t, columns, model.len(), move |position| model.line(position).map(cells).unwrap_or_default())
+            let rows = Table::new(t, grid.columns(), model.len(), move |position| {
+                model.line(position).map(cells).unwrap_or_default()
+            });
+            grid.on(rows)
                 .offset(model.offset)
                 .selected(selected)
                 .focused(ring)

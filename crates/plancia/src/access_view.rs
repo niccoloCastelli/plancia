@@ -20,9 +20,7 @@ use crate::app::{App, ClusterTab, Message};
 use crate::icons::{kind_icon, named, section_icon};
 use crate::section::Section;
 
-static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
-
-fn columns() -> Vec<Column> {
+pub(crate) fn columns() -> Vec<Column> {
     vec![
         // Verbs and risk keep what they need; the resource and, above
         // all, what grants it share the rest of the width. The names a
@@ -52,7 +50,7 @@ const ACCOUNT_NAME: f32 = 260.0;
 /// The width of the resource field of the question.
 const QUESTION_RESOURCE: f32 = 240.0;
 
-fn cells(line: &Line) -> Vec<Cell<'_>> {
+pub(crate) fn cells(line: &Line) -> Vec<Cell<'_>> {
     let (icon, kind) = match &line.kind {
         LineKind::Scope(Scope::Cluster) => (named("boxes"), "Cluster"),
         LineKind::Scope(Scope::Namespace(_)) => (kind_icon("Namespace"), "Namespace"),
@@ -395,12 +393,12 @@ impl App {
             let said = format!("Nothing {who} is granted matches \"{}\".", model.filter.trim());
             return empty::empty(t, Icon::Search, "No match", said, Some(clear));
         }
-        let columns: &'static [Column] = COLUMNS.get_or_init(columns);
+        let grid = self.grids.get(crate::grid::GridId::Access);
         let selected = model.selected_position();
         let ring = self.shows_ring(crate::keys::TABLE);
-        Table::new(t, columns, model.lines.len(), move |position| {
+        grid.on(Table::new(t, grid.columns(), model.lines.len(), move |position| {
             model.lines.get(position).map(cells).unwrap_or_default()
-        })
+        }))
         .selected(selected)
         .focused(ring)
         .ring(selected.filter(|_| ring))

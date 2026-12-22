@@ -13,6 +13,17 @@
   of an automation) Ctrl+C copies the selected text and lets the
   selection go; with nothing selected it stays the interrupt it is.
   Ctrl+Shift+C copies as before.
+- The columns of every table can be resized, not only those of the
+  resource lists: Traffic paths, the Helm releases, the Resources tab of
+  a release, the objects a Helm command is about and the charts found on
+  the install page, the Argo CD Applications and the Resources tab of an
+  Application, the Access view, the automations, the port forwards, the
+  files of a container and the Clusters page. Drag the edge of a column's
+  header, or double click it to fit the column to what it holds. A table
+  whose columns no longer fit scrolls sideways under its first column,
+  with the wheel (Shift held, or a sideways turn) or the bar along its
+  bottom; the smaller lists keep their columns inside them instead. The
+  widths are kept for each table, for every cluster.
 
 ## 1.3.0
 

@@ -512,6 +512,12 @@ pub struct Settings {
     /// cluster.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, ColumnSettings>,
+    /// The widths the user dragged the columns of the other tables to
+    /// (Helm, Argo CD, Traffic paths, the Clusters page and so on): by
+    /// the table's name, then by column title, in pixels. The same for
+    /// every cluster.
+    #[serde(rename = "table-widths", skip_serializing_if = "BTreeMap::is_empty")]
+    pub table_widths: BTreeMap<String, BTreeMap<String, u16>>,
     /// What is coloured in the lines of a log, in the order the rules
     /// are tried. The same for every log of every cluster.
     #[serde(rename = "log-highlights", skip_serializing_if = "Vec::is_empty")]
@@ -556,6 +562,7 @@ impl Default for Settings {
             port_forwards: Vec::new(),
             guards: Vec::new(),
             columns: BTreeMap::new(),
+            table_widths: BTreeMap::new(),
             log_highlights: Vec::new(),
             log_searches: Vec::new(),
             views: Vec::new(),
@@ -857,6 +864,20 @@ impl Settings {
             self.columns.remove(kind);
         } else {
             self.columns.insert(kind.to_string(), columns);
+        }
+        true
+    }
+
+    /// Remember the widths the columns of a table were dragged to; a
+    /// table with none is forgotten. Returns `false` if nothing changed.
+    pub fn set_table_widths(&mut self, table: &str, widths: BTreeMap<String, u16>) -> bool {
+        if self.table_widths.get(table).map_or(widths.is_empty(), |kept| *kept == widths) {
+            return false;
+        }
+        if widths.is_empty() {
+            self.table_widths.remove(table);
+        } else {
+            self.table_widths.insert(table.to_string(), widths);
         }
         true
     }
