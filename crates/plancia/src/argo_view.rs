@@ -762,8 +762,7 @@ impl App {
         ]
         .spacing(SPACE_1);
         if !diff.resources.is_empty() {
-            let legend = "After a minus, what the cluster has; after a plus, what a sync brings. F8 goes to the next \
-                          difference, Shift+F8 to the one before.";
+            let legend = "After a minus, what the cluster has; after a plus, what a sync brings.";
             top = top.push(text(legend).size(UI_SMALL).color(t.color(T::TextSecondary)));
         }
         if let Some(place) = place {
@@ -771,7 +770,9 @@ impl App {
         }
         // The lines are as wide as the longest of them, and at least as
         // the panel: they scroll sideways and do not break.
-        let room = width - 2.0 * SPACE_4 - 2.0 * DIFF_FRAME;
+        // A hair less than the room there is, so that lines that fit
+        // bring no scrollbar.
+        let room = (width - 2.0 * SPACE_4 - 2.0 * DIFF_FRAME).floor() - 1.0;
         let advance = MONO * 0.6;
         let line = move |mark: &'static str, content: &'a str, ground: Option<T>, wide: f32| -> Element<'a, Message> {
             let shown = row![
@@ -823,10 +824,15 @@ impl App {
                 )
                 .push(text(resource.change.words()).size(UI_SMALL).color(t.color(T::TextSecondary)))
                 .push(
-                    text(format!("+{} \u{2212}{}", resource.added, resource.removed))
-                        .size(MONO)
-                        .font(font::MONO)
-                        .color(t.color(T::TextSecondary)),
+                    // Only the sides that have lines: "+8", not "+8 -0".
+                    text(match (resource.added, resource.removed) {
+                        (added, 0) => format!("+{added}"),
+                        (0, removed) => format!("\u{2212}{removed}"),
+                        (added, removed) => format!("+{added} \u{2212}{removed}"),
+                    })
+                    .size(MONO)
+                    .font(font::MONO)
+                    .color(t.color(T::TextSecondary)),
                 )
                 .push(widget::icon_button(
                     t,

@@ -765,6 +765,11 @@ impl App {
             // A field without a label above it: the word is the checkbox's.
             let toggle = msg(ClusterMsg::Favourite(!favourite));
             fields.push(form::Field::bare(widget::checkbox(t, "Favourite", favourite, Some(toggle))).view(t));
+        }
+        let mut sections = vec![form::fields(fields)];
+        // Prometheus: where it is and how it is logged in to, a section
+        // like the ones after it.
+        if full {
             let found = match self.tabs.iter().find(|tab| tab.context == context).map(|tab| &tab.prometheus) {
                 Some(crate::app::Prometheus::Found(source)) => format!("In use: {}.", source.label()),
                 Some(crate::app::Prometheus::Missing) => {
@@ -776,7 +781,7 @@ impl App {
             let said = "Leave empty to look for it in the cluster. Or give an address, a Service as \
                         namespace/name:port, or off.";
             let mut where_it_is = form::Field::new(
-                "Prometheus",
+                "Where it is",
                 field(PROMETHEUS_ID, "looked for in the cluster", prometheus, ClusterMsg::Prometheus)
                     .width(Length::Fill),
             )
@@ -784,12 +789,12 @@ impl App {
             if !found.is_empty() {
                 where_it_is = where_it_is.note(text(found).size(UI).color(t.color(T::Text)));
             }
-            fields.push(where_it_is.view(t));
             // The login, for a Prometheus that wants one.
             let ids = LoginIds { username: USERNAME_ID, password: PASSWORD_ID, token: TOKEN_ID };
-            fields.extend(self.login_fields(login, ids, prometheus_edit, login_note(prometheus)));
+            let mut held = vec![where_it_is.view(t)];
+            held.extend(self.login_fields(login, ids, prometheus_edit, login_note(prometheus)));
+            sections.push(form::section(t, "Prometheus", held));
         }
-        let mut sections = vec![form::fields(fields)];
         // The login of Argo CD, in a cluster that has it (or had it when
         // the login was kept).
         let has_argo = self.tabs.iter().any(|tab| {
