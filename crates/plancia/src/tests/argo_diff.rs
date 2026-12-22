@@ -8,6 +8,9 @@
 use plancia_argocd::diff::{CONTEXT, compare, managed};
 use plancia_argocd::server::{Known, Login, Problem, Secret, Server};
 
+use iced::keyboard::key::Named;
+use iced::keyboard::{Key, Modifiers};
+
 use super::*;
 use crate::argo::{DiffAnswer, Event, Grouping, Tab};
 use crate::clusters::{ClusterMsg, LoginEdit, LoginKind};
@@ -28,6 +31,12 @@ fn answer() -> DiffAnswer {
         {"kind": "ConfigMap", "namespace": "shop", "name": "settings",
          "normalizedLiveState": state(json!({"kind": "ConfigMap", "data": {"mode": "fast"}})),
          "predictedLiveState": state(json!({"kind": "ConfigMap", "data": {"mode": "fast"}}))},
+        {"kind": "Service", "namespace": "shop", "name": "web", "normalizedLiveState": "null",
+         "predictedLiveState": state(json!({"kind": "Service", "metadata": {"name": "web"},
+             "spec": {"ports": [{"port": 80}], "selector": {"app": "web"}}}))},
+        {"kind": "ConfigMap", "namespace": "shop", "name": "leftover", "targetState": "null",
+         "liveState": state(json!({"kind": "ConfigMap", "metadata": {"name": "leftover", "uid": "u-9"},
+             "data": {"note": "a line that is a good deal longer than the side panel is wide, so that it has to be scrolled to sideways"}}))},
     ]});
     let server = Server { namespace: "argocd".into(), service: "argocd-server".into(), port: 443 };
     Ok((compare(&managed(&held), CONTEXT), server, Known::default()))
@@ -39,6 +48,27 @@ fn answered(app: &mut App, id: TabId, answer: DiffAnswer) {
     assert!(compared.reading, "a read is on its way");
     let request = compared.request();
     let _ = app.update(Message::Argo(id, Event::Compared(request, answer)));
+}
+
+/// Draw the screen in both themes into `target/snapshots/` for looking
+/// at, and leave the app in the dark one.
+fn both_themes(app: &mut App, name: &str) {
+    use crate::app::Appearance;
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    for (appearance, theme) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        let file = format!("argo-diff-{theme}-{name}");
+        for stale in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stale.file_name().to_string_lossy().starts_with(&format!("{file}-")) {
+                let _ = std::fs::remove_file(stale.path());
+            }
+        }
+        let mut ui = simulator(app);
+        let snapshot = ui.snapshot(&app.iced_theme()).expect("a picture of the screen");
+        assert!(snapshot.matches_image(dir.join(&file)).expect("the picture is written"));
+    }
 }
 
 fn opened(runtime: &Runtime, server: &FakeApiServer) -> (App, TabId) {
@@ -67,7 +97,7 @@ fn the_diff_tab_asks_for_a_login_and_then_shows_what_differs() {
     // the settings of the cluster.
     answered(&mut app, id, Err(Problem::LoginWanted));
     shows(&app, &["Argo CD asks for a login.", "Cluster settings"]);
-    picture(&app, "argo-diff-login");
+    both_themes(&mut app, "login");
     let context = fake_apiserver::CONTEXT.to_string();
     let cluster = |message: ClusterMsg| Message::Shell(Msg::Cluster(message));
     let _ = app.update(cluster(ClusterMsg::Edit(context.clone(), true)));
@@ -75,7 +105,7 @@ fn the_diff_tab_asks_for_a_login_and_then_shows_what_differs() {
     let _ = app.update(cluster(ClusterMsg::Argo(LoginEdit::Kind(LoginKind::Bearer))));
     let _ = app.update(cluster(ClusterMsg::Argo(LoginEdit::Token(Secret::new(" abc.def ")))));
     shows(&app, &["Token", crate::clusters::ARGO_LOGIN_HELP]);
-    picture(&app, "argo-diff-settings");
+    both_themes(&mut app, "settings");
     let saved = app.update(cluster(ClusterMsg::Save));
     let kept = app.logins.argocd_of(&server.kubeconfig(), &context);
     assert_eq!(kept, Login::Bearer { token: Secret::new("abc.def") });
@@ -92,10 +122,48 @@ fn the_diff_tab_asks_for_a_login_and_then_shows_what_differs() {
     answered(&mut app, id, answer());
     shows(
         &app,
-        &["1 of 2 resources differ.", "web", "Deployment in shop", "Differs", "  replicas: 2", "  replicas: 3"],
+        &["3 of 4 resources differ.", "web", "Deployment in shop", "Differs", "  replicas: 2", "  replicas: 3"],
     );
     hides(&app, &["settings", "Argo CD asks for a login."]);
-    picture(&app, "argo-diff-read");
+    // What is only in the cluster is said in a sentence, its lines
+    // folded away; what is only in the source shows what a sync brings.
+    shows(
+        &app,
+        &["leftover", "Not in the source", "Only in the cluster. A sync with pruning deletes it.", "  selector:"],
+    );
+    hides(&app, &["  note: a line", "uid: u-9"]);
+    let _ = app.update(Message::Argo(id, Event::FoldDiff(2)));
+    shows(&app, &["kind: ConfigMap"]);
+    hides(&app, &["Only in the cluster. A sync with pruning deletes it.", "uid: u-9"]);
+    let _ = app.update(Message::Argo(id, Event::FoldDiff(2)));
+
+    // F8 walks the differences, round and round, and Shift+F8 back.
+    let stops = argo(&app).compared().unwrap().stops();
+    assert_eq!(stops, [(0, Some(2)), (1, Some(0)), (2, None)]);
+    let at = |app: &App| argo(app).compared().unwrap().at;
+    let f8 = |app: &mut App, shift: bool| {
+        let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::empty() };
+        let _ = app.update(Message::Shell(Msg::Key(Key::Named(Named::F8), modifiers, false)));
+    };
+    f8(&mut app, false);
+    assert_eq!(at(&app), Some(0));
+    shows(&app, &["Difference 1 of 3"]);
+    f8(&mut app, false);
+    f8(&mut app, false);
+    assert_eq!(at(&app), Some(2));
+    f8(&mut app, false);
+    assert_eq!(at(&app), Some(0));
+    f8(&mut app, true);
+    assert_eq!(at(&app), Some(2));
+    // Further down the list is further down the tab.
+    let compared = argo(&app).compared().unwrap();
+    let offsets: Vec<f32> = stops.iter().map(|stop| crate::argo_view::diff_offset(compared, *stop)).collect();
+    assert!(offsets[0] < offsets[1] && offsets[1] < offsets[2], "{offsets:?}");
+    // The copy button of a resource says that it copied.
+    let _ = app.update(Message::Argo(id, Event::CopyDiff(0)));
+    shows_notice(&app, "Copied the diff of web");
+
+    both_themes(&mut app, "read");
 
     // The lines of a resource fold away and come back.
     let _ = app.update(Message::Argo(id, Event::FoldDiff(0)));
@@ -167,7 +235,7 @@ fn the_diff_is_read_on_a_read_only_cluster_too() {
     assert!(argo(&app).protect.read_only);
     let _ = app.update(Message::Argo(id, Event::Show(Tab::Diff)));
     answered(&mut app, id, answer());
-    shows(&app, &["1 of 2 resources differ.", "  replicas: 3"]);
+    shows(&app, &["3 of 4 resources differ.", "  replicas: 3"]);
     let _ = app.update(Message::Argo(id, Event::Compare));
     assert!(argo(&app).compared().unwrap().reading);
     // And where the server is not found, the tab says how it is looked for.

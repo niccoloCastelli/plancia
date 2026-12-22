@@ -7,9 +7,13 @@
   the cluster has after a minus and what a sync brings after a plus. A
   resource that is not in the cluster yet, or no longer in the source,
   says so. It is the comparison Argo CD itself makes, so it leaves out
-  what Argo CD was told to ignore and shows no value of a Secret. It is
-  read again when the Application changes, and it only reads, so it works
-  on a read-only cluster too.
+  what Argo CD was told to ignore and shows no value of a Secret. F8 and
+  Shift+F8 walk the differences, each resource's lines can be copied, and
+  long lines scroll sideways. It is read again when the Application
+  changes, and it only reads, so it works on a read-only cluster too.
+- The side panel of an Application marks the worse of its two states: one
+  that is healthy and out of sync is amber, as its row in the list is,
+  where it used to be green.
 - The diff comes from Argo CD's own API server, which Plancia finds in the
   cluster and reaches over one connection through the cluster, without
   opening a port on this computer. That server wants a login of an Argo CD

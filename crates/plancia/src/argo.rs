@@ -19,9 +19,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use plancia_argocd::diff::AppDiff;
+use plancia_argocd::diff::{AppDiff, Change, ResourceDiff};
 use plancia_argocd::server::{Known, Problem, Server};
 use plancia_argocd::{Application, Resource, SyncOptions};
+use plancia_core::diff::DiffLine;
 use plancia_core::{
     ApiCatalog, CellValue, DynamicObject, ObjKey, Query, ResourceKind, ResourceStore, Update, WatchHandle, WatchStatus,
     sort,
@@ -102,15 +103,53 @@ pub struct Compared {
     pub problem: Option<Problem>,
     /// A read is on its way.
     pub reading: bool,
-    /// The resources whose lines are folded away.
-    pub closed: BTreeSet<ResourceKey>,
+    /// The resources whose lines were folded away or brought out by
+    /// hand: `true` for open. The others are open, but for those that
+    /// are only in the cluster, whose lines say nothing a sentence does
+    /// not.
+    folds: BTreeMap<ResourceKey, bool>,
+    /// The difference F8 went to last, among [`Compared::stops`].
+    pub at: Option<usize>,
     /// The read whose answer is waited for.
     request: u64,
     /// How the Application stood when the read was asked for.
     mark: String,
 }
 
+/// A place F8 stops at: a resource of the diff, and the line a run of
+/// changed lines begins at; no line for a resource whose lines are
+/// folded away.
+pub type Stop = (usize, Option<usize>);
+
 impl Compared {
+    /// Whether the lines of a resource show.
+    pub fn is_open(&self, resource: &ResourceDiff) -> bool {
+        let key = (resource.group.clone(), resource.kind.clone(), resource.namespace.clone(), resource.name.clone());
+        self.folds.get(&key).copied().unwrap_or(resource.change != Change::Extra)
+    }
+
+    /// The differences from top to bottom: each run of changed lines of
+    /// a resource that is open, and each folded resource once.
+    pub fn stops(&self) -> Vec<Stop> {
+        let Some((diff, _)) = &self.diff else { return Vec::new() };
+        let mut stops = Vec::new();
+        for (index, resource) in diff.resources.iter().enumerate() {
+            if !self.is_open(resource) {
+                stops.push((index, None));
+                continue;
+            }
+            let mut inside = false;
+            for (line, change) in resource.lines.iter().enumerate() {
+                let changed = matches!(change, DiffLine::Added(_) | DiffLine::Removed(_));
+                if changed && !inside {
+                    stops.push((index, Some(line)));
+                }
+                inside = changed;
+            }
+        }
+        stops
+    }
+
     /// The number of the read whose answer is waited for, or was taken
     /// last.
     #[cfg(test)]
@@ -372,6 +411,10 @@ pub enum Event {
     Compared(u64, DiffAnswer),
     /// Fold the lines of a resource of the diff away, or bring them back.
     FoldDiff(usize),
+    /// Go to the next difference of the diff (`true`) or the one before.
+    Step(bool),
+    /// Copy the lines of a resource of the diff.
+    CopyDiff(usize),
     DismissToast(u64),
     HoverToast(u64, bool),
 }
@@ -389,6 +432,10 @@ pub enum Effect {
     },
     /// Several patches at once.
     Patches(Vec<Effect>),
+    /// Bring the difference the diff is at onto the screen.
+    ShowDifference,
+    /// Put a text on the clipboard.
+    Copy(String),
     /// Ask Argo CD's API server for the diff of an Application, with
     /// what earlier reads learned, and answer with [`Event::Compared`].
     Compare {
@@ -524,8 +571,9 @@ impl Argo {
         let request = self.next_request;
         self.next_request += 1;
         let kept = self.compared.take().filter(|compared| compared.key == key);
-        let (diff, closed) = kept.map(|compared| (compared.diff, compared.closed)).unwrap_or_default();
-        self.compared = Some(Compared { key: key.clone(), diff, problem: None, reading: true, closed, request, mark });
+        let (diff, folds) = kept.map(|compared| (compared.diff, compared.folds)).unwrap_or_default();
+        self.compared =
+            Some(Compared { key: key.clone(), diff, problem: None, reading: true, folds, at: None, request, mark });
         Effect::Compare { key, request, server: self.server.clone(), known: self.known.clone() }
     }
 
@@ -1071,13 +1119,15 @@ impl Argo {
                 compared.reading = false;
                 match answer {
                     Ok((diff, server, known)) => {
-                        // A resource that no longer differs is no longer folded.
+                        // What was folded by hand is forgotten with the
+                        // resources that no longer differ.
                         let differs: BTreeSet<ResourceKey> = diff
                             .resources
                             .iter()
                             .map(|r| (r.group.clone(), r.kind.clone(), r.namespace.clone(), r.name.clone()))
                             .collect();
-                        compared.closed.retain(|key| differs.contains(key));
+                        compared.folds.retain(|key, _| differs.contains(key));
+                        compared.at = None;
                         compared.diff = Some((diff, now));
                         compared.problem = None;
                         self.server = Some(server);
@@ -1101,10 +1151,34 @@ impl Argo {
                     && let Some((diff, _)) = &compared.diff
                     && let Some(r) = diff.resources.get(index)
                 {
+                    let open = compared.is_open(r);
                     let key = (r.group.clone(), r.kind.clone(), r.namespace.clone(), r.name.clone());
-                    if !compared.closed.remove(&key) {
-                        compared.closed.insert(key);
-                    }
+                    compared.folds.insert(key, !open);
+                    compared.at = None;
+                }
+            }
+            Event::Step(forward) => {
+                let shows = self.detail.as_ref().is_some_and(|detail| detail.tab == Tab::Diff);
+                let Some(compared) = self.compared.as_mut().filter(|_| shows) else { return Effect::None };
+                let count = compared.stops().len();
+                if count == 0 {
+                    return Effect::None;
+                }
+                // Round and round, as F8 does in the editor.
+                compared.at = Some(match (compared.at, forward) {
+                    (None, true) => 0,
+                    (None, false) => count - 1,
+                    (Some(at), true) => (at + 1) % count,
+                    (Some(at), false) => (at.min(count - 1) + count - 1) % count,
+                });
+                return Effect::ShowDifference;
+            }
+            Event::CopyDiff(index) => {
+                let resource = self.compared().and_then(|compared| compared.diff.as_ref()?.0.resources.get(index));
+                if let Some(resource) = resource {
+                    let text = plancia_argocd::diff::as_text(resource);
+                    self.toasts.push(toast::Kind::Success, format!("Copied the diff of {}", resource.name), now);
+                    return Effect::Copy(text);
                 }
             }
             Event::Pick(index) => {

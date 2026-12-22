@@ -2132,6 +2132,22 @@ impl App {
         match effect {
             Effect::None => Task::none(),
             Effect::Patches(effects) => Task::batch(effects.into_iter().map(|effect| self.run_argo(id, effect))),
+            Effect::Copy(text) => iced::clipboard::write(text),
+            Effect::ShowDifference => {
+                let compared = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.argo.as_ref()?.compared());
+                let stop =
+                    compared.and_then(|compared| compared.stops().get(compared.at?).copied().map(|s| (compared, s)));
+                match stop {
+                    Some((compared, stop)) => iced::widget::operation::scroll_to(
+                        crate::argo_view::diff_scroll_id(),
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: None,
+                            y: Some(crate::argo_view::diff_offset(compared, stop)),
+                        },
+                    ),
+                    None => Task::none(),
+                }
+            }
             Effect::Compare { key, request, server, known } => {
                 let done = move |answer| Message::Argo(id, Event::Compared(request, answer));
                 let tab = self.tabs.iter().find(|t| t.id == id);

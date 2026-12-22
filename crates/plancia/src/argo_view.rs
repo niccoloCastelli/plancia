@@ -74,6 +74,64 @@ const RESOURCE_SYNC: f32 = 104.0;
 const RESOURCE_HEALTH: f32 = 112.0;
 /// The most lines of one resource the Diff tab draws.
 const DIFF_LINES: usize = 400;
+/// The heights of the Diff tab's parts, which F8 scrolls by: a line of
+/// a diff, the line a resource stands on, and the gaps.
+const DIFF_LINE: f32 = 20.0;
+const DIFF_HEAD: f32 = ROW_HEIGHT - SPACE_1;
+const DIFF_GAP: f32 = SPACE_3;
+const DIFF_INNER_GAP: f32 = SPACE_1;
+/// The frame around the lines of a resource, and the room inside it.
+const DIFF_FRAME: f32 = 1.0;
+
+/// The scrollable of the Diff tab.
+pub(crate) fn diff_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("argo-diff")
+}
+
+/// How tall the part under a resource's line is: its lines in their
+/// frame and the note of what was left out, or the sentence that stands
+/// for them while they are folded away.
+fn diff_body_height(compared: &crate::argo::Compared, resource: &plancia_argocd::diff::ResourceDiff) -> f32 {
+    if !compared.is_open(resource) {
+        return DIFF_INNER_GAP + DIFF_LINE;
+    }
+    let shown = resource.lines.len().min(DIFF_LINES);
+    let more = if resource.lines.len() > DIFF_LINES { DIFF_INNER_GAP + DIFF_LINE } else { 0.0 };
+    DIFF_INNER_GAP + shown as f32 * DIFF_LINE + 2.0 * DIFF_FRAME + more
+}
+
+/// How far down the Diff tab's scrollable a stop of F8 is, with a line
+/// of what is above it kept in sight.
+pub(crate) fn diff_offset(compared: &crate::argo::Compared, (index, line): crate::argo::Stop) -> f32 {
+    let Some((diff, _)) = &compared.diff else { return 0.0 };
+    let above: f32 = diff.resources[..index.min(diff.resources.len())]
+        .iter()
+        .map(|resource| DIFF_HEAD + diff_body_height(compared, resource) + DIFF_GAP)
+        .sum();
+    match line {
+        None => above,
+        Some(line) => {
+            let inside = DIFF_HEAD + DIFF_INNER_GAP + DIFF_FRAME + line.min(DIFF_LINES) as f32 * DIFF_LINE;
+            (above + inside - DIFF_LINE).max(0.0)
+        }
+    }
+}
+
+/// The worse of an Application's two states, for the one mark its
+/// panel has: an Application that is healthy and out of sync is marked
+/// as out of sync, as its row in the list is.
+fn worse(sync: plancia_core::Level, health: plancia_core::Level) -> plancia_core::Level {
+    use plancia_core::Level;
+    let rank = |level: Level| match level {
+        Level::Error => 5,
+        Level::Warning => 4,
+        Level::Unknown => 3,
+        Level::Progress => 2,
+        Level::Ok => 1,
+        _ => 0,
+    };
+    if rank(sync) > rank(health) { sync } else { health }
+}
 
 impl App {
     /// Where an Application of a tab deploys to. The cluster Argo CD runs
@@ -377,7 +435,7 @@ impl App {
         let content: Element<'a, Message> = match panel.tab {
             Tab::Summary => self.argo_summary(id, app),
             Tab::Resources => self.argo_resources(id, argo, panel, app),
-            Tab::Diff => self.argo_diff(id, argo, app),
+            Tab::Diff => self.argo_diff(id, argo, width),
             Tab::History => self.argo_history(id, argo, panel, app),
         };
         let meta = detail::meta_line(
@@ -385,7 +443,10 @@ impl App {
             Icon::by_name("refresh-ccw-dot"),
             "Application",
             Some(app.namespace.clone()),
-            Some((status_of(health_level(&app.health)), format!("{}, {}", app.sync, app.health))),
+            Some((
+                status_of(worse(sync_level(&app.sync), health_level(&app.health))),
+                format!("{}, {}", app.sync, app.health),
+            )),
         );
         detail::side_panel(t, app.name.clone(), meta, width, send(Event::Close), column![head, content])
     }
@@ -587,9 +648,9 @@ impl App {
 
     /// What Argo CD wants of each resource of the Application beside what
     /// the cluster has: the resources that differ, each with its lines.
-    fn argo_diff<'a>(&'a self, id: TabId, argo: &'a Argo, app: &'a Application) -> Element<'a, Message> {
-        use plancia_argocd::diff::Change;
+    fn argo_diff<'a>(&'a self, id: TabId, argo: &'a Argo, width: f32) -> Element<'a, Message> {
         use plancia_argocd::server::Problem;
+        use plancia_core::diff::DiffLine;
         let t = self.theme();
         let send = move |event| Message::Argo(id, event);
         let padded = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -685,16 +746,15 @@ impl App {
             seconds if seconds < 5 => "read just now".to_string(),
             seconds => format!("read {} ago", age(seconds)),
         };
-        let reload: Element<'a, Message> = if compared.reading {
-            widget::icon(t, Icon::LoaderCircle, ICON_SM, T::TextSecondary)
-        } else {
-            widget::icon_button(t, Icon::RotateCw, "Read the diff again", Some(send(Event::Compare)))
-        };
+        // Where F8 is, once it was pressed.
+        let stops = compared.stops();
+        let place =
+            compared.at.filter(|at| *at < stops.len()).map(|at| format!("Difference {} of {}", at + 1, stops.len()));
         let mut top = column![
             row![
                 text(said).size(UI).color(t.color(T::Text)).width(Length::Fill),
                 text(when).size(UI_SMALL).color(t.color(T::TextSecondary)),
-                reload,
+                action(t, "Read again", Btn::Ghost, compared.reading, Some(send(Event::Compare))),
             ]
             .spacing(SPACE_2)
             .align_y(Alignment::Center)
@@ -702,61 +762,60 @@ impl App {
         ]
         .spacing(SPACE_1);
         if !diff.resources.is_empty() {
-            top = top.push(
-                text("After a minus, what the cluster has; after a plus, what a sync brings.")
-                    .size(UI_SMALL)
-                    .color(t.color(T::TextSecondary)),
-            );
+            let legend = "After a minus, what the cluster has; after a plus, what a sync brings. F8 goes to the next \
+                          difference, Shift+F8 to the one before.";
+            top = top.push(text(legend).size(UI_SMALL).color(t.color(T::TextSecondary)));
         }
-        // Each resource under a line of its own, which folds its lines away.
-        let place = self.argo_place(id, app);
-        let there = match &place {
-            Place::Here => Some(id),
-            Place::Tab(there, _) => Some(*there),
-            Place::Elsewhere => None,
+        if let Some(place) = place {
+            top = top.push(text(place).size(UI_SMALL).color(t.color(T::TextSecondary)));
+        }
+        // The lines are as wide as the longest of them, and at least as
+        // the panel: they scroll sideways and do not break.
+        let room = width - 2.0 * SPACE_4 - 2.0 * DIFF_FRAME;
+        let advance = MONO * 0.6;
+        let line = move |mark: &'static str, content: &'a str, ground: Option<T>, wide: f32| -> Element<'a, Message> {
+            let shown = row![
+                text(mark).size(MONO).font(font::MONO).color(t.color(T::TextSecondary)).width(14),
+                text(content).size(MONO).font(font::MONO).color(t.color(T::Text)).wrapping(Wrapping::None),
+            ]
+            .align_y(Alignment::Center);
+            container(shown)
+                .width(wide)
+                .height(DIFF_LINE)
+                .padding(Padding::from([0.0, SPACE_2]))
+                .style(move |_| container::Style {
+                    background: ground.map(|token| t.color(token).into()),
+                    ..container::Style::default()
+                })
+                .into()
         };
-        let mut blocks = column![].spacing(SPACE_3);
+        // Each resource under a line of its own, which folds its lines away.
+        let mut blocks = column![].spacing(DIFF_GAP);
         for (index, resource) in diff.resources.iter().enumerate() {
-            let key =
-                (resource.group.clone(), resource.kind.clone(), resource.namespace.clone(), resource.name.clone());
-            let open = !compared.closed.contains(&key);
+            let open = compared.is_open(resource);
             let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-            let fold = button(widget::icon(t, chevron, ICON_SM, T::TextSecondary))
-                .padding(2)
-                .style(style::link(t))
-                .on_press(send(Event::FoldDiff(index)));
-            let mut line = row![fold].spacing(SPACE_2).align_y(Alignment::Center);
+            let tip = if open { "Fold the lines away" } else { "Show the lines" };
+            let fold = widget::icon_button(t, chevron, tip, Some(send(Event::FoldDiff(index))));
+            let mut head = row![fold].spacing(SPACE_2).align_y(Alignment::Center);
             if let Some(icon) = crate::icons::icon_of(&resource.kind, false) {
-                line = line.push(plancia_ui::tip::tip(
+                head = head.push(plancia_ui::tip::tip(
                     t,
                     widget::icon(t, icon, ICON_MD, T::TextSecondary),
                     resource.kind.clone(),
                 ));
             }
-            // In a cluster that is open the name leads to the object,
-            // unless it is not there.
-            let label = text(resource.name.clone()).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None);
-            let name: Element<'a, Message> = match there.filter(|_| resource.change != Change::Missing) {
-                Some(there) => {
-                    let namespace = resource
-                        .namespace
-                        .clone()
-                        .or(Some(app.destination_namespace.clone()).filter(|n| !n.is_empty()));
-                    let key = plancia_core::ObjKey::new(namespace.as_deref(), &resource.name);
-                    button(label)
-                        .padding(0)
-                        .style(style::link(t))
-                        .on_press(Message::Reveal(there, resource.group.clone(), resource.kind.clone(), key))
-                        .into()
-                }
-                None => label.color(t.color(T::Text)).into(),
-            };
             let kind = match resource.namespace.as_deref() {
                 Some(namespace) => format!("{} in {namespace}", resource.kind),
                 None => resource.kind.clone(),
             };
-            line = line
-                .push(name)
+            head = head
+                .push(
+                    text(resource.name.clone())
+                        .size(UI)
+                        .font(font::UI_MEDIUM)
+                        .color(t.color(T::Text))
+                        .wrapping(Wrapping::None),
+                )
                 .push(
                     container(text(kind).size(UI_SMALL).color(t.color(T::TextSecondary)).wrapping(Wrapping::None))
                         .width(Length::Fill)
@@ -768,20 +827,71 @@ impl App {
                         .size(MONO)
                         .font(font::MONO)
                         .color(t.color(T::TextSecondary)),
-                );
-            let mut block = column![line.height(ROW_HEIGHT - SPACE_1)].spacing(SPACE_1);
+                )
+                .push(widget::icon_button(
+                    t,
+                    Icon::Copy,
+                    format!("Copy the diff of {}", resource.name),
+                    Some(send(Event::CopyDiff(index))),
+                ));
+            let mut block = column![head.height(DIFF_HEAD)].spacing(DIFF_INNER_GAP);
             if open {
                 // A resource of thousands of lines shows its first ones.
                 let shown = &resource.lines[..resource.lines.len().min(DIFF_LINES)];
-                let lines = container(self.diff_view(shown)).width(Length::Fill).style(move |_| container::Style {
-                    border: iced::Border { color: t.color(T::Border), width: 1.0, radius: RADIUS_SM.into() },
-                    ..container::Style::default()
-                });
-                block = block.push(lines);
+                let longest = shown
+                    .iter()
+                    .map(|line| match line {
+                        DiffLine::Same(text) | DiffLine::Removed(text) | DiffLine::Added(text) => text.chars().count(),
+                        DiffLine::Skipped(_) => 0,
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let wide = (longest as f32 * advance + 14.0 + 2.0 * SPACE_2).ceil().max(room);
+                let lines = column(shown.iter().map(|change| match change {
+                    DiffLine::Same(content) => line(" ", content, None, wide),
+                    DiffLine::Removed(content) => line("-", content, Some(T::DangerSoft), wide),
+                    DiffLine::Added(content) => line("+", content, Some(T::SuccessSoft), wide),
+                    // What was left out is said, not offered: nothing opens it.
+                    DiffLine::Skipped(count) => {
+                        let said =
+                            if *count == 1 { "1 line the same".to_string() } else { format!("{count} lines the same") };
+                        container(text(said).size(UI_SMALL).color(t.color(T::TextMuted)))
+                            .width(wide)
+                            .height(DIFF_LINE)
+                            .align_y(Alignment::Center)
+                            .padding(Padding::from([0.0, SPACE_2 + 14.0]))
+                            .style(move |_| container::Style {
+                                background: Some(t.color(T::BgSubtle).into()),
+                                ..container::Style::default()
+                            })
+                            .into()
+                    }
+                }));
+                // One frame for every resource; the grounds of the
+                // lines stay inside it.
+                let sideways = scrollable(lines).direction(plancia_ui::scroll::horizontal()).style(style::scroll(t));
+                let framed =
+                    container(sideways).width(Length::Fill).padding(DIFF_FRAME).style(move |_| container::Style {
+                        border: iced::Border { color: t.color(T::Border), width: DIFF_FRAME, radius: RADIUS_SM.into() },
+                        ..container::Style::default()
+                    });
+                block = block.push(framed);
                 if resource.lines.len() > DIFF_LINES {
                     let more = resource.lines.len() - DIFF_LINES;
-                    block = block.push(widget::muted(t, format!("And {more} more lines, not shown.")));
+                    block = block.push(
+                        container(widget::muted(t, format!("And {more} more lines, not shown.")))
+                            .height(DIFF_LINE)
+                            .align_y(Alignment::Center),
+                    );
                 }
+            } else {
+                // In place of the lines: what a sync does about it.
+                block = block.push(
+                    container(text(resource.change.sentence()).size(UI_SMALL).color(t.color(T::TextSecondary)))
+                        .height(DIFF_LINE)
+                        .align_y(Alignment::Center)
+                        .padding(Padding { left: SPACE_5 + SPACE_2, ..Padding::ZERO }),
+                );
             }
             blocks = blocks.push(block);
         }
@@ -789,9 +899,10 @@ impl App {
             container(top).padding(Padding { top: SPACE_3, bottom: SPACE_2, left: SPACE_4, right: SPACE_4 }),
             scrollable(
                 container(blocks)
-                    .padding(Padding { top: SPACE_1, bottom: SPACE_4, left: SPACE_4, right: SPACE_4 })
+                    .padding(Padding { top: 0.0, bottom: SPACE_4, left: SPACE_4, right: SPACE_4 })
                     .width(Length::Fill),
             )
+            .id(diff_scroll_id())
             .direction(plancia_ui::scroll::vertical())
             .height(Length::Fill)
             .style(style::scroll(t)),

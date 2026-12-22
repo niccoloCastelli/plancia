@@ -139,7 +139,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     reserved(
         Command::EditorProblem,
         "F8",
-        "In the YAML editor: go to the next problem (Shift+F8 the previous). Tab indents there; Escape gives the keyboard back",
+        "In the YAML editor: go to the next problem (Shift+F8 the previous); in the Diff tab of an Argo CD Application, to the next difference. Tab indents in the editor; Escape gives the keyboard back",
     ),
     // Cmd+H hides the application on macOS.
     Shortcut {

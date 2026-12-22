@@ -480,12 +480,15 @@ The **Diff** tab of an Application shows what a sync would change: every
 resource that is not as Argo CD wants it, with its lines. After a minus is
 what the cluster has, after a plus what a sync brings. A resource that is
 not in the cluster yet reads "Not in the cluster", one that is no longer
-in the source "Not in the source". A press on the arrow before a resource
-folds its lines away, and its name opens it in its list. The diff is the
-comparison Argo CD makes itself: what Argo CD was told to ignore is not in
-it, and the values of a Secret are replaced by marks. It is read again
-when the Application changes, and the button with the turning arrow reads
-it at once.
+in the source "Not in the source"; that one is shown folded, with a
+sentence in place of its lines, since a sync with pruning deletes all of
+it. A press on the arrow before a resource folds its lines away or brings
+them back, and the button at the end of its line copies them. Long lines
+do not break: each block scrolls sideways. **F8** goes to the next
+difference and **Shift+F8** to the one before. The diff is the comparison
+Argo CD makes itself: what Argo CD was told to ignore is not in it, and
+the values of a Secret are replaced by marks. It is read again when the
+Application changes, and **Read again** reads it at once.
 
 This is the one thing that cluster access alone does not give: the diff
 is read from Argo CD's own API server, and that server wants a login of

@@ -42,6 +42,16 @@ pub enum Change {
 }
 
 impl Change {
+    /// What a sync does about it, for the resources whose lines add
+    /// nothing to that.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Change::Changed => "In the cluster and in the source, and not the same.",
+            Change::Missing => "Only in the source. A sync creates it.",
+            Change::Extra => "Only in the cluster. A sync with pruning deletes it.",
+        }
+    }
+
     /// In a few words, beside the name of the resource.
     pub fn words(self) -> &'static str {
         match self {
@@ -111,6 +121,44 @@ pub fn managed(answer: &Value) -> Vec<Managed> {
         .collect()
 }
 
+/// The lines of a resource as text, for the clipboard: its kind and
+/// name, then each line after a space, a minus or a plus.
+pub fn as_text(resource: &ResourceDiff) -> String {
+    let place = match &resource.namespace {
+        Some(namespace) => format!("{namespace}/{}", resource.name),
+        None => resource.name.clone(),
+    };
+    let mut text = format!("# {} {place}: {}\n", resource.kind, resource.change.words().to_lowercase());
+    for line in &resource.lines {
+        let (mark, content) = match line {
+            DiffLine::Same(content) => (' ', content.as_str()),
+            DiffLine::Removed(content) => ('-', content.as_str()),
+            DiffLine::Added(content) => ('+', content.as_str()),
+            DiffLine::Skipped(count) => {
+                text.push_str(&format!("@@ {count} {} the same @@\n", if *count == 1 { "line" } else { "lines" }));
+                continue;
+            }
+        };
+        text.push(mark);
+        text.push_str(content);
+        text.push('\n');
+    }
+    text
+}
+
+/// What the API server writes into an object by itself and says
+/// nothing of what it is: left out of a resource that has only one
+/// side, where every line would count as a difference.
+const SERVER_SET: [&str; 4] = ["uid", "resourceVersion", "creationTimestamp", "generation"];
+
+fn one_sided(state: &Value) -> Value {
+    let mut state = state.clone();
+    if let Some(Value::Object(metadata)) = state.get_mut("metadata") {
+        metadata.retain(|field, _| !SERVER_SET.contains(&field.as_str()));
+    }
+    state
+}
+
 fn yaml(state: Option<&Value>) -> String {
     match state {
         None => String::new(),
@@ -131,7 +179,11 @@ pub fn compare(managed: &[Managed], context: usize) -> AppDiff {
                 (Some(_), None) => Change::Extra,
                 (None, None) => return None,
             };
-            let lines = diff(&yaml(resource.live.as_ref()), &yaml(resource.wanted.as_ref()), context);
+            let (live, wanted) = match change {
+                Change::Changed => (resource.live.clone(), resource.wanted.clone()),
+                _ => (resource.live.as_ref().map(one_sided), resource.wanted.as_ref().map(one_sided)),
+            };
+            let lines = diff(&yaml(live.as_ref()), &yaml(wanted.as_ref()), context);
             if lines.is_empty() {
                 return None;
             }
@@ -171,7 +223,8 @@ mod tests {
              "predictedLiveState": state(json!({"kind": "ConfigMap", "data": {"a": "1"}}))},
             {"kind": "ConfigMap", "namespace": "shop", "name": "old",
              "liveState": state(json!({"kind": "ConfigMap", "data": {"b": "2"},
-                 "metadata": {"name": "old", "managedFields": [{"manager": "kubectl"}]}})), "targetState": "null"},
+                 "metadata": {"name": "old", "uid": "u-1", "resourceVersion": "7",
+                     "managedFields": [{"manager": "kubectl"}]}})), "targetState": "null"},
             {"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate", "hook": true,
              "predictedLiveState": state(json!({"kind": "Job"}))},
             {"kind": "Namespace", "name": "shop"},
@@ -222,7 +275,13 @@ mod tests {
         // source all goes.
         assert_eq!((diff.resources[1].added, diff.resources[1].removed), (3, 0));
         assert_eq!((diff.resources[2].added, diff.resources[2].removed), (0, 5));
-        assert!(!format!("{:?}", diff.resources[2].lines).contains("managedFields"));
+        let old = format!("{:?}", diff.resources[2].lines);
+        assert!(!old.contains("managedFields") && !old.contains("uid") && !old.contains("resourceVersion"));
+        assert_eq!(
+            as_text(web),
+            "# Deployment shop/web: differs\n@@ 1 line the same @@\n spec:\n-  replicas: 2\n+  replicas: 3\n   paused: false\n"
+        );
+        assert_eq!(Change::Extra.sentence(), "Only in the cluster. A sync with pruning deletes it.");
         assert_eq!(Change::Missing.words(), "Not in the cluster");
     }
 }

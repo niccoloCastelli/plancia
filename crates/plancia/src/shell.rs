@@ -1303,6 +1303,16 @@ impl App {
         if let Some(task) = self.key_in_dialog(&key, captured) {
             return task;
         }
+        // The Diff tab of an Argo CD Application: F8 goes to the next
+        // difference and Shift+F8 to the one before, as in the editor.
+        if !captured
+            && key == Key::Named(Named::F8)
+            && let Some(tab) = self.active_tab().filter(|tab| tab.section == Section::ArgoCd)
+            && tab.argo.as_ref().is_some_and(|argo| argo.compared().is_some())
+        {
+            let step = crate::argo::Event::Step(!modifiers.shift());
+            return self.run_from_keyboard(Message::Argo(tab.id, step));
+        }
         // A log in front of the dock, with the keyboard: Ctrl+C (also with
         // Shift, as in a terminal) copies what is selected in it, Ctrl+A
         // selects all of it. A text field that took the key keeps it.
