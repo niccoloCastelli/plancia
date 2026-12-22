@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
 - Text can be copied from the terminal of an automation's run: a right
   click opens the menu a shell has (Copy, Paste, Select all, Clear).
