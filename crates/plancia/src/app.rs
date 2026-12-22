@@ -549,6 +549,13 @@ pub fn log_id() -> Id {
     Id::new("dock-log")
 }
 
+/// The view of what a command wrote, as text that is only read: the
+/// record of an automation's run, what Helm said. One is on screen at a
+/// time.
+pub fn output_id() -> Id {
+    Id::new("command-output")
+}
+
 /// The store's batches as messages: at most one every 100 ms per cluster.
 fn feed(feed: &Feed) -> impl Stream<Item = Message> + use<> {
     let (tab, connection) = (feed.tab, feed.connection);
@@ -1419,6 +1426,10 @@ impl App {
                     Effect::Copy(text) => iced::clipboard::write(text),
                     Effect::ReadClipboard => iced::clipboard::read()
                         .map(move |text| Message::Automations(id, crate::automations::Event::Pasted(text))),
+                    // The text goes to the terminal of the run as a paste.
+                    Effect::ReadClipboardFor(run) => iced::clipboard::read()
+                        .map(move |text| Message::Automations(id, crate::automations::Event::TermPasted(run, text))),
+                    Effect::ScrollOutput(y) => operation::scroll_by(output_id(), AbsoluteOffset { x: 0.0, y }),
                     Effect::FocusEditor => operation::focus(plancia_ui::code::EDITOR_ID),
                     Effect::Editor(effect) => {
                         tab.automations.editor.as_ref().map_or_else(Task::none, |editor| editor.code.task(effect))
@@ -1452,6 +1463,9 @@ impl App {
                     crate::helm::Effect::Copy(text) => iced::clipboard::write(text),
                     crate::helm::Effect::Scroll(y) => {
                         operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y })
+                    }
+                    crate::helm::Effect::ScrollRun(y) => {
+                        operation::scroll_by(output_id(), AbsoluteOffset { x: 0.0, y })
                     }
                     crate::helm::Effect::Editor(effect) => match &helm.plan {
                         Some(plan) => plan.values.task(effect),
@@ -1594,10 +1608,16 @@ impl App {
                 // The right button in a shell of the dock opens its menu
                 // at the pointer; the press gave the shell the keyboard.
                 if let iced_term::Event::ContextMenu(terminal, at) = &event {
-                    let shell = self.tabs.iter().find(|t| t.id == id).and_then(|tab| tab.dock.shell_of(*terminal));
-                    return match shell {
-                        Some(dock) => self.update_dock(id, crate::dock::Event::Menu(dock, *at, false)),
-                        None => Task::none(),
+                    let tab = self.tabs.iter().find(|t| t.id == id);
+                    let shell = tab.and_then(|tab| tab.dock.shell_of(*terminal));
+                    // The terminal of an automation's run has the same menu.
+                    let run = tab.and_then(|tab| tab.automations.run_of_terminal(*terminal));
+                    return match (shell, run) {
+                        (Some(dock), _) => self.update_dock(id, crate::dock::Event::Menu(dock, *at, false)),
+                        (None, Some(run)) => {
+                            self.update(Message::Automations(id, crate::automations::Event::TermMenu(run, *at)))
+                        }
+                        (None, None) => Task::none(),
                     };
                 }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {

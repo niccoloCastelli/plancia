@@ -54,6 +54,7 @@ pub mod log;
 pub mod measure;
 pub mod menu;
 pub mod nav;
+pub mod output;
 pub mod palette;
 pub mod picker;
 pub mod scroll;

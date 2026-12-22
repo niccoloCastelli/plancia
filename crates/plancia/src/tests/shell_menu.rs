@@ -7,6 +7,10 @@
 //!
 //! A log has the same menu with the two rows that mean something there:
 //! Copy, for what is selected, and Select all.
+//!
+//! So has what a past run of an automation wrote (and what Helm said,
+//! tested with Helm); the terminal of a run that goes on has the menu of
+//! a shell.
 
 use iced::Point;
 use iced::keyboard::key::Named;
@@ -293,4 +297,80 @@ fn the_right_button_in_a_log_opens_copy_and_select_all() {
         assert_eq!(app.tabs[0].dock.update(Event::Run(1, command), "fake"), Effect::None);
     }
     assert_eq!(front_log(&app, id).selected_text().as_deref(), Some(whole.as_str()));
+}
+
+/// What a run of an automation wrote, once it has ended, is text that
+/// can be selected: a right click opens Copy and Select all.
+#[test]
+fn what_a_past_run_wrote_is_selected_and_copied_from_its_menu() {
+    use crate::automations::{Effect as Did, Event as Automation, Shown};
+    use plancia_ui::output::{Command as Row, Event as Output};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(small_cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let dir = tempfile::tempdir().unwrap();
+    with_automations(&mut app, id, dir.path(), &[("environment.yaml", ENVIRONMENT)]);
+    let send = |app: &mut App, event| drop(app.update(Message::Automations(id, event)));
+    fn output(app: &App) -> &plancia_ui::output::Output {
+        &app.tabs[0].automations.output
+    }
+    let at = Point::new(48.0, 16.0);
+
+    send(&mut app, Automation::RunOn("Environment".into(), vec![stock_pod("coredns-ccb96694c-x7k2p")]));
+    // While it runs: a test starts no terminal, so there is none to open
+    // a menu on, and the rows are those of a shell that never started.
+    let run = app.tabs[0].automations.live().expect("the run").id;
+    send(&mut app, Automation::TermMenu(run, at));
+    assert!(app.tabs[0].automations.menu.is_none());
+    let rows = app.tabs[0].automations.term_menu_items();
+    assert_eq!(rows.iter().filter_map(|row| row.label()).collect::<Vec<_>>(), ROWS);
+    assert!(!rows[0].is_enabled() && !rows[1].is_enabled());
+
+    end_run(&mut app, id, "Pod kube-system/coredns-ccb96694c-x7k2p", 0, "HOME=/root\nPATH=/usr/bin\tx\n");
+    let _ = app.update(Message::Tick);
+    let _ = app.update(Message::Tick);
+    assert!(matches!(app.tabs[0].automations.shown, Some(Shown::Past(_))));
+    // (A tab is the blanks up to its stop, so that columns stay in line
+    // on the page and where the text is pasted.)
+    assert_eq!(output(&app).text(), "HOME=/root\nPATH=/usr/bin   x");
+    assert!(has(&app, plancia_ui::output::TEXT_ID));
+    hides(&app, &["Select all"]);
+
+    // The right button: Copy is off while nothing is selected.
+    send(&mut app, Automation::Output(Output::Menu(at)));
+    shows(&app, &["Copy", "Select all", log_copy_keys(), log_select_keys()]);
+    hides(&app, &["Paste", "Clear"]);
+    assert!(!output(&app).items()[0].is_enabled());
+    // Select all from the menu, then Copy: the lines, each on its own.
+    drive(&mut app, |ui| ui.click("Select all").map(drop));
+    assert!(output(&app).menu.is_none());
+    assert_eq!(output(&app).selection().as_deref(), Some("HOME=/root\nPATH=/usr/bin   x"));
+    send(&mut app, Automation::Output(Output::Menu(at)));
+    let copied = app.tabs[0].automations.update(Automation::Output(Output::Run(Row::Copy)), 0);
+    assert_eq!(copied, Did::Copy("HOME=/root\nPATH=/usr/bin   x".into()));
+    shows(&app, &["Copied"]);
+
+    // The keys are the menu's while it is open: Down and Enter run a
+    // row, Escape closes it; the selection under it stays.
+    send(&mut app, Automation::Output(Output::Menu(at)));
+    key(&mut app, Named::ArrowDown);
+    assert_eq!(output(&app).menu.and_then(|menu| menu.highlighted), Some(0), "Copy, now that text is selected");
+    let caret = iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::Down);
+    send(&mut app, Automation::Output(Output::Text(caret)));
+    assert!(output(&app).selection().is_some(), "an arrow under the menu moves nothing in the text");
+    key(&mut app, Named::Escape);
+    assert!(output(&app).menu.is_none() && output(&app).selection().is_some());
+    // The same record read again (the history is read on a timer) keeps
+    // what is selected.
+    let _ = app.update(Message::Tick);
+    assert!(output(&app).selection().is_some());
+
+    for (appearance, theme) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+        while app.appearance != appearance {
+            let _ = app.update(Message::CycleAppearance);
+        }
+        send(&mut app, Automation::Output(Output::Menu(at)));
+        picture(&app, &format!("output-menu-{theme}"));
+        send(&mut app, Automation::Output(Output::CloseMenu));
+    }
 }

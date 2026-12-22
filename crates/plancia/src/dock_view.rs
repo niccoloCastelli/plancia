@@ -4,7 +4,7 @@
 //! them.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, responsive, row, scrollable, stack, text, text_input};
+use iced::widget::{Space, button, column, container, responsive, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Element, Length, Padding};
 use plancia_ui::dock::Mode;
 use plancia_ui::menu::{self, MenuItem};
@@ -197,14 +197,7 @@ impl App {
             .into_iter()
             .map(|item| item.with_message(|command| Message::Dock(id, Event::Run(dock, command))))
             .collect();
-        let close = Message::Dock(id, Event::CloseMenu);
-        let layer = responsive(move |area| {
-            let size = iced::Size::new(MENU_WIDTH, menu::height(&items));
-            let place = menu::place(at, size, area);
-            menu::at(place, menu::menu(t, items.clone(), highlighted), close.clone())
-        });
-        // The layer has the whole room of the body, whatever is in it.
-        stack![container(body).width(Length::Fill).height(Length::Fill), layer].into()
+        menu::over(t, body, at, highlighted, items, Message::Dock(id, Event::CloseMenu))
     }
 
     /// A log: its controls, what is wrong if something is, the lines with

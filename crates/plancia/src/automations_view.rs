@@ -457,9 +457,26 @@ impl App {
                 (!run.ended).then(|| send(Event::Stop(run.id))),
             );
             let buttons = row![stop, again].spacing(SPACE_2).into();
+            // While its menu is open the terminal takes no keys: the
+            // arrows and Enter are the menu's.
+            let menu = model.menu.as_ref().filter(|menu| menu.tab == run.id);
             let body: Element<'a, Message> = match &run.terminal {
                 Some(terminal) => {
-                    iced_term::TerminalView::show(&terminal.term).map(move |event| Message::Term(id, event))
+                    let shown = iced_term::TerminalView::show_with(&terminal.term, menu.is_some())
+                        .map(move |event| Message::Term(id, event));
+                    match menu {
+                        Some(menu) => {
+                            let run = run.id;
+                            let items = model
+                                .term_menu_items()
+                                .into_iter()
+                                .map(|item| item.with_message(|command| send(Event::Term(run, command))))
+                                .collect();
+                            let close = send(Event::CloseTermMenu);
+                            plancia_ui::menu::over(t, shown, menu.at, menu.highlighted, items, close)
+                        }
+                        None => shown,
+                    }
                 }
                 // Without its terminal a run was stopped: what it recorded
                 // follows while it is stopping, and takes this place.
@@ -521,12 +538,11 @@ impl App {
                 "Nothing was recorded of what it wrote. An interactive local command keeps the terminal to itself.",
             )
         } else {
-            scrollable(container(mono(t, model.output.clone(), T::Text)).padding(SPACE_3).width(Length::Fill))
-                .direction(plancia_ui::scroll::both())
-                .height(Length::Fill)
-                .width(Length::Fill)
-                .style(style::scroll(t))
-                .into()
+            // The text can be selected and copied, with the keys and
+            // with the menu of a right click.
+            plancia_ui::output::view(t, &model.output, crate::app::output_id(), false, move |event| {
+                send(Event::Output(event))
+            })
         };
         column![
             head(record.automation.clone(), record.place.clone(), record.command.clone(), state, again),

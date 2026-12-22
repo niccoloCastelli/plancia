@@ -292,6 +292,8 @@ pub enum Event {
     Prepared(ObjKey, Handoff<Prepared>),
     /// The `helm` command said something while it runs.
     Said(String),
+    /// Something done in what Helm said: a selection, its menu.
+    RunOutput(plancia_ui::output::Event),
     /// The `helm` command ended.
     Ran(String, Result<String, String>),
     /// Show the page of the command that runs, or go back to the
@@ -312,6 +314,8 @@ pub enum Effect {
     None,
     Copy(String),
     Scroll(f32),
+    /// Scroll what Helm said down by this many pixels.
+    ScrollRun(f32),
     /// Scroll the editor of the values: to its caret, or by the wheel.
     Editor(plancia_ui::editor::Effect),
     /// Run `helm` with this action on this release; the label says what
@@ -1109,6 +1113,18 @@ impl Helm {
             Event::Said(line) => {
                 if let Some(run) = &mut self.run {
                     run.hear(line);
+                }
+            }
+            Event::RunOutput(event) => {
+                use plancia_ui::output::Effect as Did;
+                let Some(run) = &mut self.run else { return Effect::None };
+                match run.output.update(event) {
+                    Did::None => {}
+                    Did::Copy(text) => {
+                        self.toasts.push(toast::Kind::Success, "Copied", now);
+                        return Effect::Copy(text);
+                    }
+                    Did::Scroll(pixels) => return Effect::ScrollRun(pixels),
                 }
             }
             Event::ShowRun(show) => {

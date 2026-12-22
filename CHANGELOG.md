@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Text can be copied from the terminal of an automation's run: a right
+  click opens the menu a shell has (Copy, Paste, Select all, Clear).
+- What a run of an automation wrote, once it has ended, and what Helm
+  says while a command runs can be selected with the pointer and copied:
+  with Ctrl+C, with Ctrl+A for all of it, and from a menu on the right
+  button (Copy, Select all). Before, they were text that could not be
+  selected.
+- In every terminal (a shell in a container, a shell on a node, the run
+  of an automation) Ctrl+C copies the selected text and lets the
+  selection go; with nothing selected it stays the interrupt it is.
+  Ctrl+Shift+C copies as before.
+
 ## 1.3.0
 
 - Opening a big Helm release no longer freezes the window. A release

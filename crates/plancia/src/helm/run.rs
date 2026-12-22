@@ -38,6 +38,8 @@ pub struct Run {
     pub ended: Option<(i64, Result<String, String>)>,
     /// What Helm said, line by line.
     pub said: Vec<String>,
+    /// The same as text that can be selected and copied.
+    pub output: plancia_ui::output::Output,
     /// The objects of the release, as they are in the cluster.
     pub live: Option<Live>,
     /// The user went back to the releases while it goes on.
@@ -46,7 +48,16 @@ pub struct Run {
 
 impl Run {
     pub fn new(action: CliAction, target: Target, now: i64) -> Self {
-        Self { action, target, started: now, ended: None, said: Vec::new(), live: None, hidden: false }
+        Self {
+            action,
+            target,
+            started: now,
+            ended: None,
+            said: Vec::new(),
+            output: plancia_ui::output::Output::default(),
+            live: None,
+            hidden: false,
+        }
     }
 
     pub fn is_uninstall(&self) -> bool {
@@ -93,6 +104,7 @@ impl Run {
             self.said.remove(0);
         }
         self.said.push(line);
+        self.output.set(&self.said.join("\n"));
     }
 
     /// How a line reads here. An object the cluster does not have is not

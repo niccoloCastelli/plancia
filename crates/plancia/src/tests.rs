@@ -5505,7 +5505,11 @@ fn an_automation_runs_on_the_selected_pod_from_its_menu() {
     let tab = app.tab(id).unwrap();
     assert_eq!(tab.automations.shown, Some(Shown::Past(written.record.clone().unwrap())));
     assert_eq!(tab.automations.run_lines().len(), 1, "the run is listed once");
-    shows(&app, &["Exited with 0", "HOME=/root"]);
+    shows(&app, &["Exited with 0"]);
+    // What it wrote is on the page as text that can be selected (which
+    // the simulator does not read).
+    assert!(has(&app, plancia_ui::output::TEXT_ID));
+    assert_eq!(app.tab(id).unwrap().automations.output.text(), "HOME=/root");
 
     // An automation that needs no resource runs from the library. This
     // one has parameters and is destructive: it asks, with the command.

@@ -29,6 +29,8 @@ pub enum Command {
     SelectUpdate((f32, f32)),
     /// Select everything the terminal holds.
     SelectAll,
+    /// Let the selection go.
+    ClearSelection,
     /// Write this text to the program as a paste.
     Paste(String),
     /// Forget everything above the line of the cursor.
@@ -213,6 +215,7 @@ impl Backend {
                 self.update_selection(&mut term, x, y);
             }
             Command::SelectAll => crate::text::select_all(&mut term),
+            Command::ClearSelection => term.selection = None,
             Command::Paste(text) => {
                 self.write(crate::text::pasted(&text, *term.mode()));
                 term.scroll_display(Scroll::Bottom);

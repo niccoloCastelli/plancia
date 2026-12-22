@@ -4,8 +4,7 @@
 
 use std::borrow::Cow;
 
-use iced::widget::text::Wrapping;
-use iced::widget::{Space, column, container, row, scrollable, text};
+use iced::widget::{Space, column, container, row, text};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_core::object::age;
 use plancia_ui::space::*;
@@ -248,22 +247,11 @@ impl App {
         let said: Element<'a, Message> = if run.said.is_empty() {
             widget::muted(t, if run.is_running() { "Helm has said nothing yet." } else { "Helm said nothing." })
         } else {
-            let lines = column(run.said.iter().map(|line| {
-                text(line.as_str())
-                    .size(MONO)
-                    .font(font::MONO)
-                    .color(t.color(T::TextSecondary))
-                    .wrapping(Wrapping::WordOrGlyph)
-                    .into()
-            }))
-            .spacing(2);
-            scrollable(container(lines).width(Length::Fill).padding(Padding::from([SPACE_2, SPACE_3])))
-                .direction(plancia_ui::scroll::vertical())
-                .anchor_bottom()
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(style::scroll(t))
-                .into()
+            // The text can be selected and copied, with the keys and
+            // with the menu of a right click; the newest line stays in view.
+            plancia_ui::output::view(t, &run.output, crate::app::output_id(), true, move |event| {
+                Message::Helm(id, Event::RunOutput(event))
+            })
         };
         let framed = container(said).width(Length::Fill).height(Length::Fill).style(style::code_frame(t));
         page = page.push(

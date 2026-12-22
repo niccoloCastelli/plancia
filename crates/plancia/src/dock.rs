@@ -127,14 +127,8 @@ pub fn shell_menu_items(selected: bool, running: bool) -> Vec<plancia_ui::menu::
 }
 
 /// The keys that copy what is selected in a log and select all of it,
-/// as its menu shows them.
-pub fn log_copy_keys() -> &'static str {
-    if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+C" }
-}
-
-pub fn log_select_keys() -> &'static str {
-    if cfg!(target_os = "macos") { "Cmd+A" } else { "Ctrl+A" }
-}
+/// as its menu shows them: those of any text that is only read.
+pub use plancia_ui::output::{copy_keys as log_copy_keys, select_keys as log_select_keys};
 
 /// The rows of the context menu of a log, in their fixed order. Copy
 /// needs a selection; a log without lines has nothing to select.
@@ -151,6 +145,53 @@ pub fn log_menu_items(selected: bool, lines: bool) -> Vec<plancia_ui::menu::Menu
             .with_icon(Icon::by_name("text-select"))
             .with_shortcut(Some(log_select_keys())),
     ]
+}
+
+/// What a terminal asks of the app after a row of its menu.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TermEffect {
+    None,
+    /// Put this text on the clipboard.
+    Copy(String),
+    /// Read the clipboard and hand it back with [`Terminal::paste`].
+    ReadClipboard,
+}
+
+impl Terminal {
+    /// The rows of the context menu of this terminal, as they stand now.
+    pub fn menu_items(&self) -> Vec<plancia_ui::menu::MenuItem<TextCommand>> {
+        shell_menu_items(self.term.has_selection(), !self.ended)
+    }
+
+    /// Do what a row of the context menu says.
+    pub fn menu_command(&mut self, command: TextCommand) -> TermEffect {
+        match command {
+            TextCommand::Copy => self.term.selection_text().map_or(TermEffect::None, TermEffect::Copy),
+            // The clipboard is the app's to read.
+            TextCommand::Paste if !self.ended => TermEffect::ReadClipboard,
+            TextCommand::Paste => TermEffect::None,
+            TextCommand::SelectAll => {
+                self.tell(iced_term::BackendCommand::SelectAll);
+                TermEffect::None
+            }
+            TextCommand::Clear => {
+                self.tell(iced_term::BackendCommand::Clear);
+                TermEffect::None
+            }
+        }
+    }
+
+    /// Write what the clipboard held to the program, as a paste. Nothing
+    /// on the clipboard, or no text: nothing is typed.
+    pub fn paste(&mut self, text: Option<String>) {
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            self.tell(iced_term::BackendCommand::Paste(text));
+        }
+    }
+
+    fn tell(&mut self, command: iced_term::BackendCommand) {
+        self.term.handle(iced_term::Command::ProxyToBackend(command));
+    }
 }
 
 /// What a tab holds.
@@ -521,9 +562,8 @@ impl Dock {
             }
             Event::Run(id, command) => self.run(id, command),
             Event::Pasted(id, text) => {
-                // Nothing on the clipboard, or no text: nothing is typed.
-                if let Some(text) = text.filter(|text| !text.is_empty()) {
-                    self.tell_shell(id, iced_term::BackendCommand::Paste(text));
+                if let Some(terminal) = self.terminal_mut(id) {
+                    terminal.paste(text);
                 }
                 Effect::None
             }
@@ -612,10 +652,9 @@ impl Dock {
         if let Some(logs) = tab.and_then(Tab::logs) {
             return log_menu_items(logs.selected_text().is_some(), logs.len() > 0);
         }
-        let terminal = tab.and_then(Tab::terminal);
-        let selected = terminal.is_some_and(|terminal| terminal.term.has_selection());
-        let running = terminal.is_some_and(|terminal| !terminal.ended);
-        shell_menu_items(selected, running)
+        // A shell that could not be started has the rows, with nothing
+        // to copy and nothing to paste into.
+        tab.and_then(Tab::terminal).map_or_else(|| shell_menu_items(false, false), Terminal::menu_items)
     }
 
     /// Do what a row of the context menu of a shell or a log says.
@@ -632,35 +671,18 @@ impl Dock {
                 TextCommand::Paste | TextCommand::Clear => Effect::None,
             };
         }
-        match command {
-            TextCommand::Copy => {
-                let text = self.tab(id).and_then(Tab::terminal).and_then(|terminal| terminal.term.selection_text());
-                text.map_or(Effect::None, Effect::Copy)
-            }
-            // The clipboard is the app's to read: the text comes back
-            // as `Event::Pasted`.
-            TextCommand::Paste => match self.tab(id).and_then(Tab::terminal) {
-                Some(terminal) if !terminal.ended => Effect::ReadClipboard(id),
-                _ => Effect::None,
-            },
-            TextCommand::SelectAll => {
-                self.tell_shell(id, iced_term::BackendCommand::SelectAll);
-                Effect::None
-            }
-            TextCommand::Clear => {
-                self.tell_shell(id, iced_term::BackendCommand::Clear);
-                Effect::None
-            }
+        match self.terminal_mut(id).map(|terminal| terminal.menu_command(command)) {
+            Some(TermEffect::Copy(text)) => Effect::Copy(text),
+            Some(TermEffect::ReadClipboard) => Effect::ReadClipboard(id),
+            Some(TermEffect::None) | None => Effect::None,
         }
     }
 
-    /// Tell the terminal of the shell of a tab to do something.
-    fn tell_shell(&mut self, id: DockId, command: iced_term::BackendCommand) {
-        if let Some(
-            Content::Shell { terminal: Some(terminal), .. } | Content::NodeShell { terminal: Some(terminal), .. },
-        ) = self.tab_mut(id).map(|tab| &mut tab.content)
-        {
-            terminal.term.handle(iced_term::Command::ProxyToBackend(command));
+    /// The terminal of the shell of a tab, to tell it something.
+    fn terminal_mut(&mut self, id: DockId) -> Option<&mut Terminal> {
+        match self.tab_mut(id).map(|tab| &mut tab.content) {
+            Some(Content::Shell { terminal, .. } | Content::NodeShell { terminal, .. }) => terminal.as_deref_mut(),
+            _ => None,
         }
     }
 

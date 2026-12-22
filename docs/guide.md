@@ -332,7 +332,9 @@ limited to, or `default` when that is not exactly one.
   [The log viewer](#the-log-viewer).
 - **Shell** opens a terminal in a container of a pod.
   Select text with the pointer (a double click takes a word, a triple
-  click a line) and copy it with Ctrl+Shift+C; Ctrl+Shift+V pastes. A
+  click a line) and copy it with Ctrl+C or Ctrl+Shift+C; Ctrl+Shift+V
+  pastes. With nothing selected Ctrl+C interrupts the program, as in any
+  terminal. A
   right click opens a menu with Copy, Paste, Select all and Clear. Copied
   text keeps its lines, tabs and spacing; Clear empties the screen and
   what scrolled away and keeps the prompt.
@@ -517,7 +519,8 @@ page of their own, from the moment they start:
   pull their image or keep crashing, a hook that has not ended;
 - the objects of the release as they are in the cluster right now, with
   the chart's hooks, each line opening into what is under it;
-- what Helm says, line by line.
+- what Helm says, line by line. The text can be selected and copied:
+  Ctrl+C, Ctrl+A, or the menu of a right click.
 
 The arrow goes back to the releases while the command runs; a strip
 above them leads back to it. When Helm fails the page stays with what it
@@ -731,6 +734,12 @@ added to a Pod. Each is a YAML file under `~/.config/plancia/automations/`,
 for every cluster or for one. They are in the menu of the rows they apply
 to and in the command palette; every run is recorded. The format, with
 examples, is in [automations.md](automations.md).
+
+Text can be copied from a run. While it goes on its terminal is a shell's:
+select with the pointer, Ctrl+C or Ctrl+Shift+C copies, and a right click
+opens Copy, Paste, Select all and Clear. Once it has ended, what it wrote
+can be selected and copied the same way, with Ctrl+C, Ctrl+A or the menu
+of a right click.
 
 ## Settings
 

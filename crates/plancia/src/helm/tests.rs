@@ -853,9 +853,37 @@ fn a_command_is_followed_while_it_runs_and_says_what_holds_it() {
             "One object holds this back",
             "ConfigMap settings cannot be deleted: it is held by finalizer example.com/hold. It stays until whatever \
              set that finalizer takes it away, or the finalizer is removed from the object by hand.",
-            "deleting release: name=web",
         ],
     );
+    // What Helm said is on the page as text that can be selected (which
+    // the simulator does not read): line by line, the newest last.
+    assert!(simulator(&app).find(iced_test::selector::id(plancia_ui::output::TEXT_ID)).is_ok());
+    assert!(run(&app).output.text().starts_with("deleting release: name=web\nwaiting for resource: name=web\n"));
+    // A right click in it opens Copy and Select all; the keys walk the
+    // menu, and Copy puts the selected lines on the clipboard.
+    {
+        use iced::keyboard::key::Named;
+        use iced::keyboard::{Key, Modifiers};
+        use plancia_ui::output::{Command, Event as Output};
+        let key = |app: &mut App, named| {
+            let _ = app.update(Message::Shell(crate::shell::Msg::Key(Key::Named(named), Modifiers::empty(), false)));
+        };
+        let _ = ask(&mut app, Event::RunOutput(Output::Menu(iced::Point::new(40.0, 20.0))));
+        shows(&app, &["Copy", "Select all"]);
+        // Nothing is selected: the arrow goes past Copy to Select all.
+        key(&mut app, Named::ArrowDown);
+        key(&mut app, Named::Enter);
+        assert!(run(&app).output.menu.is_none());
+        let said = run(&app).said.join("\n");
+        assert_eq!(run(&app).output.selection().as_deref(), Some(said.as_str()));
+        let _ = ask(&mut app, Event::RunOutput(Output::Menu(iced::Point::new(40.0, 20.0))));
+        assert_eq!(ask(&mut app, Event::RunOutput(Output::Run(Command::Copy))), Effect::Copy(said));
+        shows(&app, &["Copied"]);
+        // Escape closes the menu and leaves the page of the command.
+        let _ = ask(&mut app, Event::RunOutput(Output::Menu(iced::Point::new(40.0, 20.0))));
+        key(&mut app, Named::Escape);
+        assert!(run(&app).output.menu.is_none() && !run(&app).hidden);
+    }
     picture(&app, "helm-run-held");
 
     // Back at the releases it goes on, with a strip that leads back.

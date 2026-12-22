@@ -281,6 +281,15 @@ impl<'a> TerminalView<'a> {
                 // Use the physical character key for bindings even when text is None (e.g., Ctrl/Cmd combos)
                 Key::Character(k) => {
                     let lower = k.to_ascii_lowercase();
+                    // Ctrl+C with text selected copies it and lets the
+                    // selection go, as terminals do; with nothing
+                    // selected it is the program's, an interrupt.
+                    if copies_selection(&lower, *modifiers) {
+                        if let Some(text) = self.term.backend.selectable_content() {
+                            clipboard.write(ClipboardKind::Standard, text);
+                            return Some(Command::ClearSelection);
+                        }
+                    }
                     binding_action = self.term.bindings.get_action(
                         InputKind::Char(lower),
                         state.keyboard_modifiers,
@@ -331,6 +340,13 @@ impl<'a> TerminalView<'a> {
 
         None
     }
+}
+
+/// Whether this key copies what is selected instead of going to the
+/// program: Ctrl+C alone. On macOS Cmd+C copies and Ctrl+C is always the
+/// program's.
+fn copies_selection(key: &str, modifiers: Modifiers) -> bool {
+    !cfg!(target_os = "macos") && key == "c" && modifiers == Modifiers::CTRL
 }
 
 impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
@@ -732,6 +748,18 @@ impl BackgroundRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn only_ctrl_c_alone_copies_a_selection() {
+        assert!(copies_selection("c", Modifiers::CTRL));
+        // With Shift it is the binding that always copies; other keys
+        // and other modifiers are the program's.
+        assert!(!copies_selection("c", Modifiers::CTRL | Modifiers::SHIFT));
+        assert!(!copies_selection("c", Modifiers::empty()));
+        assert!(!copies_selection("c", Modifiers::ALT));
+        assert!(!copies_selection("d", Modifiers::CTRL));
+    }
 
     mod handle_left_button_pressed_tests {
         use super::*;

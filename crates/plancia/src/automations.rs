@@ -23,7 +23,7 @@ use plancia_ui::confirm::Confirm;
 use plancia_ui::table::Sort;
 use plancia_ui::toast::{self, Toasts};
 
-use crate::dock::Terminal;
+use crate::dock::{TermEffect, Terminal, TextCommand, TextMenu};
 
 /// What the page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,6 +329,18 @@ pub enum Event {
     Again,
     DismissToast(u64),
     HoverToast(u64, bool),
+    /// The right button was pressed in the terminal of this run, at this
+    /// point counted from its corner: open its context menu.
+    TermMenu(u64, iced::Point),
+    CloseTermMenu,
+    /// A key while the context menu of a terminal is open.
+    TermMenuKey(plancia_ui::menu::MenuKey),
+    /// A row of the context menu of the terminal of this run was chosen.
+    Term(u64, TextCommand),
+    /// The clipboard was read for a paste into the terminal of this run.
+    TermPasted(u64, Option<String>),
+    /// Something done in what a past run wrote: a selection, its menu.
+    Output(plancia_ui::output::Event),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +348,10 @@ pub enum Effect {
     None,
     Copy(String),
     ReadClipboard,
+    /// Read the clipboard, to paste it into the terminal of this run.
+    ReadClipboardFor(u64),
+    /// Scroll what a past run wrote down by this many pixels.
+    ScrollOutput(f32),
     /// A run started: show the section, and give its terminal the keyboard.
     Started(Option<iced::widget::Id>),
     FocusEditor,
@@ -369,8 +385,12 @@ pub struct Automations {
     pub batches: Vec<Batch>,
     history: Vec<(PathBuf, Record)>,
     pub shown: Option<Shown>,
-    /// What the shown run of the history wrote: its last lines.
-    pub output: String,
+    /// What the shown run of the history wrote: its last lines, as text
+    /// that can be selected and copied.
+    pub output: plancia_ui::output::Output,
+    /// The context menu of the terminal of a run, while it is open; its
+    /// `tab` is the run.
+    pub menu: Option<TextMenu>,
     pub toasts: Toasts,
     /// Ticks left in which the history is read again: a run that was
     /// stopped writes its record a moment later.
@@ -439,7 +459,8 @@ impl Automations {
             batches: Vec::new(),
             history: Vec::new(),
             shown: None,
-            output: String::new(),
+            output: plancia_ui::output::Output::default(),
+            menu: None,
             toasts: Toasts::default(),
             reread: 0,
             next_run: 1,
@@ -482,7 +503,8 @@ impl Automations {
         self.runs.retain(|run| {
             run.terminal.is_some() || !self.history.iter().any(|(path, _)| Some(path) == run.record.as_ref())
         });
-        self.output = match &self.shown {
+        // The same text again keeps what is selected in it.
+        let output = match &self.shown {
             Some(Shown::Past(path)) => self
                 .history
                 .iter()
@@ -491,6 +513,7 @@ impl Automations {
                 .unwrap_or_default(),
             _ => String::new(),
         };
+        self.output.set(&output);
     }
 
     fn refilter(&mut self) {
@@ -813,6 +836,31 @@ impl Automations {
         }
     }
 
+    /// The run whose terminal has this id.
+    pub fn run_of_terminal(&self, id: u64) -> Option<u64> {
+        self.runs.iter().find(|run| run.terminal.as_ref().is_some_and(|t| t.term.id == id)).map(|run| run.id)
+    }
+
+    /// The rows of the context menu of the terminal it is open on.
+    pub fn term_menu_items(&self) -> Vec<plancia_ui::menu::MenuItem<TextCommand>> {
+        let run = self.menu.as_ref().and_then(|menu| self.runs.iter().find(|run| run.id == menu.tab));
+        run.and_then(|run| run.terminal.as_ref())
+            .map_or_else(|| crate::dock::shell_menu_items(false, false), Terminal::menu_items)
+    }
+
+    /// Do what a row of the context menu of a run's terminal says.
+    fn term_command(&mut self, id: u64, command: TextCommand) -> Effect {
+        let terminal = self.runs.iter_mut().find(|run| run.id == id).and_then(|run| run.terminal.as_mut());
+        match terminal.map(|terminal| terminal.menu_command(command)) {
+            Some(TermEffect::Copy(text)) => {
+                self.toasts.push(toast::Kind::Success, "Copied", self.now);
+                Effect::Copy(text)
+            }
+            Some(TermEffect::ReadClipboard) => Effect::ReadClipboardFor(id),
+            Some(TermEffect::None) | None => Effect::None,
+        }
+    }
+
     /// Whether the terminal with this id is the one of a run.
     pub fn owns_terminal(&self, id: u64) -> bool {
         self.terminals().any(|terminal| terminal.term.id == id)
@@ -821,7 +869,7 @@ impl Automations {
     /// Something happened in the terminal of a run: a key, output, a
     /// resize, the end of the run.
     pub fn terminal_event(&mut self, event: iced_term::Event, now: i64) {
-        // The terminal of a run has no context menu.
+        // The right button: the app opens the menu (`run_of_terminal`).
         let iced_term::Event::BackendCall(id, command) = event else { return };
         let Some(run) = self.runs.iter_mut().find(|run| run.terminal.as_ref().is_some_and(|t| t.term.id == id)) else {
             return;
@@ -1049,7 +1097,61 @@ impl Automations {
             self.toasts.push(toast::Kind::Failure, crate::protect::refusal("The automation was not run"), now);
             return Effect::None;
         }
+        // The menu of a terminal closes on anything else that is done
+        // here. (A toast under the pointer and the editor's timer are
+        // not something done.)
+        if !matches!(
+            event,
+            Event::TermMenu(..)
+                | Event::TermMenuKey(_)
+                | Event::HoverToast(..)
+                | Event::DismissToast(_)
+                | Event::Edit(_)
+        ) {
+            self.menu = None;
+        }
         match event {
+            Event::TermMenu(run, at) => {
+                if self.live().is_some_and(|live| live.id == run && live.terminal.is_some()) {
+                    self.menu = Some(TextMenu { tab: run, at, highlighted: None });
+                }
+            }
+            Event::CloseTermMenu => {}
+            Event::TermMenuKey(key) => {
+                use plancia_ui::menu::{MenuOutcome, handle_key};
+                let Some((run, mut highlighted)) = self.menu.as_ref().map(|menu| (menu.tab, menu.highlighted)) else {
+                    return Effect::None;
+                };
+                let outcome = handle_key(&mut highlighted, &self.term_menu_items(), key);
+                if let Some(menu) = &mut self.menu {
+                    menu.highlighted = highlighted;
+                }
+                match outcome {
+                    MenuOutcome::Moved => {}
+                    MenuOutcome::Close => self.menu = None,
+                    MenuOutcome::Run(command) => {
+                        self.menu = None;
+                        return self.term_command(run, command);
+                    }
+                }
+            }
+            Event::Term(run, command) => return self.term_command(run, command),
+            Event::TermPasted(run, text) => {
+                if let Some(terminal) = self.runs.iter_mut().find(|r| r.id == run).and_then(|r| r.terminal.as_mut()) {
+                    terminal.paste(text);
+                }
+            }
+            Event::Output(event) => {
+                use plancia_ui::output::Effect as Did;
+                return match self.output.update(event) {
+                    Did::None => Effect::None,
+                    Did::Copy(text) => {
+                        self.toasts.push(toast::Kind::Success, "Copied", now);
+                        Effect::Copy(text)
+                    }
+                    Did::Scroll(pixels) => Effect::ScrollOutput(pixels),
+                };
+            }
             Event::Filter(filter) => {
                 self.filter = filter;
                 self.refilter();

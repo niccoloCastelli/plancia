@@ -33,6 +33,10 @@ pub fn star_id(context: &str) -> String {
     format!("star:{context}")
 }
 
+/// The message that hands a key to the context menu of a text in a
+/// cluster's tab.
+type ToTextMenu = fn(crate::app::TabId, MenuKey) -> Message;
+
 impl App {
     /// The rows of the title-bar menu at `index`.
     pub fn menu_items(&self, index: usize) -> Vec<MenuItem<Message>> {
@@ -981,6 +985,29 @@ impl App {
         }
     }
 
+    /// The context menu of a text that is open on the page in front, as
+    /// the way to hand it a key: of the dock's shell or log, of the
+    /// terminal of an automation's run, of what a past run wrote, of what
+    /// Helm said.
+    fn open_text_menu(&self) -> Option<(crate::app::TabId, ToTextMenu)> {
+        use plancia_ui::output::Event as Output;
+        let tab = self.active_tab()?;
+        let on_page = |section| tab.section == section;
+        let helm_run = || tab.helm.as_ref().and_then(|helm| helm.run.as_ref());
+        let to: ToTextMenu = if tab.dock.menu.is_some() {
+            |id, key| Message::Dock(id, crate::dock::Event::MenuKey(key))
+        } else if on_page(Section::Automations) && tab.automations.menu.is_some() {
+            |id, key| Message::Automations(id, crate::automations::Event::TermMenuKey(key))
+        } else if on_page(Section::Automations) && tab.automations.output.menu.is_some() {
+            |id, key| Message::Automations(id, crate::automations::Event::Output(Output::MenuKey(key)))
+        } else if on_page(Section::Helm) && helm_run().is_some_and(|run| run.output.menu.is_some()) {
+            |id, key| Message::Helm(id, crate::helm::Event::RunOutput(Output::MenuKey(key)))
+        } else {
+            return None;
+        };
+        Some((tab.id, to))
+    }
+
     /// Whether the keyboard is in a shell of the dock: the dock has the
     /// focus and the tab on screen is a terminal. A key the terminal took
     /// is then for the shell in the container.
@@ -1301,9 +1328,11 @@ impl App {
                 }
             };
         }
-        // The menu of a shell or of a log takes the keys the same way;
-        // the terminal under it takes none while it is open.
-        if let Some(id) = self.active_tab().filter(|tab| tab.dock.menu.is_some()).map(|tab| tab.id) {
+        // The context menu of a text takes the keys the same way: of a
+        // shell or a log in the dock, of the terminal of an automation's
+        // run, of what a past run or Helm wrote. The terminal or the
+        // text under it takes none while it is open.
+        if let Some((id, to_menu)) = self.open_text_menu() {
             let menu_key = match key.as_ref() {
                 Key::Named(Named::ArrowUp) => MenuKey::Up,
                 Key::Named(Named::ArrowDown) => MenuKey::Down,
@@ -1317,7 +1346,7 @@ impl App {
                 },
                 _ => return Task::none(),
             };
-            return self.run_from_keyboard(Message::Dock(id, crate::dock::Event::MenuKey(menu_key)));
+            return self.run_from_keyboard(to_menu(id, menu_key));
         }
         // 2. A dialog keeps the keys to itself.
         if let Some(task) = self.key_in_dialog(&key, captured) {
