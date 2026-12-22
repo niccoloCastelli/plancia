@@ -455,7 +455,9 @@ mod tests {
                             let head = String::from_utf8_lossy(&held[..head_end]).to_string();
                             let length: usize = head
                                 .lines()
-                                .find_map(|line| line.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok())
+                                .find_map(|line| {
+                                    line.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok()
+                                })
                                 .unwrap_or(0);
                             while held.len() < head_end + length {
                                 let mut chunk = [0u8; 4096];
@@ -477,7 +479,8 @@ mod tests {
                             let (status, answer) = if first.starts_with("GET /api/version") {
                                 ("200 OK", r#"{"Version":"v3.6.7"}"#.to_string())
                             } else if first.starts_with("POST /api/v1/session") {
-                                if body.contains(r#""password":"open sesame""#) && body.contains(r#""username":"ada""#) {
+                                if body.contains(r#""password":"open sesame""#) && body.contains(r#""username":"ada""#)
+                                {
                                     ("200 OK", format!(r#"{{"token":"{TOKEN}"}}"#))
                                 } else {
                                     ("401 Unauthorized", r#"{"message":"Invalid username or password"}"#.to_string())

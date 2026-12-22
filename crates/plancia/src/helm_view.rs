@@ -388,7 +388,7 @@ impl App {
 
     /// The lines of a comparison: removed lines after a minus on the soft
     /// danger ground, added ones after a plus on the soft success ground.
-    fn diff_view<'a>(&'a self, lines: &'a [DiffLine]) -> Element<'a, Message> {
+    pub(crate) fn diff_view<'a>(&'a self, lines: &'a [DiffLine]) -> Element<'a, Message> {
         let t = self.theme();
         if lines.is_empty() {
             return widget::muted(t, "No difference.");
@@ -412,6 +412,9 @@ impl App {
                 DiffLine::Same(content) => line(" ", content, None),
                 DiffLine::Removed(content) => line("-", content, Some(T::DangerSoft)),
                 DiffLine::Added(content) => line("+", content, Some(T::SuccessSoft)),
+                DiffLine::Skipped(1) => {
+                    container(widget::muted(t, "1 line the same")).padding(Padding::from([2.0, SPACE_2])).into()
+                }
                 DiffLine::Skipped(count) => container(widget::muted(t, format!("{count} lines the same")))
                     .padding(Padding::from([2.0, SPACE_2]))
                     .into(),

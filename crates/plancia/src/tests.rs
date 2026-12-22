@@ -31,6 +31,7 @@ use crate::section::{OTHER_KINDS, Section};
 use crate::shell::star_id;
 
 mod access;
+mod argo_diff;
 mod columns;
 mod create;
 mod ecosystem;

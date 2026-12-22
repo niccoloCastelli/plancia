@@ -44,7 +44,14 @@ async fn live_the_diff_of_an_application_is_read_from_argo_cd() {
     let diff = compare(&managed, CONTEXT);
     println!("{} resources compared, {} differ", diff.compared, diff.resources.len());
     for resource in &diff.resources {
-        println!("  {} {}: {}, +{} -{}", resource.kind, resource.name, resource.change.words(), resource.added, resource.removed);
+        println!(
+            "  {} {}: {}, +{} -{}",
+            resource.kind,
+            resource.name,
+            resource.change.words(),
+            resource.added,
+            resource.removed
+        );
     }
     if let Some(expected) = var("PLANCIA_ARGO_DIFFERS") {
         assert_eq!(diff.resources.len().to_string(), expected);

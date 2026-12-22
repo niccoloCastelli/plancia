@@ -26,6 +26,14 @@ pub const PROMETHEUS_ID: &str = "cluster-prometheus";
 pub const USERNAME_ID: &str = "cluster-prometheus-username";
 pub const PASSWORD_ID: &str = "cluster-prometheus-password";
 pub const TOKEN_ID: &str = "cluster-prometheus-token";
+pub const ARGO_USERNAME_ID: &str = "cluster-argocd-username";
+pub const ARGO_PASSWORD_ID: &str = "cluster-argocd-password";
+pub const ARGO_TOKEN_ID: &str = "cluster-argocd-token";
+
+/// What the dialog says under the login of Argo CD.
+pub const ARGO_LOGIN_HELP: &str = "For the Diff tab of an Application, which is read from Argo CD's own API server: a \
+                                   token of an Argo CD account, or its user name and password. It is sent only to \
+                                   that server, over a connection through the cluster.";
 
 /// The two settings of the dialog's Protection section, and what stands
 /// under each.
@@ -84,8 +92,56 @@ impl LoginDraft {
     }
 }
 
+/// A change to a login while it is typed.
+#[derive(Debug, Clone)]
+pub enum LoginEdit {
+    Kind(LoginKind),
+    Username(String),
+    Password(Secret),
+    Token(Secret),
+    /// Show the password or the token as typed, or hide it again.
+    Reveal(bool),
+}
+
+impl LoginDraft {
+    fn edit(&mut self, edit: LoginEdit) {
+        match edit {
+            LoginEdit::Kind(kind) => {
+                self.kind = kind;
+                self.revealed = false;
+            }
+            LoginEdit::Username(value) => self.username = value,
+            LoginEdit::Password(value) => self.password = value,
+            LoginEdit::Token(value) => self.token = value,
+            LoginEdit::Reveal(shown) => self.revealed = shown,
+        }
+    }
+}
+
+/// The widget ids of the fields of a login.
+#[derive(Debug, Clone, Copy)]
+struct LoginIds {
+    username: &'static str,
+    password: &'static str,
+    token: &'static str,
+}
+
+/// The change to the login of Prometheus as the message it has always
+/// been.
+fn prometheus_edit(edit: LoginEdit) -> ClusterMsg {
+    match edit {
+        LoginEdit::Kind(kind) => ClusterMsg::LoginKind(kind),
+        LoginEdit::Username(value) => ClusterMsg::Username(value),
+        LoginEdit::Password(value) => ClusterMsg::Password(value),
+        LoginEdit::Token(value) => ClusterMsg::Token(value),
+        LoginEdit::Reveal(shown) => ClusterMsg::Reveal(shown),
+    }
+}
+
 /// The dialog of a cluster that is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// One dialog at a time: the size of the settings' fields costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum ClusterDialog {
     /// Rename, or the cluster's settings when `full`: the same fields,
     /// with the favourite flag and the facts about the cluster.
@@ -99,6 +155,9 @@ pub enum ClusterDialog {
         full: bool,
         prometheus: String,
         login: LoginDraft,
+        /// How the cluster's Argo CD is logged in to, for the diff of an
+        /// Application.
+        argo: LoginDraft,
         /// Marked as protected (production), and read-only in the app.
         protected: bool,
         read_only: bool,
@@ -161,6 +220,8 @@ pub enum ClusterMsg {
     Token(Secret),
     /// Show the password or the token as typed, or hide it again.
     Reveal(bool),
+    /// The same for the login of the cluster's Argo CD.
+    Argo(LoginEdit),
     /// A toast of the shell was closed, or the pointer came onto it or
     /// left it.
     DismissToast(u64),
@@ -245,6 +306,7 @@ impl App {
                     login: entry
                         .map(|e| LoginDraft::of(self.logins.prometheus_of(&e.source, &context)))
                         .unwrap_or_default(),
+                    argo: entry.map(|e| LoginDraft::of(self.logins.argocd_of(&e.source, &context))).unwrap_or_default(),
                     protected: entry.is_some_and(|e| self.settings.is_protected(&e.source, &context)),
                     read_only: entry.is_some_and(|e| self.settings.is_read_only(&e.source, &context)),
                     context,
@@ -304,6 +366,17 @@ impl App {
                     login.revealed = shown;
                 }
                 Task::none()
+            }
+            ClusterMsg::Argo(edit) => {
+                let focus = match &edit {
+                    LoginEdit::Kind(LoginKind::Basic) => operation::focus(ARGO_USERNAME_ID),
+                    LoginEdit::Kind(LoginKind::Bearer) => operation::focus(ARGO_TOKEN_ID),
+                    _ => Task::none(),
+                };
+                if let Some(ClusterDialog::Edit { argo, .. }) = &mut self.shell.cluster_dialog {
+                    argo.edit(edit);
+                }
+                focus
             }
             ClusterMsg::DismissToast(id) => {
                 self.shell.toasts.dismiss(id);
@@ -508,8 +581,18 @@ impl App {
     /// dialog that takes protection or read-only away asks first.
     fn save_cluster(&mut self, allowed: bool) -> Task<Message> {
         let Some(dialog) = self.shell.cluster_dialog.take() else { return Task::none() };
-        let ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login, protected, read_only } =
-            dialog.clone()
+        let ClusterDialog::Edit {
+            context,
+            name,
+            short,
+            favourite,
+            full,
+            prometheus,
+            login,
+            argo,
+            protected,
+            read_only,
+        } = dialog.clone()
         else {
             self.shell.cluster_dialog = Some(dialog);
             return Task::none();
@@ -531,6 +614,8 @@ impl App {
         // looks again, and reads what it shows again.
         let moved = full && self.settings.set_prometheus(&source, &context, &prometheus);
         let logged = full && self.logins.set_prometheus(&source, &context, login.login());
+        // A diff that Argo CD refused is read again with the new login.
+        let argo_logged = full && self.logins.set_argocd(&source, &context, argo.login());
         changed |= moved;
         changed |= full && self.settings.set_guard(&source, &context, protected, read_only);
         let mut looked = Task::none();
@@ -540,13 +625,17 @@ impl App {
             // Saved as it was, the charts on screen still ask
             // again: one that was refused draws, or says so again.
             looked = if moved || logged { self.find_prometheus(id) } else { self.ask_usage_again(id) };
+            let refused = tab_argo_refused(self.tabs.iter().find(|tab| tab.id == id));
+            if argo_logged && refused {
+                looked = Task::batch([looked, Task::done(Message::Argo(id, crate::argo::Event::Compare))]);
+            }
         }
         if full {
             let said = format!("Saved settings for {}", self.cluster_label(&context));
             self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
         }
         let saved = if changed { self.save_shell_settings() } else { Task::none() };
-        let kept = if logged { self.save_logins() } else { Task::none() };
+        let kept = if logged || argo_logged { self.save_logins() } else { Task::none() };
         Task::batch([saved, kept, looked])
     }
 
@@ -567,9 +656,20 @@ impl App {
     /// The open dialog of a cluster.
     pub(crate) fn cluster_dialog(&self) -> Option<Element<'_, Message>> {
         match self.shell.cluster_dialog.as_ref()? {
-            ClusterDialog::Edit { context, name, short, favourite, full, prometheus, login, protected, read_only } => {
+            ClusterDialog::Edit {
+                context,
+                name,
+                short,
+                favourite,
+                full,
+                prometheus,
+                login,
+                argo,
+                protected,
+                read_only,
+            } => {
                 let ticks = Ticks { favourite: *favourite, protected: *protected, read_only: *read_only };
-                Some(self.cluster_edit_dialog(context, name, short, *full, (prometheus, login), ticks))
+                Some(self.cluster_edit_dialog(context, name, short, *full, (prometheus, login, argo), ticks))
             }
             ClusterDialog::Remove { context } => self.cluster_remove_dialog(context),
             ClusterDialog::Unguard { context, protected, read_only, typed, .. } => {
@@ -640,7 +740,7 @@ impl App {
         name: &'a str,
         short: &'a str,
         full: bool,
-        (prometheus, login): (&'a str, &'a LoginDraft),
+        (prometheus, login, argo): (&'a str, &'a LoginDraft, &'a LoginDraft),
         Ticks { favourite, protected, read_only }: Ticks,
     ) -> Element<'a, Message> {
         let t = self.theme();
@@ -686,74 +786,21 @@ impl App {
             }
             fields.push(where_it_is.view(t));
             // The login, for a Prometheus that wants one.
-            let kind =
-                |label: &'static str, kind: LoginKind| (label, login.kind == kind, msg(ClusterMsg::LoginKind(kind)));
-            let kinds = detail::segmented(
-                t,
-                [kind("None", LoginKind::None), kind("Password", LoginKind::Basic), kind("Token", LoginKind::Bearer)],
-            );
-            fields.push(form::Field::new("Login", row![kinds]).view(t));
-            // The eye at the right of a secret: shows it as typed until
-            // it is pressed again. Its tooltip names the field, never
-            // what is in it.
-            let eye = |what: &str| {
-                let (glyph, tip) = match login.revealed {
-                    false => (plancia_ui::Icon::Eye, format!("Show the {what}")),
-                    true => (plancia_ui::Icon::EyeOff, format!("Hide the {what}")),
-                };
-                widget::icon_button(t, glyph, tip, Some(msg(ClusterMsg::Reveal(!login.revealed))))
-            };
-            // What the last field of a login says under itself.
-            let noted = |secret: form::Field<'a, Message>| {
-                secret
-                    .help(t, login_note(prometheus))
-                    .help(
-                        t,
-                        "The login is kept in logins.toml beside Plancia's settings, as typed, in a file only you \
-                         can read.",
-                    )
-                    .view(t)
-            };
-            match login.kind {
-                LoginKind::None => {}
-                LoginKind::Basic => {
-                    let password = |value: String| ClusterMsg::Password(Secret::new(value));
-                    fields.push(
-                        form::Field::new(
-                            "User name",
-                            field(USERNAME_ID, "", &login.username, ClusterMsg::Username).width(Length::Fill),
-                        )
-                        .view(t),
-                    );
-                    fields.push(noted(form::Field::new(
-                        "Password",
-                        row![
-                            field(PASSWORD_ID, "", login.password.expose(), password)
-                                .secure(!login.revealed)
-                                .width(Length::Fill),
-                            eye("password"),
-                        ]
-                        .spacing(SPACE_1)
-                        .align_y(Alignment::Center),
-                    )));
-                }
-                LoginKind::Bearer => {
-                    let token = |value: String| ClusterMsg::Token(Secret::new(value));
-                    fields.push(noted(form::Field::new(
-                        "Token",
-                        row![
-                            field(TOKEN_ID, "", login.token.expose(), token)
-                                .secure(!login.revealed)
-                                .width(Length::Fill),
-                            eye("token"),
-                        ]
-                        .spacing(SPACE_1)
-                        .align_y(Alignment::Center),
-                    )));
-                }
-            }
+            let ids = LoginIds { username: USERNAME_ID, password: PASSWORD_ID, token: TOKEN_ID };
+            fields.extend(self.login_fields(login, ids, prometheus_edit, login_note(prometheus)));
         }
         let mut sections = vec![form::fields(fields)];
+        // The login of Argo CD, in a cluster that has it (or had it when
+        // the login was kept).
+        let has_argo = self.tabs.iter().any(|tab| {
+            tab.context == context
+                && matches!(&tab.browser.api, crate::browser::Api::Loaded(catalog)
+                    if catalog.find(plancia_argocd::GROUP, "Application").is_some())
+        });
+        if full && (has_argo || argo.kind != LoginKind::None) {
+            let ids = LoginIds { username: ARGO_USERNAME_ID, password: ARGO_PASSWORD_ID, token: ARGO_TOKEN_ID };
+            sections.push(form::section(t, "Argo CD", self.login_fields(argo, ids, ClusterMsg::Argo, ARGO_LOGIN_HELP)));
+        }
         if full {
             let protect = msg(ClusterMsg::Protected(!protected));
             let lock = msg(ClusterMsg::ReadOnly(!read_only));
@@ -785,6 +832,92 @@ impl App {
         ]));
         let title = if full { format!("Settings of {}", self.cluster_label(context)) } else { "Rename cluster".into() };
         chrome::modal(t, chrome::dialog(t, title, 480.0, form::body(sections), close.clone()), close)
+    }
+
+    /// The fields of a login: how it is given, and what that way wants
+    /// typed. `said` stands under the last of them, before where the
+    /// login is kept.
+    fn login_fields<'a>(
+        &'a self,
+        login: &'a LoginDraft,
+        ids: LoginIds,
+        edit: fn(LoginEdit) -> ClusterMsg,
+        said: &'static str,
+    ) -> Vec<Element<'a, Message>> {
+        let t = self.theme();
+        let field = move |id: &'static str, value: &str, on_input: fn(String) -> LoginEdit| {
+            text_input("", value)
+                .id(id)
+                .size(UI)
+                .padding(Padding::from([5.0, SPACE_2]))
+                .style(style::text_field(t))
+                .on_input(move |value| msg(edit(on_input(value))))
+                .on_submit(msg(ClusterMsg::Save))
+        };
+        let kind = |label: &'static str, kind: LoginKind| (label, login.kind == kind, msg(edit(LoginEdit::Kind(kind))));
+        let kinds = detail::segmented(
+            t,
+            [kind("None", LoginKind::None), kind("Password", LoginKind::Basic), kind("Token", LoginKind::Bearer)],
+        );
+        let mut fields = vec![form::Field::new("Login", row![kinds]).view(t)];
+        // The eye at the right of a secret: shows it as typed until
+        // it is pressed again. Its tooltip names the field, never
+        // what is in it.
+        let eye = |what: &str| {
+            let (glyph, tip) = match login.revealed {
+                false => (plancia_ui::Icon::Eye, format!("Show the {what}")),
+                true => (plancia_ui::Icon::EyeOff, format!("Hide the {what}")),
+            };
+            widget::icon_button(t, glyph, tip, Some(msg(edit(LoginEdit::Reveal(!login.revealed)))))
+        };
+        // What the last field of a login says under itself.
+        let noted = |secret: form::Field<'a, Message>| {
+            secret
+                .help(t, said)
+                .help(
+                    t,
+                    "The login is kept in logins.toml beside Plancia's settings, as typed, in a file only you \
+                     can read.",
+                )
+                .view(t)
+        };
+        match login.kind {
+            LoginKind::None => {}
+            LoginKind::Basic => {
+                let password = |value: String| LoginEdit::Password(Secret::new(value));
+                fields.push(
+                    form::Field::new(
+                        "User name",
+                        field(ids.username, &login.username, LoginEdit::Username).width(Length::Fill),
+                    )
+                    .view(t),
+                );
+                fields.push(noted(form::Field::new(
+                    "Password",
+                    row![
+                        field(ids.password, login.password.expose(), password)
+                            .secure(!login.revealed)
+                            .width(Length::Fill),
+                        eye("password"),
+                    ]
+                    .spacing(SPACE_1)
+                    .align_y(Alignment::Center),
+                )));
+            }
+            LoginKind::Bearer => {
+                let token = |value: String| LoginEdit::Token(Secret::new(value));
+                fields.push(noted(form::Field::new(
+                    "Token",
+                    row![
+                        field(ids.token, login.token.expose(), token).secure(!login.revealed).width(Length::Fill),
+                        eye("token"),
+                    ]
+                    .spacing(SPACE_1)
+                    .align_y(Alignment::Center),
+                )));
+            }
+        }
+        fields
     }
 
     fn cluster_remove_dialog<'a>(&'a self, context: &'a str) -> Option<Element<'a, Message>> {
@@ -877,6 +1010,14 @@ pub(crate) fn unguard_words(label: &str, stops: bool, allows: bool) -> (String, 
         (true, false) => (format!("Stop protecting {label}?"), STOPS, "Stop protecting"),
         _ => (format!("Allow changes to {label}?"), ALLOWS, "Allow changes"),
     }
+}
+
+/// Whether the diff on screen in a tab's Argo CD section was refused for
+/// want of a login, or for the one it was given.
+fn tab_argo_refused(tab: Option<&crate::app::ClusterTab>) -> bool {
+    use plancia_argocd::server::Problem;
+    let compared = tab.and_then(|tab| tab.argo.as_ref()).and_then(|argo| argo.compared());
+    compared.is_some_and(|compared| matches!(compared.problem, Some(Problem::LoginWanted | Problem::LoginRefused)))
 }
 
 /// What the dialog says about a login, by where Prometheus is as typed:

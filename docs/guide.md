@@ -476,6 +476,27 @@ An Application shows its source and destination, its resources, its last
 operation and its history, and can be synced (all or some resources,
 pruning, dry run), refreshed, stopped and rolled back.
 
+The **Diff** tab of an Application shows what a sync would change: every
+resource that is not as Argo CD wants it, with its lines. After a minus is
+what the cluster has, after a plus what a sync brings. A resource that is
+not in the cluster yet reads "Not in the cluster", one that is no longer
+in the source "Not in the source". A press on the arrow before a resource
+folds its lines away, and its name opens it in its list. The diff is the
+comparison Argo CD makes itself: what Argo CD was told to ignore is not in
+it, and the values of a Secret are replaced by marks. It is read again
+when the Application changes, and the button with the turning arrow reads
+it at once.
+
+This is the one thing that cluster access alone does not give: the diff
+is read from Argo CD's own API server, and that server wants a login of
+an Argo CD account. Give it in the cluster's settings, under **Argo CD**:
+a token (for example from `argocd account generate-token`), or a user
+name and password. Plancia finds the server among the Services of the
+cluster (by the label `app.kubernetes.io/name=argocd-server`) and talks to
+it over a connection through the cluster, as a port-forward does but
+without opening a port on your computer. The login is sent only there.
+The tab only reads, so it works on a read-only cluster.
+
 ## Traffic paths
 
 **Traffic paths**, under Network in the left menu, shows how traffic
@@ -686,7 +707,7 @@ On this computer it keeps, under `~/.config/plancia/`:
 | File or folder | What |
 |---|---|
 | `settings.toml` | The settings, with the highlights and the saved searches of logs, and for each cluster its saved port forwards, saved views and pins |
-| `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
+| `logins.toml` | Logins for Prometheus at an address and for Argo CD, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `templates/` | The templates you saved in Create resource |
 | `runs/` | The records of the last 200 runs of automations |

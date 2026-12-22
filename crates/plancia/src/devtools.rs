@@ -82,7 +82,7 @@
 //!   `PLANCIA_TYPE_NAME=<text>` types that into the question's name
 //!   field, and `PLANCIA_CONFIRM=1` answers the question as its button
 //!   does (which goes nowhere unless the name is right).
-//! - `PLANCIA_ARGO=<row>[:resources|history|refresh|hard|sync|sync-all|refresh-all]` with
+//! - `PLANCIA_ARGO=<row>[:resources|diff|history|refresh|hard|sync|sync-all|refresh-all]` with
 //!   `PLANCIA_SHOW=argocd` opens the Application at that row of the flat
 //!   list and shows that tab of its side panel, or asks Argo CD for that
 //!   as the buttons do (a sync is confirmed as the dialog offers it);
@@ -162,6 +162,7 @@ pub fn boot(_app: &mut crate::app::App) {
                     full: kind == "cluster-settings",
                     prometheus: String::new(),
                     login: Default::default(),
+                    argo: Default::default(),
                     protected: _app.protection_of(context).is_protected(),
                     read_only: _app.protection_of(context).read_only,
                 });
@@ -962,6 +963,7 @@ mod enabled {
                             events.extend(match what {
                                 "resources" => vec![Event::Show(Tab::Resources)],
                                 "history" => vec![Event::Show(Tab::History)],
+                                "diff" => vec![Event::Show(Tab::Diff)],
                                 "refresh" => vec![Event::Refresh { hard: false }],
                                 "hard" => vec![Event::Refresh { hard: true }],
                                 "sync" => vec![Event::Sync, Event::Confirm],

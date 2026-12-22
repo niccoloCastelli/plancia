@@ -338,8 +338,7 @@ impl ClusterSession {
                 .portforward(&pod, &[pod_port])
                 .await
                 .map_err(|err| describe(&err, &format!("reach the pod {pod}")))?;
-            let stream =
-                forwarder.take_stream(pod_port).ok_or_else(|| format!("the pod {pod} gave no connection"))?;
+            let stream = forwarder.take_stream(pod_port).ok_or_else(|| format!("the pod {pod} gave no connection"))?;
             // The forwarder lives as long as the connection is used.
             self.runtime.spawn(async move {
                 let _ = forwarder.join().await;

@@ -146,7 +146,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// The login of a cluster's Prometheus.
+/// The login of a cluster's Prometheus, or of its Argo CD.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterLogin {
     pub kubeconfig: PathBuf,
@@ -167,6 +167,10 @@ pub struct ClusterLogin {
 pub struct Logins {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub prometheus: Vec<ClusterLogin>,
+    /// The logins of Argo CD's API server, which the rendered diff of an
+    /// Application is read from: a token, or a username and password.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub argocd: Vec<ClusterLogin>,
 }
 
 impl Logins {
@@ -192,8 +196,7 @@ impl Logins {
             // The parser's message can quote the line it stopped at,
             // which may hold a password: it is not passed on.
             Err(_) => {
-                let warning =
-                    format!("the logins file {} is not valid, so no login is used for Prometheus", path.display());
+                let warning = format!("the logins file {} is not valid, so no login is used", path.display());
                 (Self::default(), Some(warning))
             }
         }
@@ -202,7 +205,7 @@ impl Logins {
     /// Write the logins to `path`, readable by its owner alone, or
     /// remove the file when there are none.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if self.prometheus.is_empty() {
+        if self.prometheus.is_empty() && self.argocd.is_empty() {
             return match std::fs::remove_file(path) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
                 _ => Ok(()),
@@ -230,6 +233,30 @@ impl Logins {
         self.prometheus.retain(|l| !(l.kubeconfig == kubeconfig && l.context == context));
         if login != Login::None {
             self.prometheus.push(ClusterLogin {
+                kubeconfig: kubeconfig.to_path_buf(),
+                context: context.to_string(),
+                login,
+            });
+        }
+        true
+    }
+
+    /// The login of a cluster's Argo CD; none when it has none.
+    pub fn argocd_of(&self, kubeconfig: &Path, context: &str) -> Login {
+        let found = self.argocd.iter().find(|l| l.kubeconfig == kubeconfig && l.context == context);
+        found.map(|l| l.login.clone()).unwrap_or_default()
+    }
+
+    /// Keep the login of a cluster's Argo CD; no login forgets it.
+    /// Returns `false` if nothing changed.
+    pub fn set_argocd(&mut self, kubeconfig: &Path, context: &str, login: Login) -> bool {
+        let login = login.typed();
+        if self.argocd_of(kubeconfig, context) == login {
+            return false;
+        }
+        self.argocd.retain(|l| !(l.kubeconfig == kubeconfig && l.context == context));
+        if login != Login::None {
+            self.argocd.push(ClusterLogin {
                 kubeconfig: kubeconfig.to_path_buf(),
                 context: context.to_string(),
                 login,

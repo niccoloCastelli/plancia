@@ -72,6 +72,8 @@ fn action<'a>(
 /// an Application.
 const RESOURCE_SYNC: f32 = 104.0;
 const RESOURCE_HEALTH: f32 = 112.0;
+/// The most lines of one resource the Diff tab draws.
+const DIFF_LINES: usize = 400;
 
 impl App {
     /// Where an Application of a tab deploys to. The cluster Argo CD runs
@@ -297,7 +299,12 @@ impl App {
         let tab = |label: &'static str, which: Tab| (label, panel.tab == which, send(Event::Show(which)));
         let tabs = detail::segmented(
             t,
-            [tab("Summary", Tab::Summary), tab("Resources", Tab::Resources), tab("History", Tab::History)],
+            [
+                tab("Summary", Tab::Summary),
+                tab("Resources", Tab::Resources),
+                tab("Diff", Tab::Diff),
+                tab("History", Tab::History),
+            ],
         );
         let running = app.operation.as_ref().is_some_and(|operation| operation.is_running());
         // A button whose request is out waits, with a spinner, until
@@ -370,6 +377,7 @@ impl App {
         let content: Element<'a, Message> = match panel.tab {
             Tab::Summary => self.argo_summary(id, app),
             Tab::Resources => self.argo_resources(id, argo, panel, app),
+            Tab::Diff => self.argo_diff(id, argo, app),
             Tab::History => self.argo_history(id, argo, panel, app),
         };
         let meta = detail::meta_line(
@@ -567,6 +575,221 @@ impl App {
             scrollable(
                 container(column(rows))
                     .padding(Padding { top: SPACE_2, bottom: SPACE_4, left: SPACE_4, right: SPACE_4 })
+                    .width(Length::Fill),
+            )
+            .direction(plancia_ui::scroll::vertical())
+            .height(Length::Fill)
+            .style(style::scroll(t)),
+        ]
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// What Argo CD wants of each resource of the Application beside what
+    /// the cluster has: the resources that differ, each with its lines.
+    fn argo_diff<'a>(&'a self, id: TabId, argo: &'a Argo, app: &'a Application) -> Element<'a, Message> {
+        use plancia_argocd::diff::Change;
+        use plancia_argocd::server::Problem;
+        let t = self.theme();
+        let send = move |event| Message::Argo(id, event);
+        let padded = |content: Element<'a, Message>| -> Element<'a, Message> {
+            container(content).padding(SPACE_4).width(Length::Fill).into()
+        };
+        let Some(compared) = argo.compared() else {
+            return padded(widget::loading(t, "Asking Argo CD for the diff."));
+        };
+        let again =
+            |label: &'static str| action(t, label, Btn::Secondary, compared.reading, Some(send(Event::Compare)));
+        if let Some(problem) = &compared.problem {
+            let context = self.tabs.iter().find(|tab| tab.id == id).map(|tab| tab.context.clone()).unwrap_or_default();
+            let title = |said: &'static str| text(said).size(UI).font(font::UI_SEMIBOLD).color(t.color(T::Text));
+            let advice = |said: &'static str| text(said).size(UI).color(t.color(T::TextSecondary)).center();
+            let block = |glyph: Icon, said: &'static str, more: &'static str, button: Element<'a, Message>| {
+                column![
+                    widget::icon(t, glyph, 24.0, T::TextMuted),
+                    title(said),
+                    advice(more),
+                    Space::new().height(SPACE_1),
+                    button
+                ]
+                .spacing(SPACE_1)
+                .padding(Padding::from([SPACE_5, 0.0]))
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+            };
+            let settings = || {
+                let open = Message::Shell(crate::shell::Msg::Cluster(crate::clusters::ClusterMsg::Edit(
+                    context.clone(),
+                    true,
+                )));
+                widget::labelled_button(t, Some(Icon::Settings), "Cluster settings", Btn::Secondary, Some(open))
+            };
+            return padded(match problem {
+                Problem::LoginWanted => block(
+                    Icon::Lock,
+                    "Argo CD asks for a login.",
+                    "The diff is read from Argo CD's own API server. Give a login in this cluster's settings.",
+                    settings(),
+                )
+                .into(),
+                Problem::LoginRefused => block(
+                    Icon::Lock,
+                    "Argo CD refused the login.",
+                    "Check the login of Argo CD in this cluster's settings.",
+                    settings(),
+                )
+                .into(),
+                Problem::NoServer => block(
+                    Icon::Search,
+                    "Argo CD's API server was not found.",
+                    "The diff is read from it. It is looked for among the Services of the cluster, by the label \
+                     app.kubernetes.io/name=argocd-server.",
+                    again("Look again"),
+                )
+                .into(),
+                Problem::Denied => column![
+                    widget::banner(
+                        t,
+                        Banner::Error,
+                        "The Argo CD account of this cluster's login may not read this Application.",
+                        None
+                    ),
+                    again("Read again"),
+                ]
+                .spacing(SPACE_3)
+                .into(),
+                Problem::Other(said) => column![
+                    widget::banner(t, Banner::Error, widget::sentence(format!("{said}.")), None),
+                    again("Read again"),
+                ]
+                .spacing(SPACE_3)
+                .into(),
+            });
+        }
+        let Some((diff, read)) = &compared.diff else {
+            return padded(widget::loading(t, "Asking Argo CD for the diff."));
+        };
+        let count = |count: usize| if count == 1 { "1 resource".to_string() } else { format!("{count} resources") };
+        let said = match (diff.resources.len(), diff.compared) {
+            (0, 0) => "Argo CD compares no resources for this Application.".to_string(),
+            (0, all) => format!(
+                "No difference: {} as Argo CD wants.",
+                match all {
+                    1 => "the 1 resource is".to_string(),
+                    all => format!("all {all} resources are"),
+                }
+            ),
+            (differ, all) => format!("{differ} of {} differ.", count(all)),
+        };
+        let when = match self.now - read {
+            seconds if seconds < 5 => "read just now".to_string(),
+            seconds => format!("read {} ago", age(seconds)),
+        };
+        let reload: Element<'a, Message> = if compared.reading {
+            widget::icon(t, Icon::LoaderCircle, ICON_SM, T::TextSecondary)
+        } else {
+            widget::icon_button(t, Icon::RotateCw, "Read the diff again", Some(send(Event::Compare)))
+        };
+        let mut top = column![
+            row![
+                text(said).size(UI).color(t.color(T::Text)).width(Length::Fill),
+                text(when).size(UI_SMALL).color(t.color(T::TextSecondary)),
+                reload,
+            ]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center)
+            .height(ROW_HEIGHT),
+        ]
+        .spacing(SPACE_1);
+        if !diff.resources.is_empty() {
+            top = top.push(
+                text("After a minus, what the cluster has; after a plus, what a sync brings.")
+                    .size(UI_SMALL)
+                    .color(t.color(T::TextSecondary)),
+            );
+        }
+        // Each resource under a line of its own, which folds its lines away.
+        let place = self.argo_place(id, app);
+        let there = match &place {
+            Place::Here => Some(id),
+            Place::Tab(there, _) => Some(*there),
+            Place::Elsewhere => None,
+        };
+        let mut blocks = column![].spacing(SPACE_3);
+        for (index, resource) in diff.resources.iter().enumerate() {
+            let key =
+                (resource.group.clone(), resource.kind.clone(), resource.namespace.clone(), resource.name.clone());
+            let open = !compared.closed.contains(&key);
+            let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+            let fold = button(widget::icon(t, chevron, ICON_SM, T::TextSecondary))
+                .padding(2)
+                .style(style::link(t))
+                .on_press(send(Event::FoldDiff(index)));
+            let mut line = row![fold].spacing(SPACE_2).align_y(Alignment::Center);
+            if let Some(icon) = crate::icons::icon_of(&resource.kind, false) {
+                line = line.push(plancia_ui::tip::tip(
+                    t,
+                    widget::icon(t, icon, ICON_MD, T::TextSecondary),
+                    resource.kind.clone(),
+                ));
+            }
+            // In a cluster that is open the name leads to the object,
+            // unless it is not there.
+            let label = text(resource.name.clone()).size(UI).font(font::UI_MEDIUM).wrapping(Wrapping::None);
+            let name: Element<'a, Message> = match there.filter(|_| resource.change != Change::Missing) {
+                Some(there) => {
+                    let namespace = resource
+                        .namespace
+                        .clone()
+                        .or(Some(app.destination_namespace.clone()).filter(|n| !n.is_empty()));
+                    let key = plancia_core::ObjKey::new(namespace.as_deref(), &resource.name);
+                    button(label)
+                        .padding(0)
+                        .style(style::link(t))
+                        .on_press(Message::Reveal(there, resource.group.clone(), resource.kind.clone(), key))
+                        .into()
+                }
+                None => label.color(t.color(T::Text)).into(),
+            };
+            let kind = match resource.namespace.as_deref() {
+                Some(namespace) => format!("{} in {namespace}", resource.kind),
+                None => resource.kind.clone(),
+            };
+            line = line
+                .push(name)
+                .push(
+                    container(text(kind).size(UI_SMALL).color(t.color(T::TextSecondary)).wrapping(Wrapping::None))
+                        .width(Length::Fill)
+                        .clip(true),
+                )
+                .push(text(resource.change.words()).size(UI_SMALL).color(t.color(T::TextSecondary)))
+                .push(
+                    text(format!("+{} \u{2212}{}", resource.added, resource.removed))
+                        .size(MONO)
+                        .font(font::MONO)
+                        .color(t.color(T::TextSecondary)),
+                );
+            let mut block = column![line.height(ROW_HEIGHT - SPACE_1)].spacing(SPACE_1);
+            if open {
+                // A resource of thousands of lines shows its first ones.
+                let shown = &resource.lines[..resource.lines.len().min(DIFF_LINES)];
+                let lines = container(self.diff_view(shown)).width(Length::Fill).style(move |_| container::Style {
+                    border: iced::Border { color: t.color(T::Border), width: 1.0, radius: RADIUS_SM.into() },
+                    ..container::Style::default()
+                });
+                block = block.push(lines);
+                if resource.lines.len() > DIFF_LINES {
+                    let more = resource.lines.len() - DIFF_LINES;
+                    block = block.push(widget::muted(t, format!("And {more} more lines, not shown.")));
+                }
+            }
+            blocks = blocks.push(block);
+        }
+        column![
+            container(top).padding(Padding { top: SPACE_3, bottom: SPACE_2, left: SPACE_4, right: SPACE_4 }),
+            scrollable(
+                container(blocks)
+                    .padding(Padding { top: SPACE_1, bottom: SPACE_4, left: SPACE_4, right: SPACE_4 })
                     .width(Length::Fill),
             )
             .direction(plancia_ui::scroll::vertical())

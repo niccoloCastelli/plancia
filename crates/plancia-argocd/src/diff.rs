@@ -86,6 +86,14 @@ pub fn managed(answer: &Value) -> Vec<Managed> {
             .find_map(|key| item.get(key).and_then(Value::as_str))
             .and_then(|state| serde_json::from_str::<Value>(state).ok())
             .filter(|state| !state.is_null())
+            .map(|mut state| {
+                // Who wrote which field is bookkeeping of the API server:
+                // left out, as everywhere an object is shown.
+                if let Some(Value::Object(metadata)) = state.get_mut("metadata") {
+                    metadata.remove("managedFields");
+                }
+                state
+            })
     };
     let items = answer.get("items").and_then(Value::as_array);
     items
@@ -106,9 +114,7 @@ pub fn managed(answer: &Value) -> Vec<Managed> {
 fn yaml(state: Option<&Value>) -> String {
     match state {
         None => String::new(),
-        Some(state) => {
-            serde_saphyr::to_string(state).unwrap_or_else(|err| format!("# could not be rendered: {err}\n"))
-        }
+        Some(state) => serde_saphyr::to_string(state).unwrap_or_else(|err| format!("# could not be rendered: {err}\n")),
     }
 }
 
@@ -164,7 +170,8 @@ mod tests {
             {"kind": "ConfigMap", "namespace": "shop", "name": "new", "normalizedLiveState": "null",
              "predictedLiveState": state(json!({"kind": "ConfigMap", "data": {"a": "1"}}))},
             {"kind": "ConfigMap", "namespace": "shop", "name": "old",
-             "liveState": state(json!({"kind": "ConfigMap", "data": {"b": "2"}})), "targetState": "null"},
+             "liveState": state(json!({"kind": "ConfigMap", "data": {"b": "2"},
+                 "metadata": {"name": "old", "managedFields": [{"manager": "kubectl"}]}})), "targetState": "null"},
             {"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate", "hook": true,
              "predictedLiveState": state(json!({"kind": "Job"}))},
             {"kind": "Namespace", "name": "shop"},
@@ -214,7 +221,8 @@ mod tests {
         // What is not in the cluster is all new, what is not in the
         // source all goes.
         assert_eq!((diff.resources[1].added, diff.resources[1].removed), (3, 0));
-        assert_eq!((diff.resources[2].added, diff.resources[2].removed), (0, 3));
+        assert_eq!((diff.resources[2].added, diff.resources[2].removed), (0, 5));
+        assert!(!format!("{:?}", diff.resources[2].lines).contains("managedFields"));
         assert_eq!(Change::Missing.words(), "Not in the cluster");
     }
 }

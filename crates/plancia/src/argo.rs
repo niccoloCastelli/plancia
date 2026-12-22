@@ -10,10 +10,17 @@
 //! with it, so the section follows each thing it asked for ([`Pending`])
 //! on the Application itself until the controller has done it, has
 //! failed, or has shown no sign of life for too long, and says so.
+//!
+//! One thing is asked of Argo CD's own API server: the rendered diff of
+//! the Application in the panel ([`Compared`]), what Argo CD wants of
+//! each resource beside what the cluster has. It is read when the Diff
+//! tab shows, and again when the Application says its state changed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use plancia_argocd::diff::AppDiff;
+use plancia_argocd::server::{Known, Problem, Server};
 use plancia_argocd::{Application, Resource, SyncOptions};
 use plancia_core::{
     ApiCatalog, CellValue, DynamicObject, ObjKey, Query, ResourceKind, ResourceStore, Update, WatchHandle, WatchStatus,
@@ -76,7 +83,52 @@ fn sort_key(app: &Application, column: usize) -> CellValue {
 pub enum Tab {
     Summary,
     Resources,
+    /// What Argo CD wants beside what the cluster has.
+    Diff,
     History,
+}
+
+/// A resource of an Application by what names it: group, kind,
+/// namespace, name.
+pub type ResourceKey = (String, String, Option<String>, String);
+
+/// The rendered diff of the Application in the panel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compared {
+    pub key: ObjKey,
+    /// What was read last, and when.
+    pub diff: Option<(AppDiff, i64)>,
+    /// Why the last read gave nothing.
+    pub problem: Option<Problem>,
+    /// A read is on its way.
+    pub reading: bool,
+    /// The resources whose lines are folded away.
+    pub closed: BTreeSet<ResourceKey>,
+    /// The read whose answer is waited for.
+    request: u64,
+    /// How the Application stood when the read was asked for.
+    mark: String,
+}
+
+impl Compared {
+    /// The number of the read whose answer is waited for, or was taken
+    /// last.
+    #[cfg(test)]
+    pub fn request(&self) -> u64 {
+        self.request
+    }
+}
+
+/// What Argo CD's API server answered a read of the diff: the diff, and
+/// what was learned on the way, for the next read.
+pub type DiffAnswer = Result<(AppDiff, Server, Known), Problem>;
+
+/// What of an Application says that its diff is no longer the one that
+/// was read: what it was compared with and how it and each resource
+/// came out.
+fn mark(app: &Application) -> String {
+    let resources: Vec<&str> = app.resources.iter().map(|resource| resource.sync.as_str()).collect();
+    format!("{}|{}|{}", app.sync, app.revision, resources.join(","))
 }
 
 /// The selected Application, as the side panel shows it.
@@ -86,7 +138,7 @@ pub struct Detail {
     pub tab: Tab,
     /// The resources ticked for a sync of only some: `(group, kind,
     /// namespace, name)`.
-    pub picked: BTreeSet<(String, String, Option<String>, String)>,
+    pub picked: BTreeSet<ResourceKey>,
 }
 
 /// A question before Argo CD is asked for something.
@@ -314,6 +366,12 @@ pub enum Event {
     /// The patch of this [`Pending`] was taken, leaving the Application
     /// at that resource version, or was refused.
     Done(u64, Result<Option<String>, String>),
+    /// Read the diff of the Application in the panel again.
+    Compare,
+    /// The read with this number was answered.
+    Compared(u64, DiffAnswer),
+    /// Fold the lines of a resource of the diff away, or bring them back.
+    FoldDiff(usize),
     DismissToast(u64),
     HoverToast(u64, bool),
 }
@@ -331,6 +389,14 @@ pub enum Effect {
     },
     /// Several patches at once.
     Patches(Vec<Effect>),
+    /// Ask Argo CD's API server for the diff of an Application, with
+    /// what earlier reads learned, and answer with [`Event::Compared`].
+    Compare {
+        key: ObjKey,
+        request: u64,
+        server: Option<Server>,
+        known: Known,
+    },
 }
 
 #[derive(Debug)]
@@ -353,6 +419,14 @@ pub struct Argo {
     /// it shows; in Argo CD's order without one.
     pub resources_sort: Option<Sort>,
     pub detail: Option<Detail>,
+    /// The diff of the Application in the panel, once its Diff tab was
+    /// shown.
+    pub compared: Option<Compared>,
+    /// Where Argo CD's API server is and what reads of it learned: kept
+    /// while the section is, in memory only.
+    server: Option<Server>,
+    known: Known,
+    next_request: u64,
     pub ask: Option<Ask>,
     /// Whether the cluster is protected or read-only.
     pub protect: crate::protect::Protection,
@@ -391,6 +465,10 @@ impl Argo {
             sort: None,
             resources_sort: None,
             detail: None,
+            compared: None,
+            server: None,
+            known: Known::default(),
+            next_request: 0,
             ask: None,
             protect: Default::default(),
             toasts: Toasts::default(),
@@ -406,8 +484,9 @@ impl Argo {
         argo
     }
 
-    /// Merge a batch from the store, at time `now`.
-    pub fn apply(&mut self, updates: &[Update], now: i64) {
+    /// Merge a batch from the store, at time `now`. An Application whose
+    /// diff is on screen and that changed has it read again.
+    pub fn apply(&mut self, updates: &[Update], now: i64) -> Effect {
         let mut changed = false;
         for update in updates.iter().filter(|update| Some(&update.query) == self.query.as_ref()) {
             for object in &update.applied {
@@ -424,7 +503,36 @@ impl Argo {
         if changed {
             self.rebuild();
             self.settle(now);
+            let shows = self.detail.as_ref().is_some_and(|detail| detail.tab == Tab::Diff);
+            let moved = match (&self.compared, self.selected()) {
+                (Some(compared), Some(app)) => !compared.reading && compared.mark != mark(app),
+                _ => false,
+            };
+            if shows && moved {
+                return self.compare();
+            }
         }
+        Effect::None
+    }
+
+    /// Ask for the diff of the Application in the panel. What was read
+    /// before stays on screen until the answer is there.
+    fn compare(&mut self) -> Effect {
+        let Some(app) = self.selected() else { return Effect::None };
+        let key = ObjKey::new(Some(&app.namespace), &app.name);
+        let mark = mark(app);
+        let request = self.next_request;
+        self.next_request += 1;
+        let kept = self.compared.take().filter(|compared| compared.key == key);
+        let (diff, closed) = kept.map(|compared| (compared.diff, compared.closed)).unwrap_or_default();
+        self.compared = Some(Compared { key: key.clone(), diff, problem: None, reading: true, closed, request, mark });
+        Effect::Compare { key, request, server: self.server.clone(), known: self.known.clone() }
+    }
+
+    /// The diff of the Application in the panel, if it is that one's.
+    pub fn compared(&self) -> Option<&Compared> {
+        let key = &self.detail.as_ref()?.key;
+        self.compared.as_ref().filter(|compared| &compared.key == key)
     }
 
     /// Read the Applications again and lay the lines out.
@@ -488,6 +596,7 @@ impl Argo {
         // The panel goes with its Application.
         if self.detail.as_ref().is_some_and(|detail| !self.objects.contains_key(&detail.key)) {
             self.detail = None;
+            self.compared = None;
         }
     }
 
@@ -914,6 +1023,10 @@ impl Argo {
                         tab,
                         picked: BTreeSet::new(),
                     });
+                    // The Diff tab stays the tab: it reads this one's.
+                    if tab == Tab::Diff {
+                        return self.compare();
+                    }
                 }
                 None => {}
             },
@@ -930,6 +1043,68 @@ impl Argo {
             Event::Show(tab) => {
                 if let Some(detail) = &mut self.detail {
                     detail.tab = tab;
+                }
+                // The diff is read when its tab shows: the first time,
+                // after a failure, and when the Application has changed
+                // since.
+                let app = self.selected().map(mark);
+                let due = match (self.compared(), app) {
+                    (Some(compared), Some(now)) => {
+                        !compared.reading && (compared.problem.is_some() || compared.mark != now)
+                    }
+                    (None, Some(_)) => true,
+                    (_, None) => false,
+                };
+                if tab == Tab::Diff && due {
+                    return self.compare();
+                }
+            }
+            Event::Compare => {
+                if self.compared().is_none_or(|compared| !compared.reading) {
+                    return self.compare();
+                }
+            }
+            Event::Compared(request, answer) => {
+                let Some(compared) = self.compared.as_mut().filter(|compared| compared.request == request) else {
+                    return Effect::None;
+                };
+                compared.reading = false;
+                match answer {
+                    Ok((diff, server, known)) => {
+                        // A resource that no longer differs is no longer folded.
+                        let differs: BTreeSet<ResourceKey> = diff
+                            .resources
+                            .iter()
+                            .map(|r| (r.group.clone(), r.kind.clone(), r.namespace.clone(), r.name.clone()))
+                            .collect();
+                        compared.closed.retain(|key| differs.contains(key));
+                        compared.diff = Some((diff, now));
+                        compared.problem = None;
+                        self.server = Some(server);
+                        self.known = known;
+                    }
+                    Err(problem) => {
+                        // What a login was exchanged for is not tried again.
+                        if matches!(problem, Problem::LoginRefused | Problem::LoginWanted) {
+                            self.known = Known::default();
+                        }
+                        if problem == Problem::NoServer {
+                            self.server = None;
+                        }
+                        compared.diff = None;
+                        compared.problem = Some(problem);
+                    }
+                }
+            }
+            Event::FoldDiff(index) => {
+                if let Some(compared) = &mut self.compared
+                    && let Some((diff, _)) = &compared.diff
+                    && let Some(r) = diff.resources.get(index)
+                {
+                    let key = (r.group.clone(), r.kind.clone(), r.namespace.clone(), r.name.clone());
+                    if !compared.closed.remove(&key) {
+                        compared.closed.insert(key);
+                    }
                 }
             }
             Event::Pick(index) => {
@@ -1114,7 +1289,7 @@ fn stamp(operation: &plancia_argocd::Operation) -> (Option<i64>, Option<i64>, St
 /// The name of the group of Applications no ApplicationSet generated.
 pub const NO_SET: &str = "No ApplicationSet";
 
-fn pick_key(resource: &Resource) -> (String, String, Option<String>, String) {
+fn pick_key(resource: &Resource) -> ResourceKey {
     (resource.group.clone(), resource.kind.clone(), resource.namespace.clone(), resource.name.clone())
 }
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- An Argo CD Application has a **Diff** tab in its side panel: the
+  resources that are not as Argo CD wants them, each with its lines, what
+  the cluster has after a minus and what a sync brings after a plus. A
+  resource that is not in the cluster yet, or no longer in the source,
+  says so. It is the comparison Argo CD itself makes, so it leaves out
+  what Argo CD was told to ignore and shows no value of a Secret. It is
+  read again when the Application changes, and it only reads, so it works
+  on a read-only cluster too.
+- The diff comes from Argo CD's own API server, which Plancia finds in the
+  cluster and reaches over one connection through the cluster, without
+  opening a port on this computer. That server wants a login of an Argo CD
+  account: the cluster's settings have an **Argo CD** section for a token,
+  or a user name and password, kept in `logins.toml` like the login of
+  Prometheus.
 - Every table sorts by a press on a column's header, as the lists of
   resources do: ascending, then descending, then back to its own order,
   with the same arrow in the header. New with this: Traffic paths, the

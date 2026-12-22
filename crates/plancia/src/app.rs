@@ -1188,9 +1188,10 @@ impl App {
                     helm.apply(&updates, &tab.browser.namespaces);
                 }
                 tab.pins.apply(&updates);
-                if let Some(argo) = &mut tab.argo {
-                    argo.apply(&updates, self.now);
-                }
+                let compare = match &mut tab.argo {
+                    Some(argo) => argo.apply(&updates, self.now),
+                    None => crate::argo::Effect::None,
+                };
                 if let Some(traffic) = &mut tab.traffic {
                     traffic.apply(&updates);
                 }
@@ -1216,7 +1217,7 @@ impl App {
                 } else {
                     Task::none()
                 };
-                Task::batch([self.run(id, effect), settled])
+                Task::batch([self.run(id, effect), settled, self.run_argo(id, compare)])
             }
             Message::Browse(id, action) => {
                 if let Action::Drawer(event) = action {
@@ -2131,6 +2132,32 @@ impl App {
         match effect {
             Effect::None => Task::none(),
             Effect::Patches(effects) => Task::batch(effects.into_iter().map(|effect| self.run_argo(id, effect))),
+            Effect::Compare { key, request, server, known } => {
+                let done = move |answer| Message::Argo(id, Event::Compared(request, answer));
+                let tab = self.tabs.iter().find(|t| t.id == id);
+                let Some(session) = tab.and_then(|tab| tab.session.clone()) else {
+                    let said = "the cluster is not connected".to_string();
+                    return Task::done(done(Err(plancia_argocd::server::Problem::Other(said))));
+                };
+                let login = match tab.and_then(|tab| self.catalog.get(&tab.context).map(|entry| (entry, tab))) {
+                    Some((entry, tab)) => self.logins.argocd_of(&entry.source, &tab.context),
+                    None => Default::default(),
+                };
+                Task::perform(
+                    async move {
+                        use plancia_argocd::{diff, server as argo};
+                        let namespace = key.namespace.clone().unwrap_or_default();
+                        let server = match server {
+                            Some(server) => server,
+                            None => argo::find(&session, &namespace).await?,
+                        };
+                        let (managed, known) =
+                            argo::managed_resources(&session, &server, &login, known, &namespace, &key.name).await?;
+                        Ok((diff::compare(&managed, diff::CONTEXT), server, known))
+                    },
+                    done,
+                )
+            }
             Effect::Patch { key, patch, action, pending } => {
                 let done = move |result| Message::Argo(id, Event::Done(pending, result));
                 let tab = self.tabs.iter().find(|t| t.id == id);
