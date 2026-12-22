@@ -491,9 +491,37 @@ will be given at its foot.
   comes with, the manifest, and the hooks, each with the moments it runs
   at. A preview made before you changed something says so.
 
-**Install** runs the command; Ctrl+S in the values does the same. When it
-is done the page closes on the new release. When Helm refuses, what it
-said stays on the page and nothing you filled in is lost.
+**Next** leads from one step to the next, and arriving at the Preview
+asks Helm for it. **Install** runs the command from any step; Ctrl+S in
+the values does the same. When it is done the page closes on the new
+release. When Helm refuses, what it said stays on the page and nothing
+you filled in is lost. Leaving the page with values you wrote asks first.
+
+Removing a repository asks first: it is removed from Helm on your
+computer, for the `helm` command in a terminal too.
+
+### While Helm runs
+
+An install, an upgrade, a rollback and an uninstall are followed on a
+page of their own, from the moment they start:
+
+- how long Helm has been running, and whether it ended well;
+- **what holds it back**, at the top, when something does: an object that
+  cannot be deleted because a finalizer keeps it (with the finalizer's
+  name: it stays until whatever set the finalizer takes it away, or you
+  remove the finalizer from the object), a workload whose pods cannot
+  pull their image or keep crashing, a hook that has not ended;
+- the objects of the release as they are in the cluster right now, with
+  the chart's hooks, each line opening into what is under it;
+- what Helm says, line by line.
+
+The arrow goes back to the releases while the command runs; a strip
+above them leads back to it. When Helm fails the page stays with what it
+said. After an uninstall it stays as long as objects of the release are
+still in the cluster, which is where a finalizer shows: Helm reports the
+release as uninstalled, and the object is still there.
+
+Helm runs as a command of Plancia: closing Plancia while it runs ends it.
 
 **Upgrade**, in a release's Summary, is the same page for that release.
 Helm does not record where a chart came from, so give the chart again

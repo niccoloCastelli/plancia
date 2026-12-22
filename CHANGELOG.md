@@ -20,8 +20,23 @@
   upgrade can be previewed too: the computed values and the manifest are
   set against the ones the release has now. The chart is still yours to
   give each time.
+- An install, an upgrade, a rollback and an uninstall are followed while
+  they run, on a page of their own: how long Helm has been at it, what
+  Helm says line by line, and the objects of the release as they are in
+  the cluster right now, the chart's hooks among them. What holds the
+  command back is said at the top in plain words: an object that cannot
+  be deleted because a finalizer keeps it, a pod that cannot pull its
+  image or keeps crashing, a hook that does not end. You can go back to
+  the releases while it runs; a strip there leads back. After an
+  uninstall the page stays while objects of the release are still in
+  the cluster, and when Helm fails it stays with what Helm said in full.
+- In every list of a release's objects, one that is being deleted says
+  so, and names the finalizers that keep it.
 - A release lists its hooks in its Summary, with how the last run of each
   ended.
+- Removing a repository on the install page asks first, since it is
+  removed from Helm on the computer and not only from Plancia; leaving
+  the page with values you wrote asks before it drops them.
 - A protected cluster asks a plain question before a chart is installed;
   a read-only cluster has no install.
 - Every table sorts by a press on a column's header, as the lists of

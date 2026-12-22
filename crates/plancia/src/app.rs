@@ -1360,18 +1360,23 @@ impl App {
                     crate::helm::Effect::Run(action, target, label) => {
                         let Some(binary) = helm.helm.clone() else { return Task::none() };
                         let gate = tab.gate.clone();
-                        Task::perform(
-                            async move {
+                        // What Helm says while it works comes line by
+                        // line, and how it ended last.
+                        let stream =
+                            iced::stream::channel(64, async move |mut out: mpsc::Sender<crate::helm::Event>| {
                                 use plancia_helm::cli::Action;
-                                let result = plancia_helm::cli::run(&binary, &action, &target, &gate).await;
+                                let mut lines = out.clone();
+                                let hear = move |line: String| {
+                                    let _ = lines.try_send(crate::helm::Event::Said(line));
+                                };
+                                let result = plancia_helm::cli::follow(&binary, &action, &target, &gate, hear).await;
                                 // The values of an install or an upgrade were in a file of their own.
                                 if let Action::Upgrade { values, .. } | Action::Install { values, .. } = &action {
                                     let _ = std::fs::remove_file(values);
                                 }
-                                (label, result)
-                            },
-                            move |(label, result)| Message::Helm(id, crate::helm::Event::Ran(label, result)),
-                        )
+                                let _ = out.send(crate::helm::Event::Ran(label, result)).await;
+                            });
+                        Task::run(stream, move |event| Message::Helm(id, event))
                     }
                     crate::helm::Effect::Jobs(jobs) => {
                         let Some(binary) = helm.helm.clone() else { return Task::none() };
@@ -2169,6 +2174,9 @@ impl App {
                 tab.helm = Some(helm);
             }
             (Section::Helm, ..) => {}
+            // Away from the section its watch is let go, unless a helm
+            // command runs or its page was not put away.
+            _ if tab.helm.as_ref().is_some_and(crate::helm::Helm::is_busy) => {}
             _ => tab.helm = None,
         }
         // And the Argo CD section its Applications.

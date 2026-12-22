@@ -169,12 +169,97 @@ async fn output(helm: &Path, arguments: Vec<String>) -> Result<String, String> {
     }
 }
 
-/// What Helm said went wrong, from what it printed: its `Error:` lines
-/// without the word, when it wrote any (Helm 4 logs the same failure
-/// once more before them, as `level=ERROR ...`), or everything.
+/// What Helm said went wrong, from what it printed: from its `Error:`
+/// line on, without the word, when it wrote one (Helm 4 logs the same
+/// failure once more before it, as `level=ERROR ...`), or everything.
 pub fn failure(printed: &str) -> String {
-    let errors: Vec<&str> = printed.lines().filter_map(|line| line.strip_prefix("Error: ")).collect();
-    if errors.is_empty() { printed.trim().to_string() } else { errors.join("\n") }
+    let lines: Vec<&str> = printed.lines().collect();
+    match lines.iter().position(|line| line.starts_with("Error: ")) {
+        Some(at) => {
+            let told = lines[at..].iter().map(|line| line.strip_prefix("Error: ").unwrap_or(line));
+            told.filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n")
+        }
+        None => printed.trim().to_string(),
+    }
+}
+
+/// [`run`], heard while it goes: `said` gets each line Helm logs as it
+/// works (`--debug`: the chart it fetches, what it creates, what it
+/// waits for), in plain words ([`log_line`]). The result is the same as
+/// that of `run`.
+pub async fn follow(
+    helm: &Path,
+    action: &Action,
+    target: &Target,
+    gate: &Gate,
+    mut said: impl FnMut(String),
+) -> Result<String, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let what = format!("{} {}", action.verb().to_lowercase(), target.name);
+    gate.allow(&what).map_err(|refused| refused.to_string())?;
+    let mut arguments = arguments(action, target);
+    arguments.push("--debug".to_string());
+    let mut child = tokio::process::Command::new(helm)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| format!("helm could not be started: {err}"))?;
+    let (Some(mut stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err("helm could not be heard".to_string());
+    };
+    // Both are read to their end at once: neither pipe may fill up.
+    let printed = async {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text).await;
+        text
+    };
+    let logged = async {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut errors = String::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            match log_line(&line) {
+                Some(told) => said(told),
+                None => {
+                    errors.push_str(&line);
+                    errors.push('\n');
+                }
+            }
+        }
+        errors
+    };
+    let (printed, errors) = tokio::join!(printed, logged);
+    let status = child.wait().await.map_err(|err| format!("helm could not be waited for: {err}"))?;
+    if status.success() {
+        // With --debug the release is printed at length: its head is enough.
+        Ok(printed.lines().take_while(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n"))
+    } else {
+        let told = failure(&errors);
+        Err(if told.is_empty() { format!("helm ended with {status}") } else { told })
+    }
+}
+
+/// A line of Helm's log in plain words: `level=DEBUG msg="waiting for
+/// resource" name=web kind=Deployment` reads `waiting for resource:
+/// name=web kind=Deployment`. `None` for a line that is not of the log
+/// (the error Helm ends with), and for the error the log repeats.
+pub fn log_line(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("level=")?;
+    let (level, rest) = rest.split_once(' ')?;
+    if level == "ERROR" {
+        return None;
+    }
+    let rest = rest.strip_prefix("msg=")?;
+    let (message, fields) = match rest.strip_prefix('"') {
+        Some(quoted) => {
+            let end = quoted.find("\" ").unwrap_or(quoted.trim_end_matches('"').len());
+            (&quoted[..end], quoted.get(end + 2..).unwrap_or_default())
+        }
+        None => rest.split_once(' ').unwrap_or((rest, "")),
+    };
+    Some(if fields.trim().is_empty() { message.to_string() } else { format!("{message}: {}", fields.trim()) })
 }
 
 /// What an install or an upgrade would make of the release, without
@@ -423,6 +508,42 @@ mod tests {
                        Error: INSTALLATION FAILED: cannot reuse a name that is still in use";
         assert_eq!(failure(printed), "INSTALLATION FAILED: cannot reuse a name that is still in use");
         assert_eq!(failure(" something else \n"), "something else");
+        // What follows the error belongs to it.
+        let waited = "Error: INSTALLATION FAILED: resource Deployment/shop/web not ready\ncontext deadline exceeded\n";
+        assert_eq!(
+            failure(waited),
+            "INSTALLATION FAILED: resource Deployment/shop/web not ready\ncontext deadline exceeded"
+        );
+    }
+
+    #[test]
+    fn helm_s_log_reads_in_plain_words() {
+        assert_eq!(
+            log_line("level=DEBUG msg=\"waiting for resource\" namespace=shop name=web kind=Deployment").as_deref(),
+            Some("waiting for resource: namespace=shop name=web kind=Deployment")
+        );
+        assert_eq!(
+            log_line("level=DEBUG msg=\"set up default downloader cache\"").as_deref(),
+            Some("set up default downloader cache")
+        );
+        assert_eq!(
+            log_line("level=DEBUG msg=fetching url=http://charts/web.tgz").as_deref(),
+            Some("fetching: url=http://charts/web.tgz")
+        );
+        // The error is said once, by the line Helm ends with.
+        assert_eq!(log_line("level=ERROR msg=\"release name check failed\" error=\"in use\""), None);
+        assert_eq!(log_line("Error: INSTALLATION FAILED: in use"), None);
+    }
+
+    #[tokio::test]
+    async fn a_followed_command_is_gated_and_says_when_it_cannot_start() {
+        let gate = Gate::default();
+        gate.set_read_only(true);
+        let missing = Path::new("/nonexistent/helm");
+        let refused = follow(missing, &Action::Uninstall, &target(), &gate, |_| {}).await.unwrap_err();
+        assert!(refused.contains("read-only in Plancia"), "{refused}");
+        let started = follow(missing, &Action::Uninstall, &target(), &Gate::default(), |_| {}).await.unwrap_err();
+        assert!(started.starts_with("helm could not be started"), "{started}");
     }
 
     #[test]

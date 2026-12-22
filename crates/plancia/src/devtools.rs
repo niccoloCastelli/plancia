@@ -935,12 +935,16 @@ mod enabled {
                             // that upgrades that release. `PLANCIA_HELM_PLAN`
                             // then fills it in, a step every 600 ms:
                             // `chart=..,version=..,name=..,namespace=..,
-                            // search=..,pick=<n>,values=<yaml>,nohooks,create,
+                            // search=..,pick=<n>,values=<yaml>,nohooks,create,wait,
                             // step=values|preview,theirs,preview,
                             // shown=manifest|hooks,run`.
                             let page = match (row, shown) {
                                 ("install", _) => Some(crate::helm::Event::Install),
                                 (_, "upgrade") => Some(crate::helm::Event::Upgrade),
+                                // `<row>:uninstall` uninstalls that
+                                // release, and the picture shows the
+                                // command being followed.
+                                (_, "uninstall") => Some(crate::helm::Event::Uninstall),
                                 _ => None,
                             };
                             if let Some(page) = page {
@@ -984,6 +988,7 @@ mod enabled {
                                         )),
                                         "nohooks" => Plan::RunHooks(false),
                                         "create" => Plan::CreateNamespace(true),
+                                        "wait" => Plan::Wait(true),
                                         "step" if value == "values" => Plan::Step(Step::Values),
                                         "step" if value == "preview" => Plan::Step(Step::Preview),
                                         "theirs" => Plan::Theirs(true),
@@ -994,7 +999,13 @@ mod enabled {
                                         _ => return None,
                                     })
                                 });
+                                let confirm = matches!(page, crate::helm::Event::Uninstall);
                                 steps = steps.chain(Task::done(Message::Helm(tab, page)));
+                                if confirm {
+                                    steps = steps
+                                        .chain(settle(300))
+                                        .chain(Task::done(Message::Helm(tab, crate::helm::Event::Confirm)));
+                                }
                                 for event in events {
                                     let message = Message::Helm(tab, crate::helm::Event::Plan(event));
                                     // The sleep starts when its turn comes,

@@ -16,12 +16,15 @@ use crate::app::{App, ClusterTab, Message, TabId, yaml_id};
 use crate::helm::install::{Event, Plan, Preview, Shown, Step, What};
 use crate::helm::{Event as HelmEvent, Helm};
 
-/// The width of the labels before the fields of the Chart step.
-const LABEL_WIDTH: f32 = 96.0;
-/// The widest the Chart step's form grows.
-const FORM_WIDTH: f32 = 820.0;
+/// The widest a field of the Chart step grows.
+const FIELD_WIDTH: f32 = 480.0;
+/// The widest the lists of the Chart step grow: the repositories and
+/// the charts found in them.
+const LIST_WIDTH: f32 = 760.0;
 /// How many charts of a search show.
 const FOUND_SHOWN: usize = 40;
+/// The room of the command at the foot: two lines of it.
+const COMMAND_HEIGHT: f32 = 30.0;
 
 impl App {
     pub(crate) fn helm_plan_page<'a>(
@@ -37,10 +40,11 @@ impl App {
             What::Install => "Install a chart".to_string(),
             What::Upgrade(release) => format!("Upgrade {}", release.name),
         };
+        // Numbered: these are steps in an order, not views of one thing.
         let step = |label: &'static str, which: Step| (label, plan.step == which, send(Event::Step(which)));
         let steps = detail::segmented(
             t,
-            [step("Chart", Step::Chart), step("Values", Step::Values), step("Preview", Step::Preview)],
+            [step("1 Chart", Step::Chart), step("2 Values", Step::Values), step("3 Preview", Step::Preview)],
         );
         let header = column![
             row![
@@ -59,27 +63,37 @@ impl App {
             Step::Values => self.plan_values(id, plan),
             Step::Preview => self.plan_preview(id, plan),
         };
-        // The foot: what Helm said when it failed, the command, the buttons.
+        // The foot: the command, or the one thing still missing, and the
+        // buttons.
         let kubeconfig = self.catalog.get(&tab.context).map(|entry| entry.source.clone()).unwrap_or_default();
         let problem = plan.problem();
         let can = helm.helm.is_some() && !helm.running && !helm.protect.read_only && problem.is_none();
-        let said = match &problem {
-            Some(problem) => problem.clone(),
-            None => plan.command(&kubeconfig, &tab.context),
+        let said: Element<'a, Message> = match &problem {
+            Some(problem) => text(problem.clone()).size(UI).color(t.color(T::TextSecondary)).into(),
+            None => {
+                let command = plan.command(&kubeconfig, &tab.context);
+                let copy =
+                    widget::icon_button(t, Icon::Copy, "Copy the command", Some(send(Event::Copy(command.clone()))));
+                let line = text(command)
+                    .size(MONO)
+                    .font(font::MONO)
+                    .color(t.color(T::TextSecondary))
+                    .wrapping(Wrapping::WordOrGlyph);
+                row![container(line).width(Length::Fill).max_height(COMMAND_HEIGHT).clip(true), copy]
+                    .spacing(SPACE_2)
+                    .align_y(Alignment::Center)
+                    .into()
+            }
         };
-        let line = text(said)
-            .size(MONO)
-            .font(if problem.is_some() { font::UI } else { font::MONO })
-            .color(t.color(T::TextSecondary))
-            .wrapping(Wrapping::None);
         let run_icon = helm.running.then_some(Icon::LoaderCircle);
-        let foot = row![
-            container(line).width(Length::Fill).clip(true),
-            widget::text_button(t, "Preview", Btn::Secondary, (can && !plan.previewing).then(|| send(Event::Preview))),
-            widget::labelled_button(t, run_icon, plan.verb(), Btn::Primary, can.then(|| send(Event::Run))),
-        ]
-        .spacing(SPACE_2)
-        .align_y(Alignment::Center);
+        let mut foot = row![container(said).width(Length::Fill)].spacing(SPACE_2).align_y(Alignment::Center);
+        // Until the last step the way on is Next; the preview is asked
+        // for by arriving there.
+        if plan.step != Step::Preview {
+            foot = foot.push(widget::text_button(t, "Next", Btn::Secondary, Some(send(Event::Next))));
+        }
+        foot =
+            foot.push(widget::labelled_button(t, run_icon, plan.verb(), Btn::Primary, can.then(|| send(Event::Run))));
         let mut page = column![header, container(body).height(Length::Fill)].spacing(SPACE_3);
         if let Some(failure) = &plan.failure {
             let said = format!("{} failed. Helm said: {}", plan.verb(), failure.trim());
@@ -93,20 +107,16 @@ impl App {
             .into()
     }
 
-    /// A field with its label before it.
-    fn plan_field<'a>(&'a self, label: &'static str, control: Element<'a, Message>) -> Element<'a, Message> {
-        let t = self.theme();
-        row![text(label).size(UI).color(t.color(T::TextSecondary)).width(LABEL_WIDTH), control]
-            .spacing(SPACE_3)
-            .align_y(Alignment::Center)
-            .into()
-    }
-
     /// The Chart step: the chart and its version, the repositories and
-    /// the search in them, the release, and how Helm goes about it.
+    /// the search in them, the release, and how Helm goes about it. It
+    /// is laid out as every form is: a label above its field.
     fn plan_chart<'a>(&'a self, id: TabId, plan: &'a Plan) -> Element<'a, Message> {
+        use plancia_ui::form::{self, Field};
         let t = self.theme();
         let send = move |event| Message::Helm(id, HelmEvent::Plan(event));
+        let capped = |control: Element<'a, Message>| -> Element<'a, Message> {
+            container(control).max_width(FIELD_WIDTH).into()
+        };
         let chart = input::text_field(
             t,
             "repository/chart, oci://registry/chart, a folder or an archive",
@@ -127,21 +137,24 @@ impl App {
                 send(Event::Version(version))
             })
         };
-        let mut source = column![self.plan_field("Chart", chart), self.plan_field("Version", version)].spacing(SPACE_2);
+        let mut chart = Field::new("Chart", capped(chart));
         if matches!(plan.what, What::Upgrade(_)) {
-            source = source.push(widget::muted(
-                t,
-                "Helm does not record where a chart came from: give the chart as helm upgrade takes it.",
-            ));
+            chart =
+                chart.help(t, "Helm does not record where a chart came from: give the chart as helm upgrade takes it.");
         }
+        let source = form::section(t, "Chart", [chart.view(t), Field::new("Version", version).view(t)]);
+        let repositories = form::section(
+            t,
+            "Repositories",
+            [container(self.plan_repositories(id, plan)).max_width(LIST_WIDTH).into()],
+        );
+        let search = form::section(
+            t,
+            "Charts in the repositories",
+            [container(self.plan_search(id, plan)).max_width(LIST_WIDTH).into()],
+        );
 
-        let mut sections = vec![
-            detail::section(t, "Chart", source),
-            detail::section(t, "Repositories", self.plan_repositories(id, plan)),
-            detail::section(t, "Charts in the repositories", self.plan_search(id, plan)),
-        ];
-
-        let release: Element<'a, Message> = match &plan.what {
+        let release = match &plan.what {
             What::Install => {
                 let name =
                     input::text_field(t, "a name for the release", &plan.name, move |v| send(Event::Name(v)), None);
@@ -153,48 +166,55 @@ impl App {
                     plan.options.create_namespace,
                     Some(send(Event::CreateNamespace(!plan.options.create_namespace))),
                 );
-                column![
-                    self.plan_field("Name", container(name).width(320).into()),
-                    self.plan_field("Namespace", container(namespace).width(320).into()),
-                    self.plan_field("", create),
-                ]
-                .spacing(SPACE_2)
-                .into()
+                form::section(
+                    t,
+                    "Release",
+                    [
+                        Field::new("Name", capped(name)).view(t),
+                        Field::new("Namespace", capped(namespace)).note(create).view(t),
+                    ],
+                )
             }
             What::Upgrade(release) => {
                 let fact = |label: &'static str, value: String| {
-                    self.plan_field(label, text(value).size(UI).color(t.color(T::Text)).into())
+                    Field::new(label, text(value).size(UI).color(t.color(T::Text))).view(t)
                 };
-                column![
-                    fact("Name", release.name.clone()),
-                    fact("Namespace", release.namespace.clone()),
-                    fact("Now", format!("{} {}, revision {}", release.chart, release.chart_version, release.revision)),
-                ]
-                .spacing(SPACE_2)
-                .into()
+                form::section(
+                    t,
+                    "Release",
+                    [
+                        fact("Name", release.name.clone()),
+                        fact("Namespace", release.namespace.clone()),
+                        fact(
+                            "Now",
+                            format!("{} {}, revision {}", release.chart, release.chart_version, release.revision),
+                        ),
+                    ],
+                )
             }
         };
-        sections.push(detail::section(t, "Release", release));
-
-        let options = column![
-            widget::checkbox(
-                t,
-                "Run the chart's hooks",
-                !plan.options.no_hooks,
-                Some(send(Event::RunHooks(plan.options.no_hooks)))
-            ),
-            widget::checkbox(
-                t,
-                "Wait until what is installed is ready",
-                plan.options.wait,
-                Some(send(Event::Wait(!plan.options.wait)))
-            ),
-        ]
-        .spacing(SPACE_1);
-        sections.push(detail::section(t, "Options", options));
-
-        let form = container(column(sections).spacing(SPACE_5)).max_width(FORM_WIDTH);
-        scrollable(container(form).padding(Padding { top: SPACE_2, bottom: SPACE_4, left: 0.0, right: SPACE_4 }))
+        let options = form::section(
+            t,
+            "Options",
+            [column![
+                widget::checkbox(
+                    t,
+                    "Run the chart's hooks",
+                    !plan.options.no_hooks,
+                    Some(send(Event::RunHooks(plan.options.no_hooks)))
+                ),
+                widget::checkbox(
+                    t,
+                    "Wait until what is installed is ready",
+                    plan.options.wait,
+                    Some(send(Event::Wait(!plan.options.wait)))
+                ),
+            ]
+            .spacing(SPACE_1)
+            .into()],
+        );
+        let body = form::body([source, repositories, search, release, options]);
+        scrollable(container(body).padding(Padding { top: SPACE_2, bottom: SPACE_4, left: 0.0, right: SPACE_4 }))
             .direction(plancia_ui::scroll::vertical())
             .width(Length::Fill)
             .height(Length::Fill)
@@ -220,21 +240,21 @@ impl App {
             }
             Some(Ok(repos)) => {
                 for repo in repos {
+                    // The bin stands right after what it removes, and asks first.
                     let forget = widget::icon_button(
                         t,
-                        Icon::Close,
+                        Icon::Trash2,
                         format!("Remove {} from Helm's repositories", repo.name),
                         idle.then(|| send(Event::RemoveRepo(repo.name.clone()))),
                     );
                     content = content.push(
                         row![
-                            text(repo.name.as_str()).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)).width(160),
+                            text(repo.name.as_str()).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)),
                             text(repo.url.as_str())
                                 .size(MONO)
                                 .font(font::MONO)
                                 .color(t.color(T::TextSecondary))
-                                .wrapping(Wrapping::None)
-                                .width(Length::Fill),
+                                .wrapping(Wrapping::None),
                             forget,
                         ]
                         .spacing(SPACE_3)
@@ -257,7 +277,7 @@ impl App {
                 content = content.push(
                     row![
                         container(name_field).width(160),
-                        url_field,
+                        container(url_field).max_width(FIELD_WIDTH),
                         widget::text_button(t, "Add", Btn::Primary, ready.then(|| send(Event::AddRepo))),
                         widget::text_button(t, "Cancel", Btn::Ghost, Some(send(Event::RepoForm(false)))),
                     ]
@@ -316,10 +336,36 @@ impl App {
                 content = content.push(widget::muted(t, said));
             }
             Some(Ok(found)) => {
-                let mut rows = column![].spacing(0);
+                // The version here is the newest the repository has,
+                // whichever is chosen above.
+                let head = |label: &'static str| widget::table_header(t, label);
+                let mut rows = column![
+                    container(
+                        row![
+                            Space::new().width(ICON_SM),
+                            container(head("Chart")).width(Length::FillPortion(3)),
+                            container(head("Newest")).width(96),
+                            container(head("Description")).width(Length::FillPortion(5)),
+                        ]
+                        .spacing(SPACE_3)
+                        .align_y(Alignment::Center)
+                    )
+                    .height(TABLE_HEADER_HEIGHT)
+                    .align_y(Alignment::Center)
+                    .padding(Padding::from([0.0, SPACE_2])),
+                    widget::divider_h(t),
+                ]
+                .spacing(0);
                 for (at, chart) in found.iter().take(FOUND_SHOWN).enumerate() {
+                    // The chart in the field above wears a check, not
+                    // the colour of a selection.
                     let chosen = chart.name == plan.chart.trim();
+                    let mark: Element<'a, Message> = match chosen {
+                        true => widget::icon(t, Icon::Check, ICON_SM, T::Text),
+                        false => Space::new().width(ICON_SM).into(),
+                    };
                     let line = row![
+                        mark,
                         text(chart.name.as_str())
                             .size(UI)
                             .font(if chosen { font::UI_SEMIBOLD } else { font::UI_MEDIUM })
@@ -345,7 +391,7 @@ impl App {
                             .height(ROW_HEIGHT)
                             .width(Length::Fill)
                             .padding(Padding::from([0.0, SPACE_2]))
-                            .style(style::table_row(t, chosen))
+                            .style(style::table_row(t, false))
                             .on_press(send(Event::Pick(at))),
                     );
                 }
@@ -447,7 +493,7 @@ impl App {
         let hooks = &preview.release.hooks;
         let tabs = detail::segmented(
             t,
-            [shown("Values", Shown::Values), shown("Manifest", Shown::Manifest), shown("Hooks", Shown::Hooks)],
+            [shown("Computed values", Shown::Values), shown("Manifest", Shown::Manifest), shown("Hooks", Shown::Hooks)],
         );
         let rendered = &preview.release;
         let what = format!("{} {}", rendered.chart, rendered.chart_version);

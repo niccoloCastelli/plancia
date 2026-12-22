@@ -85,6 +85,8 @@ pub enum Job {
 #[derive(Debug, Clone)]
 pub enum Event {
     Step(Step),
+    /// The step after the one that shows.
+    Next,
     Chart(String),
     /// Enter in the chart field: read its versions, if it is of a
     /// repository.
@@ -177,6 +179,8 @@ pub struct Plan {
     pub failure: Option<String>,
     /// Counts the changes to what a preview depends on.
     serial: u64,
+    /// The values the page opened with.
+    opened_with: String,
 }
 
 impl Plan {
@@ -226,7 +230,20 @@ impl Plan {
             offset: 0.0,
             failure: None,
             serial: 0,
+            opened_with: values.to_string(),
         }
+    }
+
+    /// Whether leaving the page would lose values the user wrote.
+    pub fn is_dirty(&self) -> bool {
+        self.values.text().trim_end() != self.opened_with.trim_end()
+    }
+
+    /// Whether the Preview step has nothing current to show and could
+    /// ask Helm for it.
+    pub fn wants_preview(&self) -> bool {
+        let current = matches!(&self.preview, Some(Ok(preview)) if !preview.stale);
+        self.step == Step::Preview && !current && !self.previewing && self.problem().is_none()
     }
 
     pub fn is_install(&self) -> bool {
@@ -322,6 +339,13 @@ impl Plan {
 
     pub fn update(&mut self, event: Event) -> Effect {
         match event {
+            Event::Next => {
+                let next = match self.step {
+                    Step::Chart => Step::Values,
+                    Step::Values | Step::Preview => Step::Preview,
+                };
+                return self.update(Event::Step(next));
+            }
             Event::Step(step) => {
                 self.step = step;
                 self.offset = 0.0;

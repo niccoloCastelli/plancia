@@ -174,13 +174,17 @@ async fn live_chart_is_previewed_and_installed_with_its_hooks() {
     assert!(cli::run(&helm, &action(all), &target, &locked).await.unwrap_err().contains("read-only"));
 
     // Installed, the release is there with its hook, which ran.
-    cli::run(&helm, &action(all), &target, &gate).await.expect("install");
+    // Followed, Helm says what it does while it does it.
+    let mut heard = Vec::new();
+    cli::follow(&helm, &action(all), &target, &gate, |line| heard.push(line)).await.expect("install");
+    assert!(heard.iter().any(|line| line.starts_with("creating release")), "{heard:?}");
+    assert!(heard.iter().all(|line| !line.starts_with("level=")), "{heard:?}");
     let release = plancia_helm::decode(&stored(1).await.expect("revision 1")).expect("decoded");
     assert_eq!((release.status.as_str(), release.values["mode"].as_str()), ("deployed", Some("fast")));
     assert_eq!(release.hooks[0].last_phase, "Succeeded");
 
     // The same name again is refused, in Helm's words.
-    let again = cli::run(&helm, &action(Options::default()), &target, &gate).await.unwrap_err();
+    let again = cli::follow(&helm, &action(Options::default()), &target, &gate, |_| {}).await.unwrap_err();
     assert!(again.contains("cannot reuse a name") && !again.contains("level="), "{again}");
 
     // The preview of an upgrade reads the release and changes nothing.

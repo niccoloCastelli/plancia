@@ -38,6 +38,18 @@ pub fn missing() -> State {
     State::new(Level::Warning, "Missing")
 }
 
+/// An object that was told to go and is still there: being deleted,
+/// or held back by its finalizers, which something has to take away
+/// before the cluster lets it go. `None` for an object that stays.
+pub fn deleting(object: &DynamicObject) -> Option<State> {
+    object.metadata.deletion_timestamp.as_ref()?;
+    Some(match object.metadata.finalizers.as_deref().unwrap_or_default() {
+        [] => State::new(Level::Progress, "Deleting"),
+        [one] => State::new(Level::Warning, format!("Deleting, held by finalizer {one}")),
+        several => State::new(Level::Warning, format!("Deleting, held by finalizers {}", several.join(", "))),
+    })
+}
+
 /// Whether knowing that an object of this kind exists is all there is to
 /// say about it. Its list is then watched as metadata only: the contents
 /// of Secrets and ConfigMaps are never asked for.
@@ -190,6 +202,10 @@ fn generic(object: &DynamicObject) -> State {
 /// it stand: those it owns, down its ReplicaSets or Jobs, or for a
 /// Service those it selects.
 pub fn state(group: &str, kind: &str, object: &DynamicObject, rollup: &Rollup) -> State {
+    // An object on its way out says that first, whatever its kind.
+    if let Some(leaving) = deleting(object) {
+        return leaving;
+    }
     let replicas = || int(object, "/spec/replicas").unwrap_or(1);
     let ready = || int(object, "/status/readyReplicas").unwrap_or(0);
     match (group, kind) {
@@ -232,6 +248,24 @@ mod tests {
 
     fn pod_with(status: Value) -> DynamicObject {
         object(json!({"spec": {"containers": [{"name": "main", "image": "web:1"}]}, "status": status}))
+    }
+
+    #[test]
+    fn an_object_that_is_being_deleted_says_what_holds_it() {
+        let leaving = |finalizers: Value| -> DynamicObject {
+            serde_json::from_value(json!({"metadata": {"name": "web", "namespace": "shop",
+                "deletionTimestamp": "2026-12-22T10:00:00Z", "finalizers": finalizers}}))
+            .unwrap()
+        };
+        let said = |object: &DynamicObject| state("", "ConfigMap", object, &Rollup::default());
+        assert_eq!(deleting(&object(json!({}))), None);
+        assert_eq!(said(&leaving(json!([]))), State::new(Level::Progress, "Deleting"));
+        assert_eq!(
+            said(&leaving(json!(["example.com/hold"]))),
+            State::new(Level::Warning, "Deleting, held by finalizer example.com/hold")
+        );
+        let two = state("apps", "Deployment", &leaving(json!(["a/b", "c/d"])), &Rollup::default());
+        assert_eq!(two.word, "Deleting, held by finalizers a/b, c/d");
     }
 
     fn running() -> DynamicObject {

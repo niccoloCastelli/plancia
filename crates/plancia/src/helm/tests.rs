@@ -556,6 +556,16 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
         ],
     );
 
+    // Removing a repository changes the computer's Helm, so it asks first.
+    assert_eq!(page(&mut app, Page::RemoveRepo("acme".into())), Effect::None);
+    assert_eq!(helm(&app).ask.as_ref().map(|ask| matches!(ask, Ask::Small(_))), Some(true));
+    shows(&app, &["Remove the repository acme?", "Remove"]);
+    assert!(!helm(&app).guarded());
+    let _ = ask(&mut app, Event::Cancel);
+    let _ = page(&mut app, Page::RemoveRepo("acme".into()));
+    assert_eq!(ask(&mut app, Event::Confirm), Effect::Jobs(vec![Job::RemoveRepo("acme".into())]));
+    let _ = page(&mut app, Page::RepoDone(Ok("\"acme\" has been removed from your repositories".into())));
+
     // A press on a chart gives it, its newest version and a name.
     assert_eq!(page(&mut app, Page::Pick(0)), Effect::Jobs(vec![Job::Versions("acme/web".into())]));
     let _ = page(&mut app, Page::Versions("acme/web".into(), Ok(vec!["1.2.3".into(), "1.2.0".into()])));
@@ -591,8 +601,22 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
     assert_eq!(page(&mut app, Page::Theirs(true)), Effect::None, "they are read once");
     let _ = page(&mut app, Page::Theirs(false));
 
-    // A preview writes the values to a file for Helm and shows what it rendered.
-    let Effect::Jobs(jobs) = page(&mut app, Page::Preview) else { panic!("a preview is asked of helm") };
+    // Values that were written are not dropped without a word.
+    let typed = iced::widget::text_editor::Edit::Paste(Arc::new("site:\n  theme: dark\n".to_string()));
+    let _ =
+        page(&mut app, Page::Values(plancia_ui::editor::Event::Action(iced::widget::text_editor::Action::Edit(typed))));
+    assert!(plan(&app).is_dirty());
+    assert_eq!(page(&mut app, Page::Back), Effect::None);
+    shows(&app, &["Discard the values?", "Discard"]);
+    let _ = ask(&mut app, Event::Cancel);
+    assert!(helm(&app).plan.is_some() && helm(&app).ask.is_none());
+
+    // Next leads on, and arriving at the Preview step asks Helm for it:
+    // the values go to a file for Helm, and what it rendered shows.
+    let _ = page(&mut app, Page::Step(Step::Chart));
+    assert_eq!(page(&mut app, Page::Next), Effect::None);
+    assert_eq!(plan(&app).step, Step::Values);
+    let Effect::Jobs(jobs) = page(&mut app, Page::Next) else { panic!("a preview is asked of helm") };
     let [Job::Preview(serial, Action::Install { chart, values, .. }, target)] = jobs.as_slice() else {
         panic!("one preview: {jobs:?}")
     };
@@ -703,4 +727,112 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
     assert_eq!(label, "Upgrade");
     let _ = ask(&mut app, Event::Ran("Upgrade".into(), Ok("Release \"web\" has been upgraded.".into())));
     assert!(helm(&app).plan.is_none());
+}
+
+#[test]
+fn a_command_is_followed_while_it_runs_and_says_what_holds_it() {
+    use plancia_core::Level;
+    use plancia_helm::cli::Action;
+
+    use super::Effect;
+    let runtime = Runtime::new().unwrap();
+    // The ConfigMap of the release was told to go and a finalizer keeps it.
+    let held = json!({"metadata": {"name": "settings", "namespace": "shop",
+        "deletionTimestamp": "2026-12-22T10:00:00Z", "finalizers": ["example.com/hold"]}, "data": {"a": "1"}});
+    let behaviour = Behaviour::with_namespaces(&[("shop", "Active")])
+        .with_object("secrets", release())
+        .with_object("deployments", deployment(1))
+        .with_object("replicasets", replica_set(1))
+        .with_object("pods", pod("web-1-a", true))
+        .with_object("configmaps", held);
+    let server = runtime.block_on(FakeApiServer::start(behaviour));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Helm));
+    pump(&runtime, &mut app, id, "the releases", |app| helm(app).status == WatchStatus::Live && helm(app).len() == 1);
+    app.tabs[0].helm.as_mut().unwrap().helm = Some("/nonexistent/helm".into());
+    let kubeconfig = server.kubeconfig();
+    let ask = |app: &mut App, event: Event| {
+        let (now, namespaces) = (app.now, app.tabs[0].browser.namespaces.clone());
+        app.tabs[0].helm.as_mut().unwrap().update(event, &namespaces, &kubeconfig, fake_apiserver::CONTEXT, now)
+    };
+    fn run(app: &App) -> &super::run::Run {
+        helm(app).run.as_ref().expect("a command is followed")
+    }
+
+    // An uninstall is followed from the moment it starts, on the objects of the release.
+    let _ = ask(&mut app, Event::Select(0));
+    let _ = ask(&mut app, Event::Uninstall);
+    let Effect::Run(Action::Uninstall, target, _) = ask(&mut app, Event::Confirm) else { panic!("helm is run") };
+    assert_eq!(target.name, "web");
+    assert!(helm(&app).running && helm(&app).is_busy());
+    shows(&app, &["Uninstalling web", "Objects of the release", "Helm has said nothing yet."]);
+    pump(&runtime, &mut app, id, "the objects of the release", |app| {
+        run(app).live.as_ref().is_some_and(|live| live.lines().iter().all(|line| line.status.is_some()))
+    });
+
+    // What Helm says is kept line by line, what it repeats once.
+    for line in ["deleting release: name=web", "waiting for resource: name=web", "waiting for resource: name=web"] {
+        let _ = ask(&mut app, Event::Said(line.into()));
+    }
+    assert_eq!(run(&app).said, ["deleting release: name=web", "waiting for resource: name=web"]);
+
+    // The object a finalizer keeps is what holds the uninstall, in so many words.
+    let stuck = run(&app).held();
+    assert_eq!(stuck.len(), 1, "{stuck:?}");
+    assert_eq!(
+        (stuck[0].kind.as_str(), stuck[0].name.as_str(), stuck[0].level),
+        ("ConfigMap", "settings", Level::Warning)
+    );
+    assert_eq!(stuck[0].word, "Deleting, held by finalizer example.com/hold");
+    shows(
+        &app,
+        &[
+            "One object holds this back",
+            "ConfigMap settings cannot be deleted: it is held by finalizer example.com/hold. It stays until whatever \
+             set that finalizer takes it away, or the finalizer is removed from the object by hand.",
+            "deleting release: name=web",
+        ],
+    );
+    picture(&app, "helm-run-held");
+
+    // Back at the releases it goes on, with a strip that leads back.
+    let _ = ask(&mut app, Event::ShowRun(false));
+    shows(&app, &["Releases", "Uninstalling web", "Show"]);
+    let _ = ask(&mut app, Event::CloseRun);
+    assert!(helm(&app).run.is_some(), "a command that runs is not put away");
+    let _ = ask(&mut app, Event::ShowRun(true));
+
+    // Helm is done, the objects are not all gone: the page stays and says so.
+    let _ = ask(&mut app, Event::Ran("Uninstall".into(), Ok("release \"web\" uninstalled".into())));
+    assert!(!helm(&app).running && helm(&app).is_busy());
+    let left = run(&app).remaining();
+    assert!(left >= 2 && !run(&app).all_gone(), "{left} left");
+    shows(
+        &app,
+        &[
+            "Uninstall web",
+            &format!("Helm has uninstalled web, but {left} of its objects are still in the cluster"),
+            "ConfigMap settings cannot be deleted: it is held by finalizer example.com/hold. It stays until whatever \
+             set that finalizer takes it away, or the finalizer is removed from the object by hand.",
+        ],
+    );
+    let _ = ask(&mut app, Event::CloseRun);
+    assert!(helm(&app).run.is_none() && !helm(&app).is_busy());
+
+    // A command that fails keeps its page, with what Helm said in full.
+    let _ = ask(&mut app, Event::Rollback(1));
+    let Effect::Run(Action::Rollback(1), ..) = ask(&mut app, Event::Confirm) else { panic!("helm is run") };
+    shows(&app, &["Rolling back web"]);
+    let _ = ask(&mut app, Event::ShowRun(false));
+    let failed = "ROLLBACK FAILED: resource Deployment/shop/web not ready\ncontext deadline exceeded";
+    let _ = ask(&mut app, Event::Ran("Roll back".into(), Err(failed.into())));
+    shows(&app, &["Roll back web", &format!("Roll back failed. Helm said: {failed}")]);
+    let _ = ask(&mut app, Event::CloseRun);
+
+    // One that succeeds leaves no page behind.
+    let _ = ask(&mut app, Event::Rollback(1));
+    let _ = ask(&mut app, Event::Confirm);
+    let _ = ask(&mut app, Event::Ran("Roll back".into(), Ok("Rollback was a success! Happy Helming!".into())));
+    assert!(helm(&app).run.is_none());
+    shows(&app, &["Releases", "Rollback was a success! Happy Helming!"]);
 }

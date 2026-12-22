@@ -13,6 +13,7 @@
 
 pub mod install;
 pub mod live;
+pub mod run;
 #[cfg(test)]
 mod tests;
 
@@ -130,6 +131,35 @@ pub enum Ask {
     /// Install the chart of the page: asked on a protected cluster only,
     /// as a plain question.
     Deploy(Confirm),
+    /// A small question about nothing in the cluster.
+    Small(Small),
+}
+
+/// What a small question is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Small {
+    /// Leave the install page and lose the values written on it.
+    Leave,
+    /// Take a repository out of Helm's own list, by its name.
+    ForgetRepo(String),
+}
+
+impl Small {
+    /// The title, the sentence and the action of the question.
+    pub fn words(&self) -> (String, String, &'static str) {
+        match self {
+            Small::Leave => {
+                ("Discard the values?".to_string(), crate::create_view::DISCARD_SENTENCE.to_string(), "Discard")
+            }
+            Small::ForgetRepo(name) => (
+                format!("Remove the repository {name}?"),
+                "It is removed from Helm on this computer, for the helm command in a terminal too, not only from \
+                 Plancia. Releases installed from it stay as they are."
+                    .to_string(),
+                "Remove",
+            ),
+        }
+    }
 }
 
 /// What the user does in the Helm section.
@@ -169,8 +199,18 @@ pub enum Event {
     Plan(install::Event),
     Cancel,
     Confirm,
+    /// The `helm` command said something while it runs.
+    Said(String),
     /// The `helm` command ended.
     Ran(String, Result<String, String>),
+    /// Show the page of the command that runs, or go back to the
+    /// releases while it goes on.
+    ShowRun(bool),
+    /// Put the page of a command that has ended away.
+    CloseRun,
+    /// Open or close a line of the objects the command is about.
+    RunToggle(usize),
+    RunListed(f32),
     DismissToast(u64),
     HoverToast(u64, bool),
 }
@@ -220,6 +260,9 @@ pub struct Helm {
     pub protect: crate::protect::Protection,
     /// A `helm` command is running.
     pub running: bool,
+    /// The command that runs, or the last one while its page is kept:
+    /// what Helm says and how the objects of the release stand.
+    pub run: Option<run::Run>,
     /// The `helm` binary, when it is installed.
     pub helm: Option<PathBuf>,
     pub toasts: Toasts,
@@ -255,6 +298,7 @@ impl Helm {
             plan: None,
             protect: Default::default(),
             running: false,
+            run: None,
             helm: cli::find(),
             toasts: Toasts::default(),
             table_offset: 0.0,
@@ -289,6 +333,53 @@ impl Helm {
         if let Some(live) = self.detail.as_mut().and_then(|detail| detail.live.as_mut()) {
             live.apply(updates);
         }
+        if let Some(live) = self.run.as_mut().and_then(|run| run.live.as_mut()) {
+            live.apply(updates);
+        }
+    }
+
+    /// Whether something goes on that must outlive the section being
+    /// left: a command that runs, or its page that was not put away.
+    pub fn is_busy(&self) -> bool {
+        self.running || self.run.is_some()
+    }
+
+    /// Start `action` on `target`: the command is followed from here on.
+    fn start(&mut self, action: CliAction, target: cli::Target, label: String, now: i64) -> Effect {
+        self.running = true;
+        self.run = Some(run::Run::new(action.clone(), target.clone(), now));
+        self.sync_run();
+        Effect::Run(action, target, label)
+    }
+
+    /// The command that runs follows the objects of its release: those
+    /// of the newest revision the cluster keeps, with the chart's hooks.
+    /// A revision Helm stores while it works takes over; a release that
+    /// is gone leaves what was followed, so an uninstall shows its
+    /// objects go.
+    fn sync_run(&mut self) {
+        let Some(run) = &self.run else { return };
+        let place = (run.target.namespace.clone(), run.target.name.clone());
+        let followed = run.live.as_ref().map(|live| live.revision);
+        let Some((revision, _, key)) = self.revisions().get(&place).and_then(|kept| kept.last().cloned()) else {
+            return;
+        };
+        if followed == Some(revision) {
+            return;
+        }
+        let Ok(release) = self.decode(&key) else { return };
+        let mut objects = plancia_helm::manifest_objects(&release.manifest);
+        // The hooks Helm creates around the command; one it deletes as
+        // soon as it succeeded would only ever read as not there.
+        for hook in &release.hooks {
+            let fleeting = hook.delete_policies.iter().any(|policy| policy == "hook-succeeded");
+            if !fleeting && hook.events.iter().any(|event| event != "test") {
+                objects.extend(plancia_helm::manifest_objects(&hook.manifest));
+            }
+        }
+        let Some(run) = &mut self.run else { return };
+        let before = run.live.take();
+        run.live = Some(live::Live::open(&self.store, &self.catalog, &place.0, revision, &objects, before));
     }
 
     /// Follow the objects of the revision shown while the Resources tab
@@ -426,6 +517,7 @@ impl Helm {
         }
         self.sync_detail(&releases);
         self.sync_live();
+        self.sync_run();
     }
 
     /// The side panel follows its release: a new revision becomes the one
@@ -533,6 +625,30 @@ impl Helm {
                 }
             }
             install::Event::Run => self.deploy(false, kubeconfig, context, now),
+            // Values that were written are not dropped without a word.
+            install::Event::Back if plan.is_dirty() => {
+                self.ask = Some(Ask::Small(Small::Leave));
+                Effect::None
+            }
+            // A repository is the computer's, not Plancia's: ask first.
+            install::Event::RemoveRepo(name) => {
+                if !plan.repo_busy {
+                    self.ask = Some(Ask::Small(Small::ForgetRepo(name)));
+                }
+                Effect::None
+            }
+            // The Preview step asks Helm by itself when it has nothing
+            // current to show.
+            event @ (install::Event::Step(_) | install::Event::Next) => {
+                let effect = plan.update(event);
+                if plan.wants_preview() {
+                    return self.plan_event(install::Event::Preview, kubeconfig, context, now);
+                }
+                match effect {
+                    install::Effect::Jobs(jobs) => self.jobs(jobs),
+                    _ => Effect::None,
+                }
+            }
             event => match plan.update(event) {
                 install::Effect::None => Effect::None,
                 install::Effect::Copy(text) => {
@@ -577,9 +693,9 @@ impl Helm {
         // is deleted when the command has ended.
         match write_values(plan.values.text()) {
             Ok(path) => {
-                self.running = true;
                 plan.failure = None;
-                Effect::Run(plan.action(path), target, plan.verb().to_string())
+                let (action, label) = (plan.action(path), plan.verb().to_string());
+                self.start(action, target, label, now)
             }
             Err(error) => {
                 let said = format!("The values could not be written to a file: {error}");
@@ -751,22 +867,76 @@ impl Helm {
             Event::Plan(event) => return self.plan_event(event, kubeconfig, context, now),
             Event::Cancel => self.ask = None,
             Event::Confirm => {
+                // Leaving the page is answered whatever helm does.
+                if matches!(self.ask, Some(Ask::Small(Small::Leave))) {
+                    self.ask = None;
+                    self.plan = None;
+                    return Effect::None;
+                }
                 if self.running || self.helm.is_none() {
                     return Effect::None;
                 }
                 match self.ask.take() {
                     Some(Ask::Confirm { action, .. }) => {
                         let Some(target) = self.target(kubeconfig, context) else { return Effect::None };
-                        self.running = true;
                         let label = action.verb().to_string();
-                        return Effect::Run(action, target, label);
+                        return self.start(action, target, label, now);
                     }
                     Some(Ask::Deploy(_)) => return self.deploy(true, kubeconfig, context, now),
+                    Some(Ask::Small(Small::Leave)) => self.plan = None,
+                    Some(Ask::Small(Small::ForgetRepo(name))) => {
+                        if let Some(plan) = &mut self.plan {
+                            return match plan.update(install::Event::RemoveRepo(name)) {
+                                install::Effect::Jobs(jobs) => self.jobs(jobs),
+                                _ => Effect::None,
+                            };
+                        }
+                    }
                     None => {}
+                }
+            }
+            Event::Said(line) => {
+                if let Some(run) = &mut self.run {
+                    run.hear(line);
+                }
+            }
+            Event::ShowRun(show) => {
+                if let Some(run) = &mut self.run {
+                    run.hidden = !show;
+                }
+            }
+            Event::CloseRun => {
+                if !self.running {
+                    self.run = None;
+                }
+            }
+            Event::RunToggle(position) => {
+                if let Some(live) = self.run.as_mut().and_then(|run| run.live.as_mut()) {
+                    live.toggle(position);
+                }
+            }
+            Event::RunListed(offset) => {
+                if let Some(live) = self.run.as_mut().and_then(|run| run.live.as_mut()) {
+                    live.offset = offset;
                 }
             }
             Event::Ran(label, result) => {
                 self.running = false;
+                // The page of the command stays when it failed, and
+                // after an uninstall, whose objects may take their time
+                // to go or be held back; otherwise it has done its part.
+                let keep = match (&result, &mut self.run) {
+                    (Err(_), Some(run)) => {
+                        run.hidden = false;
+                        true
+                    }
+                    (Ok(_), Some(run)) => run.is_uninstall() && !run.hidden,
+                    (_, None) => false,
+                };
+                match &mut self.run {
+                    Some(run) if keep => run.ended = Some((now, result.clone())),
+                    _ => self.run = None,
+                }
                 // The page of an install or an upgrade closes when Helm
                 // is done, on the new release, and stays with what Helm
                 // said when it failed.
@@ -790,8 +960,8 @@ impl Helm {
                         let text = if line.is_empty() { format!("{label}: done") } else { line.to_string() };
                         self.toasts.push(toast::Kind::Success, text, now);
                     }
-                    // The page of an install says it itself, in full.
-                    Err(_) if self.plan.as_ref().is_some_and(|plan| plan.failure.is_some()) => {}
+                    // The page of the command says it itself, in full.
+                    Err(_) if self.run.is_some() => {}
                     Err(error) => {
                         let line = error.lines().next().unwrap_or_default().to_string();
                         self.toasts.push(toast::Kind::Failure, format!("{label} failed: {line}"), now);

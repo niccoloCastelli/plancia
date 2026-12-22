@@ -520,6 +520,8 @@ fn argo_cd_and_helm_ask_for_the_name_where_they_remove_and_stop_when_read_only()
     helm(&mut app, crate::helm::Event::Confirm);
     assert!(app.tabs[0].helm.as_ref().unwrap().running);
     helm(&mut app, crate::helm::Event::Ran("Uninstall".into(), Err("not run in this test".into())));
+    // The page of the failed command is put away.
+    helm(&mut app, crate::helm::Event::CloseRun);
 
     // Read-only: neither section asks or sends anything, and both say why.
     cluster(&mut app, ClusterMsg::Lock(FAKE.into(), true));

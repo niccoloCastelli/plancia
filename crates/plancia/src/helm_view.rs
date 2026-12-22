@@ -50,7 +50,13 @@ impl App {
             };
             return container(self.page_header(tab, "Helm").push(widget::muted(t, said))).padding(SPACE_5).into();
         };
+        // A command that runs, or one that ended badly, is in front.
+        let run = helm.run.as_ref().filter(|run| !run.hidden);
         let page: Element<'a, Message> = match &helm.detail {
+            _ if run.is_some() => match run {
+                Some(run) => self.helm_run_page(tab, helm, run),
+                None => Space::new().into(),
+            },
             // Installing a chart or upgrading a release takes the page.
             _ if helm.plan.is_some() => match &helm.plan {
                 Some(plan) => self.helm_plan_page(tab, helm, plan),
@@ -69,6 +75,11 @@ impl App {
             })
             .into(),
             None => self.helm_list(tab, helm, None),
+        };
+        // Out of sight it is a strip over the page, with the way back.
+        let page: Element<'a, Message> = match helm.run.as_ref().filter(|run| run.hidden) {
+            Some(run) => column![self.helm_run_strip(id, run), page].into(),
+            None => page,
         };
         if helm.toasts.is_empty() {
             return page;
@@ -103,8 +114,8 @@ impl App {
                 widget::title(t, "Releases"),
                 text(count).size(MONO).font(font::MONO).color(t.color(T::TextMuted)),
                 Space::new().width(Length::Fill),
-                container(search).width(260),
-                self.helm_install_button(id, helm, panel.is_some()),
+                container(search).width(Length::Fill).max_width(260),
+                self.helm_install_button(id, helm),
             ]
             .spacing(SPACE_3)
             .align_y(Alignment::Center),
@@ -179,8 +190,9 @@ impl App {
 
     /// The button that opens the page that installs a chart. It needs
     /// the helm command and a cluster that may be changed, and says so.
-    /// Beside an open side panel it is its icon alone (`narrow`).
-    fn helm_install_button<'a>(&'a self, id: TabId, helm: &'a Helm, narrow: bool) -> Element<'a, Message> {
+    /// It keeps its label beside an open side panel: a bare plus means
+    /// Create resource elsewhere.
+    fn helm_install_button<'a>(&'a self, id: TabId, helm: &'a Helm) -> Element<'a, Message> {
         let t = self.theme();
         let why = if helm.helm.is_none() {
             Some("Installing a chart needs the helm command.")
@@ -190,10 +202,7 @@ impl App {
             None
         };
         let press = why.is_none().then(|| Message::Helm(id, Event::Install));
-        if narrow {
-            return widget::icon_button(t, Icon::Plus, why.unwrap_or("Install a chart"), press);
-        }
-        let install = widget::labelled_button(t, Some(Icon::Plus), "Install a chart", Btn::Primary, press);
+        let install = widget::labelled_button(t, Some(Icon::Plus), "Install a chart", Btn::Secondary, press);
         match why {
             Some(why) => plancia_ui::tip::tip(t, install, why),
             None => install,
@@ -418,8 +427,10 @@ impl App {
             .into()
     }
 
-    /// The lines of a comparison: removed lines after a minus on the soft
-    /// danger ground, added ones after a plus on the soft success ground.
+    /// The lines of a comparison, in one frame: removed lines after a
+    /// minus on the soft danger ground, added ones after a plus on the
+    /// soft success ground, and a quiet band where lines that are the
+    /// same on both sides were left out. The look of every diff.
     pub(crate) fn diff_view<'a>(&'a self, lines: &'a [DiffLine]) -> Element<'a, Message> {
         let t = self.theme();
         if lines.is_empty() {
@@ -439,17 +450,36 @@ impl App {
                 })
                 .into()
         };
-        column(lines.iter().map(|change| {
+        let lines = column(lines.iter().map(|change| {
             match change {
                 DiffLine::Same(content) => line(" ", content, None),
                 DiffLine::Removed(content) => line("-", content, Some(T::DangerSoft)),
                 DiffLine::Added(content) => line("+", content, Some(T::SuccessSoft)),
-                DiffLine::Skipped(count) => container(widget::muted(t, format!("{count} lines the same")))
-                    .padding(Padding::from([2.0, SPACE_2]))
-                    .into(),
+                // What was left out is said, not offered: nothing opens it.
+                DiffLine::Skipped(count) => {
+                    let said =
+                        if *count == 1 { "1 line the same".to_string() } else { format!("{count} lines the same") };
+                    container(text(said).size(UI_SMALL).color(t.color(T::TextMuted)))
+                        .width(Length::Fill)
+                        .height(CODE_LINE_HEIGHT)
+                        .align_y(Alignment::Center)
+                        .padding(Padding::from([0.0, SPACE_2 + 14.0]))
+                        .style(move |_| container::Style {
+                            background: Some(t.color(T::BgSubtle).into()),
+                            ..container::Style::default()
+                        })
+                        .into()
+                }
             }
-        }))
-        .into()
+        }));
+        container(lines)
+            .width(Length::Fill)
+            .padding(BORDER_WIDTH)
+            .style(move |_| container::Style {
+                border: iced::Border { color: t.color(T::Border), width: BORDER_WIDTH, radius: RADIUS_SM.into() },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// What the release installed: the objects of its manifest as they
@@ -549,6 +579,19 @@ impl App {
                 send(Event::Confirm),
                 self.typed_name(tab),
             ),
+            Ask::Small(small) => {
+                let (title, sentence, action) = small.words();
+                plancia_ui::confirm::question(
+                    t,
+                    title,
+                    sentence,
+                    action,
+                    true,
+                    ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+                    send(Event::Cancel),
+                    send(Event::Confirm),
+                )
+            }
             Ask::Deploy(ask) => plancia_ui::confirm::confirm(
                 t,
                 ask,
