@@ -19,6 +19,47 @@
   opening a port on this computer. That server wants a login of an Argo CD
   account: the cluster's settings have an **Argo CD** section for a token,
   or a user name and password, kept with the login of Prometheus.
+- Helm charts can be installed from Plancia. **Install a chart**, in the
+  Helm section, opens a page in three steps. *Chart*: a chart of a
+  repository you added to Helm, found by searching them, with its
+  versions to pick from, or anything else `helm install` takes (an
+  `oci://` reference, a folder, an archive, a URL); the release's name
+  and namespace, which Helm can create; whether the chart's hooks run and
+  whether Helm waits until everything is ready. Repositories can be
+  added, removed and updated from the page. *Values*: an editor for
+  yours, beside the ones the chart comes with. *Preview*: what Helm would
+  make of it, rendered without touching the cluster, as the difference
+  between the values the chart would compute with and the ones it comes
+  with, the manifest, and the hooks with the moments they run at. The
+  command Helm will be given shows at the foot of the page; when Helm
+  refuses, what it said stays on the page.
+- Upgrading a release is the same page, in place of the old dialog, so an
+  upgrade can be previewed too: the computed values and the manifest are
+  set against the ones the release has now. The chart is still yours to
+  give each time.
+- An install, an upgrade, a rollback and an uninstall are followed while
+  they run, on a page of their own: how long Helm has been at it, what
+  Helm says line by line, and the objects of the release as they are in
+  the cluster right now, the chart's hooks among them. What holds the
+  command back is said at the top in plain words: an object that cannot
+  be deleted because a finalizer keeps it, a pod that cannot pull its
+  image or keeps crashing, a hook that does not end. You can go back to
+  the releases while it runs; a strip there leads back. After an
+  uninstall the page stays while objects of the release are still in
+  the cluster, and when Helm fails it stays with what Helm said in full.
+  While Helm waits for something that does not come up, the page says
+  how long it will go on waiting.
+- Quitting Plancia while a Helm command runs asks first: Helm ends with
+  Plancia, and a command cut off halfway can leave its release pending.
+- In every list of a release's objects, one that is being deleted says
+  so, and names the finalizers that keep it.
+- A release lists its hooks in its Summary, with how the last run of each
+  ended.
+- Removing a repository on the install page asks first, since it is
+  removed from Helm on the computer and not only from Plancia; leaving
+  the page with values you wrote asks before it drops them.
+- A protected cluster asks a plain question before a chart is installed;
+  a read-only cluster has no install.
 - Logins are kept in the system keyring, no longer in a plain file: the
   Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC) and the
   Keychain on macOS, as one entry named "Plancia logins". The logins

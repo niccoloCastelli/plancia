@@ -394,6 +394,8 @@ pub enum Message {
     WindowResized,
     Maximized(bool),
     Quit,
+    /// The answer to "Quit while Helm is running?": quit, or stay.
+    QuitAnswered(bool),
     /// The window was asked to close: by its button, the desktop or a key.
     CloseRequested,
     /// The window opened.
@@ -454,6 +456,8 @@ pub struct App {
     /// The context whose rail menu is open.
     pub rail_menu: Option<String>,
     pub dialog: Option<Dialog>,
+    /// "Quit while Helm is running?" is on screen.
+    pub quit_ask: bool,
     /// How the window is opened, to open it again from the system tray.
     /// `None` in tests, which have no window.
     window: Option<window::Settings>,
@@ -627,6 +631,7 @@ impl App {
             menu: None,
             rail_menu: None,
             dialog: None,
+            quit_ask: false,
             window: None,
             window_open: true,
             tray: Default::default(),
@@ -769,9 +774,11 @@ impl App {
             if tab.create.as_ref().is_some_and(|create| create.editor.is_scrolling()) {
                 subs.push(every().map(|(id, _)| Message::Create(id, crate::create::Event::Editor(Typed::Tick))));
             }
-            let upgrade = tab.helm.as_ref().and_then(|helm| helm.ask.as_ref());
-            if matches!(upgrade, Some(crate::helm::Ask::Upgrade { values, .. }) if values.is_scrolling()) {
-                subs.push(every().map(|(id, _)| Message::Helm(id, crate::helm::Event::UpgradeValues(Typed::Tick))));
+            let plan = tab.helm.as_ref().and_then(|helm| helm.plan.as_ref());
+            if plan.is_some_and(|plan| plan.values.is_scrolling()) {
+                subs.push(every().map(|(id, _)| {
+                    Message::Helm(id, crate::helm::Event::Plan(crate::helm::install::Event::Values(Typed::Tick)))
+                }));
             }
         }
         // The cluster page reads usage and readiness every few seconds.
@@ -1400,28 +1407,39 @@ impl App {
                     crate::helm::Effect::Scroll(y) => {
                         operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y })
                     }
-                    crate::helm::Effect::Editor(effect) => match &helm.ask {
-                        Some(crate::helm::Ask::Upgrade { values, .. }) => values.task(effect),
-                        _ => Task::none(),
+                    crate::helm::Effect::Editor(effect) => match &helm.plan {
+                        Some(plan) => plan.values.task(effect),
+                        None => Task::none(),
                     },
-                    crate::helm::Effect::Run(action, label) => {
-                        let (Some(binary), Some(target)) =
-                            (helm.helm.clone(), helm.cli_target(&kubeconfig, &tab.context))
-                        else {
-                            return Task::none();
-                        };
+                    crate::helm::Effect::Run(action, target, label) => {
+                        let Some(binary) = helm.helm.clone() else { return Task::none() };
                         let gate = tab.gate.clone();
-                        Task::perform(
-                            async move {
-                                let result = plancia_helm::cli::run(&binary, &action, &target, &gate).await;
-                                // The values of an upgrade were in a file of their own.
-                                if let plancia_helm::cli::Action::Upgrade { values, .. } = &action {
+                        // What Helm says while it works comes line by
+                        // line, and how it ended last.
+                        let stream =
+                            iced::stream::channel(64, async move |mut out: mpsc::Sender<crate::helm::Event>| {
+                                use plancia_helm::cli::Action;
+                                let mut lines = out.clone();
+                                let hear = move |line: String| {
+                                    let _ = lines.try_send(crate::helm::Event::Said(line));
+                                };
+                                let result = plancia_helm::cli::follow(&binary, &action, &target, &gate, hear).await;
+                                // The values of an install or an upgrade were in a file of their own.
+                                if let Action::Upgrade { values, .. } | Action::Install { values, .. } = &action {
                                     let _ = std::fs::remove_file(values);
                                 }
-                                (label, result)
-                            },
-                            move |(label, result)| Message::Helm(id, crate::helm::Event::Ran(label, result)),
-                        )
+                                let _ = out.send(crate::helm::Event::Ran(label, result)).await;
+                            });
+                        Task::run(stream, move |event| Message::Helm(id, event))
+                    }
+                    crate::helm::Effect::Jobs(jobs) => {
+                        let Some(binary) = helm.helm.clone() else { return Task::none() };
+                        Task::batch(jobs.into_iter().map(|job| {
+                            let binary = binary.clone();
+                            Task::perform(crate::helm::install::answer(binary, job), move |event| {
+                                Message::Helm(id, crate::helm::Event::Plan(event))
+                            })
+                        }))
                     }
                 }
             }
@@ -1718,6 +1736,10 @@ impl App {
                 self.import_path.clear();
                 Task::none()
             }
+            Message::Dismiss if self.quit_ask => {
+                self.quit_ask = false;
+                Task::none()
+            }
             Message::Dismiss => {
                 // The menus were closed above; without one, close the dialog.
                 // Escape in the find bar of an editor closes the bar.
@@ -1844,7 +1866,7 @@ impl App {
                         if self.window_open { Task::none() } else { self.show_window() }
                     }
                     Event::Show => self.show_window(),
-                    Event::Quit => iced::exit(),
+                    Event::Quit => self.quit(),
                 }
             }
             Message::SetCloseToTray(on) => {
@@ -1858,7 +1880,11 @@ impl App {
                 self.maximized = maximized;
                 Task::none()
             }
-            Message::Quit => iced::exit(),
+            Message::Quit => self.quit(),
+            Message::QuitAnswered(quit) => {
+                self.quit_ask = false;
+                if quit { iced::exit() } else { Task::none() }
+            }
             Message::Shell(message) => self.update_shell(message),
             Message::OpenPalette => self.toggle_palette(),
             Message::Palette(event) => self.update_palette(event),
@@ -1902,12 +1928,37 @@ impl App {
         self.settings.close_to_tray && self.tray == crate::tray::State::Ready
     }
 
+    /// The `helm` commands that run right now, in any cluster, as "what
+    /// in which cluster": `Upgrading web in lab`.
+    pub(crate) fn helm_running(&self) -> Vec<String> {
+        let running = self.tabs.iter().filter_map(|tab| {
+            let run = tab.helm.as_ref().filter(|helm| helm.running)?.run.as_ref()?;
+            Some(format!("{} in {}", run.title(), tab.context))
+        });
+        running.collect()
+    }
+
+    /// End the app. `helm` is a child of Plancia and ends with it, and a
+    /// command cut off halfway can leave its release pending, which
+    /// blocks later upgrades: while one runs, quitting asks first, with
+    /// the window brought back if it was in the tray.
+    fn quit(&mut self) -> Task<Message> {
+        if self.helm_running().is_empty() {
+            return iced::exit();
+        }
+        self.quit_ask = true;
+        self.menu = None;
+        self.rail_menu = None;
+        self.palette = None;
+        self.show_window()
+    }
+
     /// The window was asked to close. With the tray to go to, only the
     /// window goes: the clusters stay connected and what runs goes on.
     /// Otherwise the app ends.
     fn close_window(&mut self) -> Task<Message> {
         if !self.closes_to_tray() {
-            return iced::exit();
+            return self.quit();
         }
         self.window_open = false;
         trace::mark("window closed, staying in the tray");
@@ -2268,6 +2319,9 @@ impl App {
                 tab.helm = Some(helm);
             }
             (Section::Helm, ..) => {}
+            // Away from the section its watch is let go, unless a helm
+            // command runs or its page was not put away.
+            _ if tab.helm.as_ref().is_some_and(crate::helm::Helm::is_busy) => {}
             _ => tab.helm = None,
         }
         // And the Argo CD section its Applications.

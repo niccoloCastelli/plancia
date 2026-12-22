@@ -28,6 +28,8 @@ mod fleet_view;
 mod forwards;
 mod forwards_view;
 mod helm;
+mod helm_install_view;
+mod helm_run_view;
 mod helm_view;
 mod icons;
 mod keys;

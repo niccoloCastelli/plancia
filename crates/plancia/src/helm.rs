@@ -5,12 +5,15 @@
 //! Helm's label selector, so nothing else of the cluster's Secrets is ever
 //! sent. A release is the newest of its revisions; the revisions are
 //! decoded when they are first looked at and kept. Changing a release is
-//! handed to the `helm` CLI.
+//! handed to the `helm` CLI, and so is installing a chart: the page that
+//! installs one or upgrades a release is [`install`].
 //!
 //! While the Resources tab of a release shows, the objects of its manifest
 //! are followed live ([`live`]).
 
+pub mod install;
 pub mod live;
+pub mod run;
 #[cfg(test)]
 mod tests;
 
@@ -125,12 +128,38 @@ pub enum Ask {
         ask: Confirm,
         action: CliAction,
     },
-    /// Upgrade: the chart to upgrade to, its version, and the values.
-    Upgrade {
-        chart: String,
-        version: String,
-        values: Box<plancia_ui::editor::Editor>,
-    },
+    /// Install the chart of the page: asked on a protected cluster only,
+    /// as a plain question.
+    Deploy(Confirm),
+    /// A small question about nothing in the cluster.
+    Small(Small),
+}
+
+/// What a small question is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Small {
+    /// Leave the install page and lose the values written on it.
+    Leave,
+    /// Take a repository out of Helm's own list, by its name.
+    ForgetRepo(String),
+}
+
+impl Small {
+    /// The title, the sentence and the action of the question.
+    pub fn words(&self) -> (String, String, &'static str) {
+        match self {
+            Small::Leave => {
+                ("Discard the values?".to_string(), crate::create_view::DISCARD_SENTENCE.to_string(), "Discard")
+            }
+            Small::ForgetRepo(name) => (
+                format!("Remove the repository {name}?"),
+                "It is removed from Helm on this computer, for the helm command in a terminal too, not only from \
+                 Plancia. Releases installed from it stay as they are."
+                    .to_string(),
+                "Remove",
+            ),
+        }
+    }
 }
 
 /// What the user does in the Helm section.
@@ -162,14 +191,26 @@ pub enum Event {
     /// Ask to roll back to a revision, to uninstall, or to upgrade.
     Rollback(i64),
     Uninstall,
+    /// Open the page that upgrades the release of the side panel.
     Upgrade,
-    UpgradeChart(String),
-    UpgradeVersion(String),
-    UpgradeValues(plancia_ui::editor::Event),
+    /// Open the page that installs a chart.
+    Install,
+    /// Something done on that page, or an answer of `helm` for it.
+    Plan(install::Event),
     Cancel,
     Confirm,
+    /// The `helm` command said something while it runs.
+    Said(String),
     /// The `helm` command ended.
     Ran(String, Result<String, String>),
+    /// Show the page of the command that runs, or go back to the
+    /// releases while it goes on.
+    ShowRun(bool),
+    /// Put the page of a command that has ended away.
+    CloseRun,
+    /// Open or close a line of the objects the command is about.
+    RunToggle(usize),
+    RunListed(f32),
     DismissToast(u64),
     HoverToast(u64, bool),
 }
@@ -182,8 +223,11 @@ pub enum Effect {
     Scroll(f32),
     /// Scroll the editor of the values: to its caret, or by the wheel.
     Editor(plancia_ui::editor::Effect),
-    /// Run `helm` with this action; the label says what for the toast.
-    Run(CliAction, String),
+    /// Run `helm` with this action on this release; the label says what
+    /// for the toast.
+    Run(CliAction, cli::Target, String),
+    /// Ask these of `helm` for the install page.
+    Jobs(Vec<install::Job>),
 }
 
 #[derive(Debug)]
@@ -209,10 +253,16 @@ pub struct Helm {
     pub resources_sort: Option<Sort>,
     pub detail: Option<Detail>,
     pub ask: Option<Ask>,
+    /// The page that installs a chart or upgrades a release, while it
+    /// is open: it shows in place of the list.
+    pub plan: Option<install::Plan>,
     /// Whether the cluster is protected or read-only.
     pub protect: crate::protect::Protection,
     /// A `helm` command is running.
     pub running: bool,
+    /// The command that runs, or the last one while its page is kept:
+    /// what Helm says and how the objects of the release stand.
+    pub run: Option<run::Run>,
     /// The `helm` binary, when it is installed.
     pub helm: Option<PathBuf>,
     pub toasts: Toasts,
@@ -245,8 +295,10 @@ impl Helm {
             resources_sort: None,
             detail: None,
             ask: None,
+            plan: None,
             protect: Default::default(),
             running: false,
+            run: None,
             helm: cli::find(),
             toasts: Toasts::default(),
             table_offset: 0.0,
@@ -281,6 +333,53 @@ impl Helm {
         if let Some(live) = self.detail.as_mut().and_then(|detail| detail.live.as_mut()) {
             live.apply(updates);
         }
+        if let Some(live) = self.run.as_mut().and_then(|run| run.live.as_mut()) {
+            live.apply(updates);
+        }
+    }
+
+    /// Whether something goes on that must outlive the section being
+    /// left: a command that runs, or its page that was not put away.
+    pub fn is_busy(&self) -> bool {
+        self.running || self.run.is_some()
+    }
+
+    /// Start `action` on `target`: the command is followed from here on.
+    fn start(&mut self, action: CliAction, target: cli::Target, label: String, now: i64) -> Effect {
+        self.running = true;
+        self.run = Some(run::Run::new(action.clone(), target.clone(), now));
+        self.sync_run();
+        Effect::Run(action, target, label)
+    }
+
+    /// The command that runs follows the objects of its release: those
+    /// of the newest revision the cluster keeps, with the chart's hooks.
+    /// A revision Helm stores while it works takes over; a release that
+    /// is gone leaves what was followed, so an uninstall shows its
+    /// objects go.
+    fn sync_run(&mut self) {
+        let Some(run) = &self.run else { return };
+        let place = (run.target.namespace.clone(), run.target.name.clone());
+        let followed = run.live.as_ref().map(|live| live.revision);
+        let Some((revision, _, key)) = self.revisions().get(&place).and_then(|kept| kept.last().cloned()) else {
+            return;
+        };
+        if followed == Some(revision) {
+            return;
+        }
+        let Ok(release) = self.decode(&key) else { return };
+        let mut objects = plancia_helm::manifest_objects(&release.manifest);
+        // The hooks Helm creates around the command; one it deletes as
+        // soon as it succeeded would only ever read as not there.
+        for hook in &release.hooks {
+            let fleeting = hook.delete_policies.iter().any(|policy| policy == "hook-succeeded");
+            if !fleeting && hook.events.iter().any(|event| event != "test") {
+                objects.extend(plancia_helm::manifest_objects(&hook.manifest));
+            }
+        }
+        let Some(run) = &mut self.run else { return };
+        let before = run.live.take();
+        run.live = Some(live::Live::open(&self.store, &self.catalog, &place.0, revision, &objects, before));
     }
 
     /// Follow the objects of the revision shown while the Resources tab
@@ -418,6 +517,7 @@ impl Helm {
         }
         self.sync_detail(&releases);
         self.sync_live();
+        self.sync_run();
     }
 
     /// The side panel follows its release: a new revision becomes the one
@@ -502,9 +602,107 @@ impl Helm {
         })
     }
 
-    /// The release of the side panel, as the `helm` command addresses it.
-    pub fn cli_target(&self, kubeconfig: &std::path::Path, context: &str) -> Option<cli::Target> {
-        self.target(kubeconfig, context)
+    /// Ask `helm` what the install page wants to know, if it is there.
+    fn jobs(&self, jobs: Vec<install::Job>) -> Effect {
+        if self.helm.is_none() || jobs.is_empty() { Effect::None } else { Effect::Jobs(jobs) }
+    }
+
+    /// Something done on the install page.
+    fn plan_event(&mut self, event: install::Event, kubeconfig: &std::path::Path, context: &str, now: i64) -> Effect {
+        let Some(plan) = &mut self.plan else { return Effect::None };
+        match event {
+            install::Event::Preview => {
+                if plan.problem().is_some() || plan.previewing || self.helm.is_none() {
+                    return Effect::None;
+                }
+                match write_values(plan.values.text()) {
+                    Ok(path) => Effect::Jobs(vec![plan.preview_job(path, kubeconfig, context)]),
+                    Err(error) => {
+                        let said = format!("The values could not be written to a file: {error}");
+                        self.toasts.push(toast::Kind::Failure, said, now);
+                        Effect::None
+                    }
+                }
+            }
+            install::Event::Run => self.deploy(false, kubeconfig, context, now),
+            // Values that were written are not dropped without a word.
+            install::Event::Back if plan.is_dirty() => {
+                self.ask = Some(Ask::Small(Small::Leave));
+                Effect::None
+            }
+            // A repository is the computer's, not Plancia's: ask first.
+            install::Event::RemoveRepo(name) => {
+                if !plan.repo_busy {
+                    self.ask = Some(Ask::Small(Small::ForgetRepo(name)));
+                }
+                Effect::None
+            }
+            // The Preview step asks Helm by itself when it has nothing
+            // current to show.
+            event @ (install::Event::Step(_) | install::Event::Next) => {
+                let effect = plan.update(event);
+                if plan.wants_preview() {
+                    return self.plan_event(install::Event::Preview, kubeconfig, context, now);
+                }
+                match effect {
+                    install::Effect::Jobs(jobs) => self.jobs(jobs),
+                    _ => Effect::None,
+                }
+            }
+            event => match plan.update(event) {
+                install::Effect::None => Effect::None,
+                install::Effect::Copy(text) => {
+                    self.toasts.push(toast::Kind::Success, "Copied", now);
+                    Effect::Copy(text)
+                }
+                install::Effect::Scroll(pixels) => Effect::Scroll(pixels),
+                install::Effect::Editor(effect) => Effect::Editor(effect),
+                install::Effect::Jobs(jobs) => self.jobs(jobs),
+                install::Effect::Run => self.deploy(false, kubeconfig, context, now),
+                install::Effect::Close => {
+                    self.plan = None;
+                    Effect::None
+                }
+            },
+        }
+    }
+
+    /// Install the chart of the page, or upgrade its release. On a
+    /// protected cluster an install is asked about first (`confirmed`
+    /// says it was): it is a plain question, as for what adds and does
+    /// not delete. An upgrade asks nothing, on any cluster.
+    fn deploy(&mut self, confirmed: bool, kubeconfig: &std::path::Path, context: &str, now: i64) -> Effect {
+        let Some(plan) = &mut self.plan else { return Effect::None };
+        if self.running || self.helm.is_none() || plan.problem().is_some() {
+            return Effect::None;
+        }
+        let target = plan.target(kubeconfig, context);
+        if plan.is_install() && self.protect.is_protected() && !confirmed {
+            self.ask = Some(Ask::Deploy(Confirm {
+                title: format!("Install {}?", target.name),
+                namespace: Some(target.namespace.clone()),
+                cluster: context.to_string(),
+                sentence: "Helm installs the chart as a new release in this protected cluster.".to_string(),
+                objects: vec![plan.command(kubeconfig, context)],
+                action: format!("Install {}", target.name),
+                destructive: false,
+            }));
+            return Effect::None;
+        }
+        // The values go to helm in a file only this user can read; it
+        // is deleted when the command has ended.
+        match write_values(plan.values.text()) {
+            Ok(path) => {
+                plan.failure = None;
+                let (action, label) = (plan.action(path), plan.verb().to_string());
+                self.start(action, target, label, now)
+            }
+            Err(error) => {
+                let said = format!("The values could not be written to a file: {error}");
+                self.toasts.push(toast::Kind::Failure, said, now);
+                Effect::None
+            }
+        }
     }
 
     /// Something the user did. `namespaces` is the cluster's choice,
@@ -520,7 +718,15 @@ impl Helm {
         // A read-only cluster has no rollback, uninstall or upgrade:
         // the buttons are disabled, and a key or a dev hook is told so.
         if self.protect.read_only
-            && matches!(event, Event::Rollback(_) | Event::Uninstall | Event::Upgrade | Event::Confirm)
+            && matches!(
+                event,
+                Event::Rollback(_)
+                    | Event::Uninstall
+                    | Event::Upgrade
+                    | Event::Install
+                    | Event::Confirm
+                    | Event::Plan(install::Event::Run | install::Event::Preview)
+            )
         {
             self.ask = None;
             self.toasts.push(toast::Kind::Failure, crate::protect::refusal("Helm was not run"), now);
@@ -645,75 +851,117 @@ impl Helm {
             }
             Event::Upgrade => {
                 if let Some(release) = self.detail.as_ref().and_then(|detail| detail.release.clone()) {
-                    self.ask = Some(Ask::Upgrade {
-                        // Helm does not record where a chart came from: the
-                        // name is a start, the repository is for the user.
-                        chart: release.chart.clone(),
-                        version: release.chart_version.clone(),
-                        values: Box::new(plancia_ui::editor::Editor::with_assist(
-                            &plancia_helm::to_yaml(&release.values),
-                            crate::assist::Yaml::plain(),
-                        )),
-                    });
+                    let (plan, jobs) = install::Plan::upgrade(release);
+                    self.plan = Some(plan);
+                    return self.jobs(jobs);
                 }
             }
-            Event::UpgradeChart(text) => {
-                if let Some(Ask::Upgrade { chart, .. }) = &mut self.ask {
-                    *chart = text;
-                }
+            Event::Install => {
+                // In the first of the chosen namespaces, until the user
+                // says another.
+                let namespace = namespaces.iter().next().map_or("default", String::as_str);
+                let (plan, jobs) = install::Plan::install(namespace);
+                self.plan = Some(plan);
+                return self.jobs(jobs);
             }
-            Event::UpgradeVersion(text) => {
-                if let Some(Ask::Upgrade { version, .. }) = &mut self.ask {
-                    *version = text;
-                }
-            }
-            Event::UpgradeValues(event) => {
-                if let Some(Ask::Upgrade { values, .. }) = &mut self.ask {
-                    return Effect::Editor(values.update(event).effect);
-                }
-            }
+            Event::Plan(event) => return self.plan_event(event, kubeconfig, context, now),
             Event::Cancel => self.ask = None,
             Event::Confirm => {
+                // Leaving the page is answered whatever helm does.
+                if matches!(self.ask, Some(Ask::Small(Small::Leave))) {
+                    self.ask = None;
+                    self.plan = None;
+                    return Effect::None;
+                }
                 if self.running || self.helm.is_none() {
                     return Effect::None;
                 }
                 match self.ask.take() {
                     Some(Ask::Confirm { action, .. }) => {
-                        self.running = true;
+                        let Some(target) = self.target(kubeconfig, context) else { return Effect::None };
                         let label = action.verb().to_string();
-                        return Effect::Run(action, label);
+                        return self.start(action, target, label, now);
                     }
-                    Some(Ask::Upgrade { chart, version, values }) => {
-                        if chart.trim().is_empty() {
-                            self.ask = Some(Ask::Upgrade { chart, version, values });
-                            return Effect::None;
-                        }
-                        // The values go to helm in a file only this user can
-                        // read; it is deleted when the command has ended.
-                        match write_values(values.text()) {
-                            Ok(path) => {
-                                self.running = true;
-                                let action =
-                                    CliAction::Upgrade { chart: chart.trim().to_string(), version, values: path };
-                                return Effect::Run(action, "Upgrade".to_string());
-                            }
-                            Err(error) => {
-                                let said = format!("The values could not be written to a file: {error}");
-                                self.toasts.push(toast::Kind::Failure, said, now);
-                            }
+                    Some(Ask::Deploy(_)) => return self.deploy(true, kubeconfig, context, now),
+                    Some(Ask::Small(Small::Leave)) => self.plan = None,
+                    Some(Ask::Small(Small::ForgetRepo(name))) => {
+                        if let Some(plan) = &mut self.plan {
+                            return match plan.update(install::Event::RemoveRepo(name)) {
+                                install::Effect::Jobs(jobs) => self.jobs(jobs),
+                                _ => Effect::None,
+                            };
                         }
                     }
                     None => {}
                 }
             }
+            Event::Said(line) => {
+                if let Some(run) = &mut self.run {
+                    run.hear(line);
+                }
+            }
+            Event::ShowRun(show) => {
+                if let Some(run) = &mut self.run {
+                    run.hidden = !show;
+                }
+            }
+            Event::CloseRun => {
+                if !self.running {
+                    self.run = None;
+                }
+            }
+            Event::RunToggle(position) => {
+                if let Some(live) = self.run.as_mut().and_then(|run| run.live.as_mut()) {
+                    live.toggle(position);
+                }
+            }
+            Event::RunListed(offset) => {
+                if let Some(live) = self.run.as_mut().and_then(|run| run.live.as_mut()) {
+                    live.offset = offset;
+                }
+            }
             Event::Ran(label, result) => {
                 self.running = false;
+                // The page of the command stays when it failed, and
+                // after an uninstall, whose objects may take their time
+                // to go or be held back; otherwise it has done its part.
+                let keep = match (&result, &mut self.run) {
+                    (Err(_), Some(run)) => {
+                        run.hidden = false;
+                        true
+                    }
+                    (Ok(_), Some(run)) => run.is_uninstall() && !run.hidden,
+                    (_, None) => false,
+                };
+                match &mut self.run {
+                    Some(run) if keep => run.ended = Some((now, result.clone())),
+                    _ => self.run = None,
+                }
+                // The page of an install or an upgrade closes when Helm
+                // is done, on the new release, and stays with what Helm
+                // said when it failed.
+                if self.plan.as_ref().is_some_and(|plan| plan.verb() == label) {
+                    match &result {
+                        Ok(_) => {
+                            if let Some(plan) = self.plan.take().filter(install::Plan::is_install) {
+                                self.open_when_listed(plan.namespace.trim(), plan.name.trim(), namespaces);
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(plan) = &mut self.plan {
+                                plan.failure = Some(error.clone());
+                            }
+                        }
+                    }
+                }
                 match result {
                     Ok(said) => {
                         let line = said.lines().next().unwrap_or_default();
                         let text = if line.is_empty() { format!("{label}: done") } else { line.to_string() };
                         self.toasts.push(toast::Kind::Success, text, now);
                     }
+                    // The page of the command says it itself, in full.
+                    Err(_) if self.run.is_some() => {}
                     Err(error) => {
                         let line = error.lines().next().unwrap_or_default().to_string();
                         self.toasts.push(toast::Kind::Failure, format!("{label} failed: {line}"), now);

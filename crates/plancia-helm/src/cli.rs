@@ -1,7 +1,12 @@
-//! The `helm` CLI, for what changes a release: rollback, uninstall and
-//! upgrade. Helm does these with hooks, waits and chart repositories that
-//! are not worth doing twice; Plancia builds the command, shows it, and
-//! runs it.
+//! The `helm` CLI, for what changes a release: install, upgrade, rollback
+//! and uninstall. Helm does these with hooks, waits and chart repositories
+//! that are not worth doing twice; Plancia builds the command, shows it,
+//! and runs it.
+//!
+//! The same binary answers what an install needs to know first: the
+//! repositories the user has added, the charts in them and their
+//! versions, the values a chart comes with, and what an install or an
+//! upgrade would render ([`preview`]), which changes nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +24,28 @@ pub enum Action {
         chart: String,
         version: String,
         values: PathBuf,
+        options: Options,
     },
+    /// Install a chart as a new release, with these values.
+    Install {
+        chart: String,
+        version: String,
+        values: PathBuf,
+        options: Options,
+    },
+}
+
+/// How an install or an upgrade is carried out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Leave the chart's hooks out (`--no-hooks`).
+    pub no_hooks: bool,
+    /// Wait until what was installed is ready (`--wait`); otherwise Helm
+    /// waits for the hooks only.
+    pub wait: bool,
+    /// Create the namespace of a new release when the cluster has none
+    /// of that name (`--create-namespace`). An upgrade never does.
+    pub create_namespace: bool,
 }
 
 impl Action {
@@ -28,6 +54,7 @@ impl Action {
             Action::Rollback(_) => "Roll back",
             Action::Uninstall => "Uninstall",
             Action::Upgrade { .. } => "Upgrade",
+            Action::Install { .. } => "Install",
         }
     }
 }
@@ -59,13 +86,24 @@ pub fn arguments(action: &Action, target: &Target) -> Vec<String> {
     let mut arguments: Vec<String> = match action {
         Action::Rollback(revision) => vec!["rollback".into(), target.name.clone(), revision.to_string()],
         Action::Uninstall => vec!["uninstall".into(), target.name.clone()],
-        Action::Upgrade { chart, version, values } => {
-            let mut upgrade = vec!["upgrade".to_string(), target.name.clone(), chart.clone()];
+        Action::Upgrade { chart, version, values, options } | Action::Install { chart, version, values, options } => {
+            let install = matches!(action, Action::Install { .. });
+            let verb = if install { "install" } else { "upgrade" };
+            let mut deploy = vec![verb.to_string(), target.name.clone(), chart.clone()];
             if !version.trim().is_empty() {
-                upgrade.extend(["--version".to_string(), version.trim().to_string()]);
+                deploy.extend(["--version".to_string(), version.trim().to_string()]);
             }
-            upgrade.extend(["--values".to_string(), values.display().to_string()]);
-            upgrade
+            deploy.extend(["--values".to_string(), values.display().to_string()]);
+            if install && options.create_namespace {
+                deploy.push("--create-namespace".to_string());
+            }
+            if options.no_hooks {
+                deploy.push("--no-hooks".to_string());
+            }
+            if options.wait {
+                deploy.push("--wait".to_string());
+            }
+            deploy
         }
     };
     arguments.extend([
@@ -81,11 +119,26 @@ pub fn arguments(action: &Action, target: &Target) -> Vec<String> {
 
 /// The command as one line, for showing it before it runs.
 pub fn command_line(action: &Action, target: &Target) -> String {
-    let quoted = arguments(action, target).into_iter().map(|argument| {
+    line(arguments(action, target))
+}
+
+fn line(arguments: Vec<String>) -> String {
+    let quoted = arguments.into_iter().map(|argument| {
         let plain = argument.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@".contains(c));
         if plain && !argument.is_empty() { argument } else { format!("'{}'", argument.replace('\'', "'\\''")) }
     });
     std::iter::once("helm".to_string()).chain(quoted).collect::<Vec<_>>().join(" ")
+}
+
+/// The command of an install or an upgrade as the page shows it while it
+/// is filled in: the values are in a file that is only written when the
+/// command runs, so the line names it by what it holds.
+pub fn shown_line(action: &Action, target: &Target) -> String {
+    let mut arguments = arguments(action, target);
+    if let Some(at) = arguments.iter().position(|argument| argument == "--values") {
+        arguments[at + 1] = "<the values>".to_string();
+    }
+    line(arguments)
 }
 
 /// Run `action` with the `helm` binary at `helm`. `Ok` carries what Helm
@@ -95,8 +148,14 @@ pub fn command_line(action: &Action, target: &Target) -> String {
 pub async fn run(helm: &Path, action: &Action, target: &Target, gate: &Gate) -> Result<String, String> {
     let what = format!("{} {}", action.verb().to_lowercase(), target.name);
     gate.allow(&what).map_err(|refused| refused.to_string())?;
+    output(helm, arguments(action, target)).await
+}
+
+/// Run `helm` with these arguments: what it printed, or what it said
+/// when it failed.
+async fn output(helm: &Path, arguments: Vec<String>) -> Result<String, String> {
     let output = tokio::process::Command::new(helm)
-        .args(arguments(action, target))
+        .args(arguments)
         .stdin(std::process::Stdio::null())
         .output()
         .await
@@ -105,8 +164,258 @@ pub async fn run(helm: &Path, action: &Action, target: &Target, gate: &Gate) -> 
     if output.status.success() {
         Ok(text(&output.stdout))
     } else {
-        let said = text(&output.stderr);
+        let said = failure(&text(&output.stderr));
         Err(if said.is_empty() { format!("helm ended with {}", output.status) } else { said })
+    }
+}
+
+/// What Helm said went wrong, from what it printed: from its `Error:`
+/// line on, without the word, when it wrote one (Helm 4 logs the same
+/// failure once more before it, as `level=ERROR ...`), or everything.
+pub fn failure(printed: &str) -> String {
+    let lines: Vec<&str> = printed.lines().collect();
+    match lines.iter().position(|line| line.starts_with("Error: ")) {
+        Some(at) => {
+            let told = lines[at..].iter().map(|line| line.strip_prefix("Error: ").unwrap_or(line));
+            told.filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n")
+        }
+        None => printed.trim().to_string(),
+    }
+}
+
+/// [`run`], heard while it goes: `said` gets each line Helm logs as it
+/// works (`--debug`: the chart it fetches, what it creates, what it
+/// waits for), in plain words ([`log_line`]). The result is the same as
+/// that of `run`.
+pub async fn follow(
+    helm: &Path,
+    action: &Action,
+    target: &Target,
+    gate: &Gate,
+    mut said: impl FnMut(String),
+) -> Result<String, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let what = format!("{} {}", action.verb().to_lowercase(), target.name);
+    gate.allow(&what).map_err(|refused| refused.to_string())?;
+    let mut arguments = arguments(action, target);
+    arguments.push("--debug".to_string());
+    let mut child = tokio::process::Command::new(helm)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| format!("helm could not be started: {err}"))?;
+    let (Some(mut stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err("helm could not be heard".to_string());
+    };
+    // Both are read to their end at once: neither pipe may fill up.
+    let printed = async {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text).await;
+        text
+    };
+    let logged = async {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut errors = String::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            match log_line(&line) {
+                Some(told) => said(told),
+                None => {
+                    errors.push_str(&line);
+                    errors.push('\n');
+                }
+            }
+        }
+        errors
+    };
+    let (printed, errors) = tokio::join!(printed, logged);
+    let status = child.wait().await.map_err(|err| format!("helm could not be waited for: {err}"))?;
+    if status.success() {
+        // With --debug the release is printed at length: its head is enough.
+        Ok(printed.lines().take_while(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n"))
+    } else {
+        let told = failure(&errors);
+        Err(if told.is_empty() { format!("helm ended with {status}") } else { told })
+    }
+}
+
+/// A line of Helm's log in plain words: `level=DEBUG msg="waiting for
+/// resource" name=web kind=Deployment` reads `waiting for resource:
+/// name=web kind=Deployment`. `None` for a line that is not of the log
+/// (the error Helm ends with), and for the error the log repeats.
+pub fn log_line(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("level=")?;
+    let (level, rest) = rest.split_once(' ')?;
+    if level == "ERROR" {
+        return None;
+    }
+    let rest = rest.strip_prefix("msg=")?;
+    let (message, fields) = match rest.strip_prefix('"') {
+        Some(quoted) => {
+            let end = quoted.find("\" ").unwrap_or(quoted.trim_end_matches('"').len());
+            (&quoted[..end], quoted.get(end + 2..).unwrap_or_default())
+        }
+        None => rest.split_once(' ').unwrap_or((rest, "")),
+    };
+    Some(if fields.trim().is_empty() { message.to_string() } else { format!("{message}: {}", fields.trim()) })
+}
+
+/// What an install or an upgrade would make of the release, without
+/// making it: Helm renders the chart with the values (`--dry-run=client`)
+/// and prints the release it would store. Nothing is written, so the
+/// gate is not asked. An install does not reach the cluster at all; an
+/// upgrade reads the release it would replace.
+pub async fn preview(helm: &Path, action: &Action, target: &Target) -> Result<crate::Release, String> {
+    if !matches!(action, Action::Install { .. } | Action::Upgrade { .. }) {
+        return Err("only an install or an upgrade has a preview".to_string());
+    }
+    let mut arguments = arguments(action, target);
+    // The preview never waits and never creates a namespace.
+    arguments.retain(|argument| argument != "--wait" && argument != "--create-namespace");
+    arguments.extend(["--dry-run=client".to_string(), "--output".to_string(), "json".to_string()]);
+    let printed = output(helm, arguments).await?;
+    // Helm may print warnings before the release.
+    let json = printed.find('{').map_or(printed.as_str(), |at| &printed[at..]);
+    let release: serde_json::Value =
+        serde_json::from_str(json).map_err(|err| format!("helm's answer could not be read: {err}"))?;
+    Ok(crate::release_of(&release))
+}
+
+/// A chart repository the user has added to Helm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repo {
+    pub name: String,
+    pub url: String,
+}
+
+/// A chart found in the repositories: its newest version, or one of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// As `helm install` takes it: `repository/chart`.
+    pub name: String,
+    pub version: String,
+    pub app_version: String,
+    pub description: String,
+}
+
+fn field(entry: &serde_json::Value, name: &str) -> String {
+    entry.get(name).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+}
+
+fn entries(printed: &str) -> Result<Vec<serde_json::Value>, String> {
+    if printed.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(printed).map_err(|err| format!("helm's answer could not be read: {err}"))
+}
+
+/// The repositories of `helm repo list`, read from its JSON.
+pub fn parse_repos(printed: &str) -> Result<Vec<Repo>, String> {
+    Ok(entries(printed)?.iter().map(|entry| Repo { name: field(entry, "name"), url: field(entry, "url") }).collect())
+}
+
+/// The charts of `helm search repo`, read from its JSON.
+pub fn parse_found(printed: &str) -> Result<Vec<Found>, String> {
+    let found = entries(printed)?.into_iter().map(|entry| Found {
+        name: field(&entry, "name"),
+        version: field(&entry, "version"),
+        app_version: field(&entry, "app_version"),
+        description: field(&entry, "description"),
+    });
+    Ok(found.collect())
+}
+
+/// The repositories the user has added. None is not a failure.
+pub async fn repos(helm: &Path) -> Result<Vec<Repo>, String> {
+    let list = vec!["repo".to_string(), "list".to_string(), "--output".to_string(), "json".to_string()];
+    match output(helm, list).await {
+        Ok(printed) => parse_repos(&printed),
+        // Older versions fail where newer ones print an empty list.
+        Err(said) if said.contains("no repositories") => Ok(Vec::new()),
+        Err(said) => Err(said),
+    }
+}
+
+/// Add a repository under a name. It is written to the user's own Helm
+/// configuration, as `helm repo add` in a terminal would; no cluster is
+/// involved.
+pub async fn add_repo(helm: &Path, name: &str, url: &str) -> Result<String, String> {
+    output(helm, vec!["repo".to_string(), "add".to_string(), name.trim().to_string(), url.trim().to_string()]).await
+}
+
+/// Forget a repository.
+pub async fn remove_repo(helm: &Path, name: &str) -> Result<String, String> {
+    output(helm, vec!["repo".to_string(), "remove".to_string(), name.to_string()]).await
+}
+
+/// Fetch what the repositories hold now.
+pub async fn update_repos(helm: &Path) -> Result<String, String> {
+    output(helm, vec!["repo".to_string(), "update".to_string()]).await
+}
+
+/// The charts of the added repositories whose name or description holds
+/// `text`, each at its newest version; all of them for no text.
+pub async fn search(helm: &Path, text: &str) -> Result<Vec<Found>, String> {
+    let mut arguments = vec!["search".to_string(), "repo".to_string()];
+    if !text.trim().is_empty() {
+        arguments.push(text.trim().to_string());
+    }
+    arguments.extend(["--output".to_string(), "json".to_string()]);
+    match output(helm, arguments).await {
+        Ok(printed) => parse_found(&printed),
+        Err(said) if said.contains("no repositories") => Ok(Vec::new()),
+        Err(said) => Err(said),
+    }
+}
+
+/// Every version of one chart of a repository (`repository/chart`),
+/// newest first.
+pub async fn versions(helm: &Path, chart: &str) -> Result<Vec<String>, String> {
+    let arguments = ["search", "repo", chart, "--versions", "--output", "json"].map(str::to_string).to_vec();
+    let found = parse_found(&output(helm, arguments).await?)?;
+    // The search matches parts of names: keep the chart itself.
+    Ok(found.into_iter().filter(|entry| entry.name == chart).map(|entry| entry.version).collect())
+}
+
+/// The values a chart comes with, as its own `values.yaml` has them,
+/// comments and all. `chart` is what `helm install` takes.
+pub async fn show_values(helm: &Path, chart: &str, version: &str) -> Result<String, String> {
+    let mut arguments = vec!["show".to_string(), "values".to_string(), chart.trim().to_string()];
+    if !version.trim().is_empty() {
+        arguments.extend(["--version".to_string(), version.trim().to_string()]);
+    }
+    output(helm, arguments).await
+}
+
+/// Whether a chart reference names a chart of an added repository
+/// (`repository/chart`), not an OCI reference, a URL, a folder or an
+/// archive.
+pub fn in_repository(chart: &str) -> bool {
+    let chart = chart.trim();
+    let mut parts = chart.split('/');
+    let plain = |part: &str| !part.is_empty() && part != "." && part != ".." && part != "~";
+    matches!((parts.next(), parts.next(), parts.next()), (Some(repo), Some(name), None) if plain(repo) && plain(name))
+        && !chart.contains("://")
+        && !chart.ends_with(".tgz")
+}
+
+/// Why a release cannot have this name, when it cannot: Helm takes
+/// lower-case letters, digits, `-` and `.`, starting and ending with a
+/// letter or a digit, up to 53 characters.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+    let edge = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if name.is_empty() {
+        Some("A release needs a name.")
+    } else if name.len() > 53 {
+        Some("A release name has at most 53 characters.")
+    } else if !name.chars().all(|c| edge(c) || c == '-' || c == '.') {
+        Some("A release name has only lower-case letters, digits, - and .")
+    } else if !name.starts_with(edge) || !name.ends_with(edge) {
+        Some("A release name starts and ends with a letter or a digit.")
+    } else {
+        None
     }
 }
 
@@ -147,13 +456,133 @@ mod tests {
             chart: "bitnami/nginx".into(),
             version: " 15.2.0 ".into(),
             values: "/tmp/my values.yaml".into(),
+            options: Options::default(),
         };
         assert_eq!(
             command_line(&upgrade, &target()),
             format!("helm upgrade web bitnami/nginx --version 15.2.0 --values '/tmp/my values.yaml' {place}")
         );
-        let unpinned = Action::Upgrade { chart: "./chart".into(), version: String::new(), values: "v.yaml".into() };
+        let unpinned = Action::Upgrade {
+            chart: "./chart".into(),
+            version: String::new(),
+            values: "v.yaml".into(),
+            options: Options::default(),
+        };
         assert!(!arguments(&unpinned, &target()).contains(&"--version".to_string()));
+    }
+
+    #[test]
+    fn an_install_names_its_options() {
+        let place = "--namespace shop --kube-context lab --kubeconfig /home/me/.kube/config";
+        let install = |options| Action::Install {
+            chart: "oci://ghcr.io/acme/web".into(),
+            version: "1.2.3".into(),
+            values: "/tmp/v.yaml".into(),
+            options,
+        };
+        assert_eq!(
+            command_line(&install(Options::default()), &target()),
+            format!("helm install web oci://ghcr.io/acme/web --version 1.2.3 --values /tmp/v.yaml {place}")
+        );
+        let all = Options { no_hooks: true, wait: true, create_namespace: true };
+        assert_eq!(
+            command_line(&install(all), &target()),
+            format!(
+                "helm install web oci://ghcr.io/acme/web --version 1.2.3 --values /tmp/v.yaml \
+                 --create-namespace --no-hooks --wait {place}"
+            )
+        );
+        // An upgrade never creates a namespace.
+        let upgrade =
+            Action::Upgrade { chart: "acme/web".into(), version: String::new(), values: "v.yaml".into(), options: all };
+        assert_eq!(
+            command_line(&upgrade, &target()),
+            format!("helm upgrade web acme/web --values v.yaml --no-hooks --wait {place}")
+        );
+        assert!(shown_line(&install(Options::default()), &target()).contains("--values '<the values>'"));
+    }
+
+    #[test]
+    fn a_failure_is_helm_s_error_line() {
+        let printed = "level=ERROR msg=\"release name check failed\" error=\"cannot reuse a name\"\n\
+                       Error: INSTALLATION FAILED: cannot reuse a name that is still in use";
+        assert_eq!(failure(printed), "INSTALLATION FAILED: cannot reuse a name that is still in use");
+        assert_eq!(failure(" something else \n"), "something else");
+        // What follows the error belongs to it.
+        let waited = "Error: INSTALLATION FAILED: resource Deployment/shop/web not ready\ncontext deadline exceeded\n";
+        assert_eq!(
+            failure(waited),
+            "INSTALLATION FAILED: resource Deployment/shop/web not ready\ncontext deadline exceeded"
+        );
+    }
+
+    #[test]
+    fn helm_s_log_reads_in_plain_words() {
+        assert_eq!(
+            log_line("level=DEBUG msg=\"waiting for resource\" namespace=shop name=web kind=Deployment").as_deref(),
+            Some("waiting for resource: namespace=shop name=web kind=Deployment")
+        );
+        assert_eq!(
+            log_line("level=DEBUG msg=\"set up default downloader cache\"").as_deref(),
+            Some("set up default downloader cache")
+        );
+        assert_eq!(
+            log_line("level=DEBUG msg=fetching url=http://charts/web.tgz").as_deref(),
+            Some("fetching: url=http://charts/web.tgz")
+        );
+        // The error is said once, by the line Helm ends with.
+        assert_eq!(log_line("level=ERROR msg=\"release name check failed\" error=\"in use\""), None);
+        assert_eq!(log_line("Error: INSTALLATION FAILED: in use"), None);
+    }
+
+    #[tokio::test]
+    async fn a_followed_command_is_gated_and_says_when_it_cannot_start() {
+        let gate = Gate::default();
+        gate.set_read_only(true);
+        let missing = Path::new("/nonexistent/helm");
+        let refused = follow(missing, &Action::Uninstall, &target(), &gate, |_| {}).await.unwrap_err();
+        assert!(refused.contains("read-only in Plancia"), "{refused}");
+        let started = follow(missing, &Action::Uninstall, &target(), &Gate::default(), |_| {}).await.unwrap_err();
+        assert!(started.starts_with("helm could not be started"), "{started}");
+    }
+
+    #[test]
+    fn helm_s_lists_are_read() {
+        let repos = parse_repos(r#"[{"name":"acme","url":"https://charts.acme.io"}]"#).unwrap();
+        assert_eq!(repos, vec![Repo { name: "acme".into(), url: "https://charts.acme.io".into() }]);
+        assert_eq!(parse_repos("").unwrap(), Vec::new());
+        let found =
+            parse_found(r#"[{"name":"acme/web","version":"1.2.3","app_version":"4.5","description":"A web server"}]"#)
+                .unwrap();
+        assert_eq!(found[0].name, "acme/web");
+        assert_eq!((found[0].version.as_str(), found[0].app_version.as_str()), ("1.2.3", "4.5"));
+        assert!(parse_found("not json").is_err());
+    }
+
+    #[test]
+    fn a_chart_of_a_repository_is_told_from_the_rest() {
+        for chart in ["acme/web", " bitnami/nginx "] {
+            assert!(in_repository(chart), "{chart}");
+        }
+        for chart in ["oci://ghcr.io/acme/web", "./web", "../web", "/srv/charts/web", "web", "acme/web-1.0.0.tgz", ""] {
+            assert!(!in_repository(chart), "{chart}");
+        }
+    }
+
+    #[test]
+    fn a_release_name_is_checked_as_helm_checks_it() {
+        for name in ["web", "web-2", "a.b", "0x"] {
+            assert_eq!(name_problem(name), None, "{name}");
+        }
+        for name in ["", "Web", "web_2", "-web", "web-", &"a".repeat(54)] {
+            assert!(name_problem(name).is_some(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_preview_is_only_for_an_install_or_an_upgrade() {
+        let refused = preview(Path::new("/nonexistent/helm"), &Action::Uninstall, &target()).await.unwrap_err();
+        assert!(refused.contains("only an install"), "{refused}");
     }
 
     #[test]

@@ -101,9 +101,10 @@ in its settings file and change nothing in the cluster or the kubeconfig.
     server's check, Validate, does not ask), and turning the protection
     off. Enter in the field confirms once the name is right.
   - *A plain question,* with Cancel first: restarting a workload,
-    cordoning a node, scaling to zero, renewing a certificate and every
-    run of an automation. Cordoning, scaling to zero and an automation
-    that asks nothing else are only asked about on a protected cluster.
+    cordoning a node, scaling to zero, renewing a certificate, installing
+    a Helm chart and every run of an automation. Cordoning, scaling to
+    zero, installing a chart and an automation that asks nothing else are
+    only asked about on a protected cluster.
 
   Scaling to another number, pausing, suspending, triggering a CronJob,
   uncordoning, a Helm upgrade, Flux's reconcile, pausing an autoscaler
@@ -465,8 +466,74 @@ The Helm section lists the releases of the cluster, read from Helm's own
 Secrets, so it needs no `helm` command: chart and versions, history, the
 values you supplied and those the chart computes with, the manifest, the
 notes, what the release installed and how that stands now, and the
-difference between two revisions. Roll back, upgrade and uninstall run the
-`helm` command when it is installed.
+difference between two revisions, and its hooks with how the last run of
+each ended. Install, roll back, upgrade and uninstall run the `helm`
+command when it is installed.
+
+**Install a chart** opens a page in three steps, with the command Helm
+will be given at its foot.
+
+- **Chart.** Give the chart as `helm install` takes it: a chart of a
+  repository (`repository/chart`), an `oci://` reference, a folder, an
+  archive or a URL. The repositories are the ones you added to Helm, on
+  this page or with `helm repo add`; add, remove and update them here,
+  search them, and press a chart to take it at its newest version. A chart
+  of a repository offers its versions as a list; for anything else type
+  the version, or leave it empty for the newest. Then the name of the
+  release and its namespace, which Helm creates if you tick so, and two
+  options: run the chart's hooks (on unless you take the tick away) and
+  wait until what is installed is ready.
+- **Values.** Write the values that differ from the chart's own. **The
+  chart's** shows the ones it comes with, comments and all, to read and
+  to copy from.
+- **Preview.** Helm renders the chart with your values and changes
+  nothing: the values the chart would compute with against the ones it
+  comes with, the manifest, and the hooks, each with the moments it runs
+  at. A preview made before you changed something says so.
+
+**Next** leads from one step to the next, and arriving at the Preview
+asks Helm for it. **Install** runs the command from any step; Ctrl+S in
+the values does the same. When it is done the page closes on the new
+release. When Helm refuses, what it said stays on the page and nothing
+you filled in is lost. Leaving the page with values you wrote asks first.
+
+Removing a repository asks first: it is removed from Helm on your
+computer, for the `helm` command in a terminal too.
+
+### While Helm runs
+
+An install, an upgrade, a rollback and an uninstall are followed on a
+page of their own, from the moment they start:
+
+- how long Helm has been running, and whether it ended well;
+- **what holds it back**, at the top, when something does: an object that
+  cannot be deleted because a finalizer keeps it (with the finalizer's
+  name: it stays until whatever set the finalizer takes it away, or you
+  remove the finalizer from the object), a workload whose pods cannot
+  pull their image or keep crashing, a hook that has not ended;
+- the objects of the release as they are in the cluster right now, with
+  the chart's hooks, each line opening into what is under it;
+- what Helm says, line by line.
+
+The arrow goes back to the releases while the command runs; a strip
+above them leads back to it. When Helm fails the page stays with what it
+said. After an uninstall it stays as long as objects of the release are
+still in the cluster, which is where a finalizer shows: Helm reports the
+release as uninstalled, and the object is still there.
+
+Helm runs as a command of Plancia, so closing Plancia ends it, and a
+command cut off halfway can leave its release pending, which blocks later
+upgrades. The page says so while a command runs, and quitting then asks
+first, from the menu, the window and the tray alike.
+
+**Upgrade**, in a release's Summary, is the same page for that release.
+Helm does not record where a chart came from, so give the chart again
+each time. The preview is set against the release as it is: what would
+change in the computed values and in the manifest.
+
+Private repositories and registries are logged in to with `helm repo add
+--username` and `helm registry login` in a terminal; Plancia then uses
+them like the others.
 
 ## Argo CD
 
@@ -743,8 +810,8 @@ you gave an address for.
 - **A cluster does not connect.** The Clusters page and the cluster's page
   say why. `plancia --check --context NAME` tries the same connection
   without a window and prints the server's version and the namespaces.
-- **Roll back and upgrade are disabled in Helm.** They need the `helm`
-  command on the `PATH`.
+- **Install, roll back and upgrade are disabled in Helm.** They need the
+  `helm` command on the `PATH`.
 - **No usage figures.** They come from metrics-server; history comes from
   Prometheus. Without them capacity and requests still show.
 - **Slow start.** `PLANCIA_TRACE=1 plancia` prints how long each step of

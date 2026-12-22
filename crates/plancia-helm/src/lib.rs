@@ -64,6 +64,35 @@ pub struct Release {
     pub defaults: Value,
     /// Every object of the release, rendered, as YAML documents.
     pub manifest: String,
+    /// What the chart runs around an install, an upgrade, a rollback or
+    /// an uninstall, or when it is tested.
+    pub hooks: Vec<Hook>,
+}
+
+/// A hook of a release: an object the chart has Helm create at a moment
+/// of the release's life, outside the manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hook {
+    pub name: String,
+    pub kind: String,
+    /// The moments it runs at: `pre-install`, `post-upgrade`, `test`...
+    pub events: Vec<String>,
+    /// Hooks of one moment run from the lowest weight to the highest.
+    pub weight: i64,
+    /// When Helm deletes the object again: `before-hook-creation`,
+    /// `hook-succeeded`, `hook-failed`.
+    pub delete_policies: Vec<String>,
+    /// How its last run ended: `Succeeded`, `Failed`, `Running`, or
+    /// nothing when it never ran.
+    pub last_phase: String,
+    pub manifest: String,
+}
+
+impl Hook {
+    /// When it runs, in words: "pre-install, pre-upgrade".
+    pub fn when(&self) -> String {
+        self.events.join(", ")
+    }
 }
 
 /// Whether a Secret holds a revision of a release.
@@ -114,8 +143,30 @@ pub fn decode(secret: &DynamicObject) -> Result<Release, String> {
     };
     let release: Value =
         serde_json::from_slice(&json).map_err(|err| format!("the release is not valid JSON: {err}"))?;
+    Ok(release_of(&release))
+}
+
+/// A release from Helm's JSON of it: what a Secret holds, and what
+/// `helm install --dry-run -o json` prints.
+pub fn release_of(release: &Value) -> Release {
     let text = |pointer: &str| release.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_string();
-    Ok(Release {
+    let words = |hook: &Value, field: &str| -> Vec<String> {
+        let listed = hook.get(field).and_then(Value::as_array);
+        listed.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+    };
+    let hooks = release.get("hooks").and_then(Value::as_array).into_iter().flatten().map(|hook| {
+        let field = |name: &str| hook.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+        Hook {
+            name: field("name"),
+            kind: field("kind"),
+            events: words(hook, "events"),
+            weight: hook.get("weight").and_then(Value::as_i64).unwrap_or(0),
+            delete_policies: words(hook, "delete_policies"),
+            last_phase: hook.pointer("/last_run/phase").and_then(Value::as_str).unwrap_or_default().to_string(),
+            manifest: field("manifest"),
+        }
+    });
+    Release {
         name: text("/name"),
         namespace: text("/namespace"),
         revision: release.get("version").and_then(Value::as_i64).unwrap_or(0),
@@ -133,7 +184,8 @@ pub fn decode(secret: &DynamicObject) -> Result<Release, String> {
             .unwrap_or(Value::Object(Default::default())),
         defaults: release.pointer("/chart/values").cloned().unwrap_or(Value::Object(Default::default())),
         manifest: text("/manifest"),
-    })
+        hooks: hooks.collect(),
+    }
 }
 
 /// The values a chart computes with: its own, overridden by the user's.
