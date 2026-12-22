@@ -174,6 +174,40 @@ pub struct Logins {
     /// Application is read from: a token, or a username and password.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub argocd: Vec<ClusterLogin>,
+    /// The logins of Helm's chart repositories that want one, by the
+    /// name the repository was added under.
+    #[serde(rename = "helm-repository", skip_serializing_if = "Vec::is_empty")]
+    pub helm_repositories: Vec<HelmLogin>,
+    /// The logins of the registries charts are pulled from (`oci://`),
+    /// by host.
+    #[serde(rename = "helm-registry", skip_serializing_if = "Vec::is_empty")]
+    pub helm_registries: Vec<HelmLogin>,
+}
+
+/// What a Helm login is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelmKind {
+    /// A chart repository, by the name it was added to Helm under.
+    Repository,
+    /// An OCI registry, by host (and port, when it has one).
+    Registry,
+}
+
+/// A user name and a password for a chart repository or a registry.
+/// They are not tied to a cluster: Helm's repositories are the user's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelmLogin {
+    pub name: String,
+    pub username: String,
+    pub password: crate::prometheus::Secret,
+}
+
+/// The host of a registry as it was typed: `oci://ghcr.io/org/chart`,
+/// `https://ghcr.io/` and `ghcr.io` all name `ghcr.io`.
+pub fn registry_host(typed: &str) -> String {
+    let typed = typed.trim();
+    let rest = typed.split_once("://").map_or(typed, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or_default().to_ascii_lowercase()
 }
 
 impl Logins {
@@ -232,7 +266,46 @@ impl Logins {
 
     /// How many logins there are.
     pub fn len(&self) -> usize {
-        self.lists().iter().map(|list| list.len()).sum()
+        self.lists().iter().map(|list| list.len()).sum::<usize>()
+            + self.helm_repositories.len()
+            + self.helm_registries.len()
+    }
+
+    /// The logins Helm is given, of one kind.
+    pub fn helm(&self, kind: HelmKind) -> &Vec<HelmLogin> {
+        match kind {
+            HelmKind::Repository => &self.helm_repositories,
+            HelmKind::Registry => &self.helm_registries,
+        }
+    }
+
+    fn helm_mut(&mut self, kind: HelmKind) -> &mut Vec<HelmLogin> {
+        match kind {
+            HelmKind::Repository => &mut self.helm_repositories,
+            HelmKind::Registry => &mut self.helm_registries,
+        }
+    }
+
+    /// Keep a login for Helm in place of the one of its name. Returns
+    /// `false` if nothing changed.
+    pub fn set_helm(&mut self, kind: HelmKind, login: HelmLogin) -> bool {
+        let list = self.helm_mut(kind);
+        if list.contains(&login) {
+            return false;
+        }
+        list.retain(|kept| kept.name != login.name);
+        list.push(login);
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        true
+    }
+
+    /// Forget the login for Helm of this name. Returns `false` if there
+    /// was none.
+    pub fn forget_helm(&mut self, kind: HelmKind, name: &str) -> bool {
+        let list = self.helm_mut(kind);
+        let before = list.len();
+        list.retain(|kept| kept.name != name);
+        list.len() != before
     }
 
     /// These logins and those of `newer`, whose login wins where both
@@ -241,6 +314,11 @@ impl Logins {
         for (list, new) in self.lists_mut().into_iter().zip(newer.lists()) {
             list.retain(|l| !new.iter().any(|n| n.kubeconfig == l.kubeconfig && n.context == l.context));
             list.extend(new.iter().cloned());
+        }
+        for kind in [HelmKind::Repository, HelmKind::Registry] {
+            for login in newer.helm(kind) {
+                self.set_helm(kind, login.clone());
+            }
         }
         self
     }

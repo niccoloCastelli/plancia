@@ -4,7 +4,7 @@
 //! buttons that preview and run it.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_ui::detail;
 use plancia_ui::space::*;
@@ -13,7 +13,7 @@ use plancia_ui::typography::*;
 use plancia_ui::{ColorToken as T, Icon, code, font, input, widget};
 
 use crate::app::{App, ClusterTab, Message, TabId, yaml_id};
-use crate::helm::install::{Event, Plan, Preview, Shown, Step, What};
+use crate::helm::install::{Event, LoginForm, Plan, Preview, Shown, Step, What};
 use crate::helm::{Event as HelmEvent, Helm};
 
 /// The widest a field of the Chart step grows.
@@ -23,6 +23,14 @@ const FIELD_WIDTH: f32 = 480.0;
 const LIST_WIDTH: f32 = 760.0;
 /// The width of the version beside the chart.
 const VERSION_WIDTH: f32 = 200.0;
+/// What typing in the user name and in the password of a login says.
+type LoginTyped = (fn(String) -> Event, fn(plancia_core::prometheus::Secret) -> Event);
+
+/// The fields of a login, for the keyboard and the tests.
+pub const REPO_USER_ID: &str = "helm-repo-user";
+pub const REPO_PASSWORD_ID: &str = "helm-repo-password";
+pub const REGISTRY_USER_ID: &str = "helm-registry-user";
+pub const REGISTRY_PASSWORD_ID: &str = "helm-registry-password";
 /// How many charts of a search show.
 const FOUND_SHOWN: usize = 40;
 /// The room of the command at the foot: two lines of it.
@@ -165,6 +173,11 @@ impl App {
             "Repositories",
             [container(self.plan_repositories(id, plan)).max_width(LIST_WIDTH).into()],
         );
+        let registries = form::section(
+            t,
+            "Registry logins",
+            [container(self.plan_registries(id, plan)).max_width(LIST_WIDTH).into()],
+        );
         let search = form::section(
             t,
             "Charts in the repositories",
@@ -227,7 +240,7 @@ impl App {
             .spacing(SPACE_1)
             .into()],
         );
-        let body = form::body([source, repositories, search, release, options]);
+        let body = form::body([source, repositories, registries, search, release, options]);
         scrollable(container(body).padding(Padding { top: SPACE_2, bottom: SPACE_4, left: 0.0, right: SPACE_4 }))
             .direction(plancia_ui::scroll::vertical())
             .width(Length::Fill)
@@ -261,38 +274,56 @@ impl App {
                         format!("Remove {} from Helm's repositories", repo.name),
                         idle.then(|| send(Event::RemoveRepo(repo.name.clone()))),
                     );
-                    content = content.push(
-                        row![
-                            text(repo.name.as_str()).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)),
-                            text(repo.url.as_str())
-                                .size(MONO)
-                                .font(font::MONO)
-                                .color(t.color(T::TextSecondary))
-                                .wrapping(Wrapping::None),
-                            forget,
-                        ]
-                        .spacing(SPACE_3)
-                        .align_y(Alignment::Center),
-                    );
+                    let mut line = row![
+                        text(repo.name.as_str()).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)),
+                        text(repo.url.as_str())
+                            .size(MONO)
+                            .font(font::MONO)
+                            .color(t.color(T::TextSecondary))
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(SPACE_3)
+                    .align_y(Alignment::Center);
+                    // A repository Plancia keeps the login of says so.
+                    if let Some(login) = plan.access.repositories.iter().find(|login| login.name == repo.name) {
+                        line = line.push(self.kept_login(&login.username));
+                    }
+                    content = content.push(line.push(forget));
                 }
             }
         }
         match &plan.repo_form {
-            Some((name, url)) => {
-                let ready = idle && !name.trim().is_empty() && !url.trim().is_empty();
-                let name_field = input::text_field(t, "name", name, move |v| send(Event::RepoName(v)), None);
+            Some(form) => {
+                let ready = idle && !form.name.trim().is_empty() && !form.url.trim().is_empty();
+                let add = ready.then(|| send(Event::AddRepo));
+                let name_field = input::text_field(t, "name", &form.name, move |v| send(Event::RepoName(v)), None);
                 let url_field = input::text_field(
                     t,
                     "https://charts.example.com",
-                    url,
+                    &form.url,
                     move |v| send(Event::RepoUrl(v)),
-                    ready.then(|| send(Event::AddRepo)),
+                    add.clone(),
                 );
                 content = content.push(
+                    row![container(name_field).width(160), container(url_field).max_width(FIELD_WIDTH)]
+                        .spacing(SPACE_2)
+                        .align_y(Alignment::Center),
+                );
+                // The login, for a repository that wants one.
+                content = content.push(self.helm_login_fields(
+                    id,
+                    form,
+                    "User name, if it wants a login",
+                    (REPO_USER_ID, REPO_PASSWORD_ID),
+                    (Event::RepoUser, Event::RepoPassword),
+                    add.clone(),
+                ));
+                if !form.username.trim().is_empty() {
+                    content = content.push(widget::muted(t, self.login_kept_note("Helm's repository list")));
+                }
+                content = content.push(
                     row![
-                        container(name_field).width(160),
-                        container(url_field).max_width(FIELD_WIDTH),
-                        widget::text_button(t, "Add", Btn::Primary, ready.then(|| send(Event::AddRepo))),
+                        widget::text_button(t, "Add", Btn::Primary, add),
                         widget::text_button(t, "Cancel", Btn::Ghost, Some(send(Event::RepoForm(false)))),
                     ]
                     .spacing(SPACE_2)
@@ -326,6 +357,159 @@ impl App {
             Some(Ok(said)) if !said.is_empty() => content = content.push(widget::muted(t, said.clone())),
             Some(Err(said)) => content = content.push(widget::banner(t, Banner::Error, said.clone(), None)),
             _ => {}
+        }
+        content.into()
+    }
+
+    /// The mark of a repository or a registry whose login Plancia keeps:
+    /// a lock and the user name, never the password.
+    fn kept_login<'a>(&'a self, username: &str) -> Element<'a, Message> {
+        let t = self.theme();
+        row![
+            widget::icon(t, Icon::Lock, 14.0, T::TextSecondary),
+            text(format!("Login of {username}"))
+                .size(UI_SMALL)
+                .color(t.color(T::TextSecondary))
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(SPACE_1)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// The note under a repository's login, for the tests: the text is
+    /// one paragraph that wraps, which they cannot find by a part of it.
+    #[cfg(test)]
+    pub(crate) fn helm_login_note_for_tests(&self) -> String {
+        self.login_kept_note("Helm's repository list")
+    }
+
+    /// Where a login typed here is kept, and that Helm's own file (named
+    /// by `theirs`) does not get it.
+    fn login_kept_note(&self, theirs: &str) -> String {
+        let place = match &self.logins_place {
+            plancia_core::vault::Place::File(_) => {
+                "in logins.toml beside Plancia's settings, in a file only you can read"
+            }
+            _ => "in the system keyring",
+        };
+        format!(
+            "The login is kept {place}, not in {theirs}: Plancia lends it to each helm command it runs. The helm \
+             command in a terminal does not have it."
+        )
+    }
+
+    /// The user name and the password of a login being typed, with the
+    /// eye that shows the password.
+    fn helm_login_fields<'a>(
+        &'a self,
+        id: TabId,
+        form: &'a LoginForm,
+        user_hint: &'a str,
+        ids: (&'static str, &'static str),
+        typed: LoginTyped,
+        submit: Option<Message>,
+    ) -> Element<'a, Message> {
+        let t = self.theme();
+        let send = move |event| Message::Helm(id, HelmEvent::Plan(event));
+        let field = |id: &'static str, hint: &'a str, value: &'a str| {
+            text_input(hint, value)
+                .id(id)
+                .size(UI)
+                .padding(Padding::from([5.0, SPACE_2]))
+                .style(style::text_field(t))
+                .on_submit_maybe(submit.clone())
+        };
+        let (user, password) = typed;
+        let user_field = field(ids.0, user_hint, &form.username).on_input(move |v| send(user(v)));
+        let password_field = field(ids.1, "Password or token", form.password.expose())
+            .secure(!form.revealed)
+            .on_input(move |v| send(password(plancia_core::prometheus::Secret::new(v))));
+        let (glyph, tip) = match form.revealed {
+            false => (Icon::Eye, "Show the password"),
+            true => (Icon::EyeOff, "Hide the password"),
+        };
+        row![
+            container(user_field).width(240),
+            container(password_field).width(240),
+            widget::icon_button(t, glyph, tip, Some(send(Event::Reveal(!form.revealed)))),
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// The logins of the registries charts are pulled from (`oci://`):
+    /// Helm has no list of registries, so the ones here are those
+    /// Plancia keeps a login for.
+    fn plan_registries<'a>(&'a self, id: TabId, plan: &'a Plan) -> Element<'a, Message> {
+        let t = self.theme();
+        let send = move |event| Message::Helm(id, HelmEvent::Plan(event));
+        let mut content = column![].spacing(SPACE_2);
+        if plan.access.registries.is_empty() && plan.registry_form.is_none() {
+            content = content.push(widget::muted(
+                t,
+                "A chart given as oci://registry/chart is pulled from a registry. One that wants a login gets it \
+                 from here.",
+            ));
+        }
+        for login in &plan.access.registries {
+            let forget = widget::icon_button(
+                t,
+                Icon::Trash2,
+                format!("Forget the login of {}", login.name),
+                Some(send(Event::ForgetRegistry(login.name.clone()))),
+            );
+            content = content.push(
+                row![
+                    text(login.name.as_str()).size(MONO).font(font::MONO).color(t.color(T::Text)),
+                    self.kept_login(&login.username),
+                    forget,
+                ]
+                .spacing(SPACE_3)
+                .align_y(Alignment::Center),
+            );
+        }
+        match &plan.registry_form {
+            Some(form) => {
+                let host = plancia_core::registry_host(&form.name);
+                let ready = !host.is_empty() && !form.username.trim().is_empty();
+                let keep = ready.then(|| send(Event::KeepRegistry));
+                let host_field = input::text_field(
+                    t,
+                    "registry.example.com",
+                    &form.name,
+                    move |v| send(Event::RegistryHost(v)),
+                    keep.clone(),
+                );
+                content = content.push(container(host_field).max_width(FIELD_WIDTH));
+                content = content.push(self.helm_login_fields(
+                    id,
+                    form,
+                    "User name",
+                    (REGISTRY_USER_ID, REGISTRY_PASSWORD_ID),
+                    (Event::RegistryUser, Event::RegistryPassword),
+                    keep.clone(),
+                ));
+                content = content.push(widget::muted(t, self.login_kept_note("Helm's registry credentials")));
+                content = content.push(
+                    row![
+                        widget::text_button(t, "Keep", Btn::Primary, keep),
+                        widget::text_button(t, "Cancel", Btn::Ghost, Some(send(Event::RegistryForm(false)))),
+                    ]
+                    .spacing(SPACE_2)
+                    .align_y(Alignment::Center),
+                );
+            }
+            None => {
+                content = content.push(widget::labelled_button(
+                    t,
+                    Some(Icon::Plus),
+                    "Add a registry login",
+                    Btn::Secondary,
+                    Some(send(Event::RegistryForm(true))),
+                ));
+            }
         }
         content.into()
     }

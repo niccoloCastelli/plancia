@@ -69,6 +69,13 @@
   `logins.toml` goes on being used as before; Settings, under Files, says
   where the logins are and why. `PLANCIA_KEYRING=off` keeps them in the
   file on purpose.
+- Helm's private chart repositories and registries: a repository that
+  wants a login gets a user name and a password when it is added, and a
+  registry that charts are pulled from with `oci://` gets one under
+  Registry logins on the install page. Plancia keeps these logins in the
+  system keyring with its others, not in Helm's files, and lends them to
+  each `helm` command it runs. A password is never among a command's
+  arguments, in the command shown on the page or in what Helm prints.
 - Every table sorts by a press on a column's header, as the lists of
   resources do: ascending, then descending, then back to its own order,
   with the same arrow in the header. New with this: Traffic paths, the

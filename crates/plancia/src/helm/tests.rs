@@ -41,6 +41,13 @@ fn shows(app: &App, texts: &[&str]) {
     }
 }
 
+fn hides(app: &App, texts: &[&str]) {
+    let mut ui = simulator(app);
+    for text in texts {
+        assert!(ui.find(*text).is_err(), "the view should not show {text:?}");
+    }
+}
+
 /// Draw the screen into `target/snapshots/` for looking at.
 fn picture(app: &App, name: &str) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
@@ -527,7 +534,7 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
     let _ = page(&mut app, Page::RepoUrl(" https://charts.acme.io ".into()));
     assert_eq!(
         page(&mut app, Page::AddRepo),
-        Effect::Jobs(vec![Job::AddRepo("acme".into(), "https://charts.acme.io".into())])
+        Effect::Jobs(vec![Job::AddRepo("acme".into(), "https://charts.acme.io".into(), None)])
     );
     assert_eq!(
         page(&mut app, Page::RepoDone(Ok("\"acme\" has been added to your repositories".into()))),
@@ -851,4 +858,126 @@ fn a_command_is_followed_while_it_runs_and_says_what_holds_it() {
     let _ = ask(&mut app, Event::Ran("Roll back".into(), Ok("Rollback was a success! Happy Helming!".into())));
     assert!(helm(&app).run.is_none());
     shows(&app, &["Releases", "Rollback was a success! Happy Helming!"]);
+}
+
+/// A repository or a registry that wants a login: it is typed on the
+/// install page, kept with Plancia's logins (never on the page, in the
+/// command or in what is printed for debugging), and lent to Helm.
+#[test]
+fn the_logins_of_repositories_and_registries_are_kept_by_plancia() {
+    use plancia_core::prometheus::Secret;
+    use plancia_core::{HelmKind, HelmLogin};
+    use plancia_helm::cli::Repo;
+
+    use super::install::{Event as Page, Job};
+    use super::{Ask, Effect};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Helm));
+    pump(&runtime, &mut app, id, "the releases", |app| helm(app).status == WatchStatus::Live);
+    app.tabs[0].helm.as_mut().unwrap().helm = Some("/nonexistent/helm".into());
+    let kubeconfig = server.kubeconfig();
+    // Asked directly, the model says what it would have `helm` do.
+    let ask = |app: &mut App, event: Event| {
+        let (now, namespaces) = (app.now, app.tabs[0].browser.namespaces.clone());
+        app.tabs[0].helm.as_mut().unwrap().update(event, &namespaces, &kubeconfig, fake_apiserver::CONTEXT, now)
+    };
+    // Through the app, what the model asks for is done (the tasks that
+    // would start `helm` are dropped).
+    let page = |app: &mut App, event: Page| {
+        let _ = app.update(Message::Helm(id, Event::Plan(event)));
+    };
+    let login = |name: &str, password: &str| HelmLogin {
+        name: name.into(),
+        username: "ada".into(),
+        password: Secret::new(password),
+    };
+
+    let _ = app.update(Message::Helm(id, Event::Install));
+    page(&mut app, Page::Repos(Ok(Vec::new())));
+    shows(&app, &["Repositories", "Registry logins", "Add a registry login"]);
+
+    // A repository with a login: the password is typed hidden.
+    page(&mut app, Page::RepoForm(true));
+    page(&mut app, Page::RepoName("acme".into()));
+    page(&mut app, Page::RepoUrl("https://charts.acme.io".into()));
+    hides(&app, &["The login is kept in logins.toml"]);
+    page(&mut app, Page::RepoUser(" ada ".into()));
+    page(&mut app, Page::RepoPassword(Secret::new("pw-9f3")));
+    hides(&app, &["pw-9f3"]);
+    let said = "not in Helm's repository list: Plancia lends it to each helm command it runs";
+    assert!(app.helm_login_note_for_tests().contains(said));
+    page(&mut app, Page::Reveal(true));
+    shows(&app, &["pw-9f3"]);
+    page(&mut app, Page::Reveal(false));
+    let effect = ask(&mut app, Event::Plan(Page::AddRepo));
+    let wanted = Job::AddRepo("acme".into(), "https://charts.acme.io".into(), Some(login("acme", "pw-9f3")));
+    assert_eq!(effect, Effect::Jobs(vec![wanted]));
+    assert!(!format!("{effect:?}").contains("pw-9f3"), "a job printed for debugging hides the password");
+
+    // Helm refuses: nothing is kept, and the form stays to be mended.
+    page(&mut app, Page::RepoDone(Err("401 Unauthorized".into())));
+    assert_eq!(app.logins.helm(HelmKind::Repository), &Vec::new());
+    assert!(helm(&app).plan.as_ref().unwrap().repo_form.is_some());
+
+    // Helm takes it: the login is kept, lent from now on, and the
+    // repository says whose login it has.
+    let _ = ask(&mut app, Event::Plan(Page::AddRepo));
+    page(&mut app, Page::RepoDone(Ok("\"acme\" has been added to your repositories".into())));
+    assert_eq!(app.logins.helm(HelmKind::Repository), &vec![login("acme", "pw-9f3")]);
+    assert_eq!(helm(&app).access.repositories, vec![login("acme", "pw-9f3")]);
+    assert_eq!(helm(&app).plan.as_ref().unwrap().access, helm(&app).access);
+    page(&mut app, Page::Repos(Ok(vec![Repo { name: "acme".into(), url: "https://charts.acme.io".into() }])));
+    shows(&app, &["acme", "https://charts.acme.io", "Login of ada"]);
+    hides(&app, &["pw-9f3"]);
+
+    // Removed from Helm, its login goes with it.
+    page(&mut app, Page::RemoveRepo("acme".into()));
+    assert_eq!(ask(&mut app, Event::Confirm), Effect::Jobs(vec![Job::RemoveRepo("acme".into())]));
+    page(&mut app, Page::RepoDone(Ok("\"acme\" has been removed from your repositories".into())));
+    assert_eq!(app.logins.helm(HelmKind::Repository), &Vec::new());
+    assert!(helm(&app).access.is_empty());
+
+    // A registry: its host is what was typed, however it was typed.
+    page(&mut app, Page::RegistryForm(true));
+    page(&mut app, Page::RegistryHost("oci://GHCR.io/acme/web".into()));
+    page(&mut app, Page::KeepRegistry);
+    assert!(app.logins.is_empty(), "a login needs a user name");
+    page(&mut app, Page::RegistryUser("ada".into()));
+    page(&mut app, Page::RegistryPassword(Secret::new("tok-77x")));
+    hides(&app, &["tok-77x"]);
+    page(&mut app, Page::KeepRegistry);
+    assert_eq!(app.logins.helm(HelmKind::Registry), &vec![login("ghcr.io", "tok-77x")]);
+    assert_eq!(helm(&app).access.registries, vec![login("ghcr.io", "tok-77x")]);
+    shows(&app, &["ghcr.io", "Login of ada", "Add a registry login"]);
+    hides(&app, &["tok-77x"]);
+
+    // Both kinds side by side, and a login being typed, for looking at.
+    page(&mut app, Page::RepoForm(true));
+    page(&mut app, Page::RepoName("acme".into()));
+    page(&mut app, Page::RepoUrl("https://charts.acme.io".into()));
+    page(&mut app, Page::RepoUser("ada".into()));
+    page(&mut app, Page::RepoPassword(Secret::new("pw-9f3")));
+    let _ = ask(&mut app, Event::Plan(Page::AddRepo));
+    page(&mut app, Page::RepoDone(Ok("\"acme\" has been added to your repositories".into())));
+    page(&mut app, Page::Repos(Ok(vec![Repo { name: "acme".into(), url: "https://charts.acme.io".into() }])));
+    page(&mut app, Page::RepoForm(true));
+    page(&mut app, Page::RepoName("internal".into()));
+    page(&mut app, Page::RepoUrl("https://charts.internal.example".into()));
+    page(&mut app, Page::RepoUser("ci-reader".into()));
+    page(&mut app, Page::RepoPassword(Secret::new("pw-9f3")));
+    picture(&app, "helm-install-logins");
+    page(&mut app, Page::RepoForm(false));
+
+    // Forgetting it asks first: Plancia keeps it nowhere else.
+    page(&mut app, Page::ForgetRegistry("ghcr.io".into()));
+    assert!(matches!(helm(&app).ask, Some(Ask::Small(_))));
+    shows(&app, &["Forget the login of ghcr.io?", "Forget"]);
+    let _ = app.update(Message::Helm(id, Event::Cancel));
+    assert_eq!(app.logins.helm(HelmKind::Registry).len(), 1);
+    page(&mut app, Page::ForgetRegistry("ghcr.io".into()));
+    let _ = app.update(Message::Helm(id, Event::Confirm));
+    assert!(app.logins.helm(HelmKind::Registry).is_empty() && helm(&app).access.registries.is_empty());
+    hides(&app, &["ghcr.io"]);
 }

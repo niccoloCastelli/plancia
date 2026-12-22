@@ -844,6 +844,7 @@ impl App {
             Err(task) => return task,
         };
         let task = self.handle(message);
+        self.sync_helm_access();
         let task = match self.sync_protection() {
             Some(focus) => Task::batch([task, focus]),
             None => task,
@@ -952,6 +953,20 @@ impl App {
     /// open, and the name field of a question starts empty and with the
     /// keyboard. Runs after every message, so that no path that changes
     /// the settings, the catalog or a page can leave one behind.
+    /// Give every Helm page the logins Plancia keeps for Helm, to lend
+    /// to the commands it runs and to say which repositories have one.
+    fn sync_helm_access(&mut self) {
+        let lists = (&self.logins.helm_repositories, &self.logins.helm_registries);
+        for helm in self.tabs.iter_mut().filter_map(|tab| tab.helm.as_mut()) {
+            if (&helm.access.repositories, &helm.access.registries) != lists {
+                helm.access = plancia_helm::cli::Access::of(&self.logins);
+            }
+            if let Some(plan) = helm.plan.as_mut().filter(|plan| plan.access != helm.access) {
+                plan.access = helm.access.clone();
+            }
+        }
+    }
+
     fn sync_protection(&mut self) -> Option<Task<Message>> {
         let mut focus = false;
         for tab in &mut self.tabs {
@@ -1414,6 +1429,7 @@ impl App {
                     crate::helm::Effect::Run(action, target, label) => {
                         let Some(binary) = helm.helm.clone() else { return Task::none() };
                         let gate = tab.gate.clone();
+                        let access = helm.access.clone();
                         // What Helm says while it works comes line by
                         // line, and how it ended last.
                         let stream =
@@ -1423,7 +1439,8 @@ impl App {
                                 let hear = move |line: String| {
                                     let _ = lines.try_send(crate::helm::Event::Said(line));
                                 };
-                                let result = plancia_helm::cli::follow(&binary, &action, &target, &gate, hear).await;
+                                let result =
+                                    plancia_helm::cli::follow(&binary, &action, &target, &gate, &access, hear).await;
                                 // The values of an install or an upgrade were in a file of their own.
                                 if let Action::Upgrade { values, .. } | Action::Install { values, .. } = &action {
                                     let _ = std::fs::remove_file(values);
@@ -1434,12 +1451,22 @@ impl App {
                     }
                     crate::helm::Effect::Jobs(jobs) => {
                         let Some(binary) = helm.helm.clone() else { return Task::none() };
-                        Task::batch(jobs.into_iter().map(|job| {
-                            let binary = binary.clone();
-                            Task::perform(crate::helm::install::answer(binary, job), move |event| {
-                                Message::Helm(id, crate::helm::Event::Plan(event))
-                            })
-                        }))
+                        helm_jobs(id, binary, jobs, helm.access.clone())
+                    }
+                    // The login is kept before Helm is asked again, so
+                    // that what is asked next is asked with it.
+                    crate::helm::Effect::Login(change, jobs) => {
+                        use crate::helm::install::Change;
+                        let binary = helm.helm.clone();
+                        let changed = match change {
+                            Change::Keep(kind, login) => self.logins.set_helm(kind, login),
+                            Change::Forget(kind, name) => self.logins.forget_helm(kind, &name),
+                        };
+                        self.sync_helm_access();
+                        let kept = if changed { self.save_logins() } else { Task::none() };
+                        let access = plancia_helm::cli::Access::of(&self.logins);
+                        let asked = binary.map_or_else(Task::none, |binary| helm_jobs(id, binary, jobs, access));
+                        Task::batch([kept, asked])
                     }
                 }
             }
@@ -3343,4 +3370,19 @@ impl App {
     pub fn connection(&self, id: TabId) -> u64 {
         self.tab(id).map(|t| t.connection).unwrap_or_default()
     }
+}
+
+/// Ask `helm` what the install page of a tab wants to know, with the
+/// logins lent.
+fn helm_jobs(
+    id: TabId,
+    binary: PathBuf,
+    jobs: Vec<crate::helm::install::Job>,
+    access: plancia_helm::cli::Access,
+) -> Task<Message> {
+    Task::batch(jobs.into_iter().map(|job| {
+        Task::perform(crate::helm::install::answer(binary.clone(), job, access.clone()), move |event| {
+            Message::Helm(id, crate::helm::Event::Plan(event))
+        })
+    }))
 }

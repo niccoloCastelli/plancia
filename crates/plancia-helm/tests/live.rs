@@ -77,7 +77,9 @@ async fn live_release_is_decoded_compared_rolled_back_and_uninstalled() {
     assert!(changed.contains(&DiffLine::Added("  mode: \"fast\"".into())), "{changed:?}");
 
     // Changes go through the helm command, as the app runs it.
-    let said = cli::run(&helm, &Action::Rollback(1), &target, &plancia_core::Gate::default()).await.expect("rollback");
+    let said = cli::run(&helm, &Action::Rollback(1), &target, &plancia_core::Gate::default(), &cli::Access::default())
+        .await
+        .expect("rollback");
     assert!(said.to_lowercase().contains("rollback"), "{said}");
     let third = revision(&session, 3).await.expect("revision 3");
     assert!(third.manifest.contains("mode: \"slow\""), "the rollback deployed revision 1 again");
@@ -89,12 +91,17 @@ async fn live_release_is_decoded_compared_rolled_back_and_uninstalled() {
         values,
         options: Default::default(),
     };
-    cli::run(&helm, &upgrade, &target, &plancia_core::Gate::default()).await.expect("upgrade");
+    cli::run(&helm, &upgrade, &target, &plancia_core::Gate::default(), &cli::Access::default()).await.expect("upgrade");
     assert_eq!(revision(&session, 4).await.expect("revision 4").values["mode"], "faster");
-    cli::run(&helm, &Action::Uninstall, &target, &plancia_core::Gate::default()).await.expect("uninstall");
+    cli::run(&helm, &Action::Uninstall, &target, &plancia_core::Gate::default(), &cli::Access::default())
+        .await
+        .expect("uninstall");
     assert!(revision(&session, 4).await.is_err(), "the release is gone");
     // A command that fails says what Helm said.
-    let failed = cli::run(&helm, &Action::Rollback(1), &target, &plancia_core::Gate::default()).await.unwrap_err();
+    let failed =
+        cli::run(&helm, &Action::Rollback(1), &target, &plancia_core::Gate::default(), &cli::Access::default())
+            .await
+            .unwrap_err();
     assert!(failed.to_lowercase().contains("not found"), "{failed}");
     let _ = std::fs::remove_dir_all(&chart);
 }
@@ -138,16 +145,16 @@ async fn live_chart_is_previewed_and_installed_with_its_hooks() {
         std::fs::write(&values, "mode: fast\n").unwrap();
         Action::Install { chart: reference.clone(), version: String::new(), values: values.clone(), options }
     };
-    let _ = cli::run(&helm, &Action::Uninstall, &target, &gate).await;
+    let _ = cli::run(&helm, &Action::Uninstall, &target, &gate, &cli::Access::default()).await;
 
     // The chart's own values come with their comments.
-    let defaults = cli::show_values(&helm, &reference, "").await.expect("the chart's values");
+    let defaults = cli::show_values(&helm, &reference, "", &cli::Access::default()).await.expect("the chart's values");
     assert!(defaults.contains("# How fast.") && defaults.contains("mode: slow"), "{defaults}");
 
     // A preview renders everything and leaves the cluster alone: the
     // namespace does not even exist yet.
     let all = Options { create_namespace: true, wait: true, no_hooks: false };
-    let previewed = cli::preview(&helm, &action(all), &target).await.expect("a preview");
+    let previewed = cli::preview(&helm, &action(all), &target, &cli::Access::default()).await.expect("a preview");
     assert_eq!((previewed.chart.as_str(), previewed.chart_version.as_str()), ("plancia-hooked", "0.2.0"));
     assert_eq!(previewed.values["mode"], "fast");
     assert_eq!(plancia_helm::merged(&previewed.defaults, &previewed.values)["kept"], true);
@@ -171,12 +178,19 @@ async fn live_chart_is_previewed_and_installed_with_its_hooks() {
     // A read-only cluster is not installed into.
     let locked = plancia_core::Gate::default();
     locked.set_read_only(true);
-    assert!(cli::run(&helm, &action(all), &target, &locked).await.unwrap_err().contains("read-only"));
+    assert!(
+        cli::run(&helm, &action(all), &target, &locked, &cli::Access::default())
+            .await
+            .unwrap_err()
+            .contains("read-only")
+    );
 
     // Installed, the release is there with its hook, which ran.
     // Followed, Helm says what it does while it does it.
     let mut heard = Vec::new();
-    cli::follow(&helm, &action(all), &target, &gate, |line| heard.push(line)).await.expect("install");
+    cli::follow(&helm, &action(all), &target, &gate, &cli::Access::default(), |line| heard.push(line))
+        .await
+        .expect("install");
     assert!(heard.iter().any(|line| line.starts_with("creating release")), "{heard:?}");
     assert!(heard.iter().all(|line| !line.starts_with("level=")), "{heard:?}");
     let release = plancia_helm::decode(&stored(1).await.expect("revision 1")).expect("decoded");
@@ -184,7 +198,9 @@ async fn live_chart_is_previewed_and_installed_with_its_hooks() {
     assert_eq!(release.hooks[0].last_phase, "Succeeded");
 
     // The same name again is refused, in Helm's words.
-    let again = cli::follow(&helm, &action(Options::default()), &target, &gate, |_| {}).await.unwrap_err();
+    let again = cli::follow(&helm, &action(Options::default()), &target, &gate, &cli::Access::default(), |_| {})
+        .await
+        .unwrap_err();
     assert!(again.contains("cannot reuse a name") && !again.contains("level="), "{again}");
 
     // The preview of an upgrade reads the release and changes nothing.
@@ -195,17 +211,18 @@ async fn live_chart_is_previewed_and_installed_with_its_hooks() {
         values: values.clone(),
         options: Options::default(),
     };
-    let next = cli::preview(&helm, &upgrade, &target).await.expect("the preview of an upgrade");
+    let next =
+        cli::preview(&helm, &upgrade, &target, &cli::Access::default()).await.expect("the preview of an upgrade");
     assert_eq!(next.values["mode"], "faster");
     assert!(stored(2).await.is_err(), "the preview of an upgrade upgrades nothing");
 
     // Without hooks, none runs.
-    cli::run(&helm, &Action::Uninstall, &target, &gate).await.expect("uninstall");
+    cli::run(&helm, &Action::Uninstall, &target, &gate, &cli::Access::default()).await.expect("uninstall");
     let quiet = Options { no_hooks: true, ..Options::default() };
-    cli::run(&helm, &action(quiet), &target, &gate).await.expect("install without hooks");
+    cli::run(&helm, &action(quiet), &target, &gate, &cli::Access::default()).await.expect("install without hooks");
     let release = plancia_helm::decode(&stored(1).await.expect("revision 1")).expect("decoded");
     assert_eq!(release.hooks[0].last_phase, "", "the hook did not run");
-    cli::run(&helm, &Action::Uninstall, &target, &gate).await.expect("uninstall");
+    cli::run(&helm, &Action::Uninstall, &target, &gate, &cli::Access::default()).await.expect("uninstall");
     let _ = Command::new("kubectl")
         .args(["delete", "namespace", namespace, "--wait=false", "--context", &context, "--kubeconfig"])
         .arg(&kubeconfig)

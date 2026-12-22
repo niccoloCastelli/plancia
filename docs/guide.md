@@ -531,9 +531,30 @@ Helm does not record where a chart came from, so give the chart again
 each time. The preview is set against the release as it is: what would
 change in the computed values and in the manifest.
 
-Private repositories and registries are logged in to with `helm repo add
---username` and `helm registry login` in a terminal; Plancia then uses
-them like the others.
+**Private repositories and registries.** A repository that wants a login
+gets it when you add it: under its name and address, type the user name
+and the password (or token). A registry that charts are pulled from with
+`oci://` gets its login under **Registry logins**: its host, a user name
+and a password. A repository or a registry Plancia keeps the login of
+shows a lock and the user name; the password is never shown again.
+
+Plancia keeps these logins itself, in the system keyring with its other
+logins, and not in Helm's files. Each time it runs `helm` it lends them to
+that one command: it writes a copy of Helm's repository list and registry
+credentials with the logins in it to a folder only you can enter (in
+memory, under the session's runtime folder, where there is one), points
+the command at the copy and removes it when the command ends. A password
+is never among the command's arguments, never in the command shown on the
+page, and is taken out of whatever Helm prints. The user name of a
+repository being added is the one thing that shows among the arguments,
+for the moment `helm repo add` runs.
+
+The `helm` command in a terminal does not have these logins: for a
+repository added here it knows the name and address only. Logins you gave
+Helm yourself, with `helm repo add --username` or `helm registry login`,
+stay where Helm keeps them and work in Plancia as before. Removing a
+repository forgets the login Plancia kept for it; forgetting a registry's
+login asks first.
 
 ## Argo CD
 
@@ -777,7 +798,7 @@ On this computer it keeps, under `~/.config/plancia/`:
 | File or folder | What |
 |---|---|
 | `settings.toml` | The settings, with the highlights and the saved searches of logs, and for each cluster its saved port forwards, saved views and pins |
-| `logins.toml` | Only where the system keyring cannot be used: logins for Prometheus at an address and for Argo CD, readable by you alone, not encrypted |
+| `logins.toml` | Only where the system keyring cannot be used: logins for Prometheus at an address, for Argo CD and for Helm's private repositories and registries, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `templates/` | The templates you saved in Create resource |
 | `runs/` | The records of the last 200 runs of automations |

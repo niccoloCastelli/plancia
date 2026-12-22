@@ -103,7 +103,7 @@ pub use session::{
 };
 pub use settings::{
     ClusterForwards, ClusterGuard, ClusterNames, ClusterNamespaces, ClusterPins, ClusterViews, ColumnSettings,
-    Favourite, Logins, Settings, ThemeChoice, TitleBar,
+    Favourite, HelmKind, HelmLogin, Logins, Settings, ThemeChoice, TitleBar, registry_host,
 };
 
 pub use discovery::{ApiCatalog, ResourceKind};

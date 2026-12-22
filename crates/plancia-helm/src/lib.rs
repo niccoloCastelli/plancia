@@ -16,6 +16,7 @@
 //!
 //! It builds on `plancia-core` for the objects and has no GUI dependency.
 
+pub mod access;
 pub mod cli;
 pub mod live;
 

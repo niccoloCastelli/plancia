@@ -142,6 +142,8 @@ pub enum Small {
     Leave,
     /// Take a repository out of Helm's own list, by its name.
     ForgetRepo(String),
+    /// Forget the login Plancia keeps for a registry, by its host.
+    ForgetRegistry(String),
 }
 
 impl Small {
@@ -157,6 +159,13 @@ impl Small {
                  Plancia. Releases installed from it stay as they are."
                     .to_string(),
                 "Remove",
+            ),
+            Small::ForgetRegistry(host) => (
+                format!("Forget the login of {host}?"),
+                "Plancia keeps it nowhere else. Charts of that registry cannot be fetched until a login is typed \
+                 again. Releases installed from it stay as they are."
+                    .to_string(),
+                "Forget",
             ),
         }
     }
@@ -228,6 +237,8 @@ pub enum Effect {
     Run(CliAction, cli::Target, String),
     /// Ask these of `helm` for the install page.
     Jobs(Vec<install::Job>),
+    /// Keep or forget a login for Helm, then ask these of `helm`.
+    Login(install::Change, Vec<install::Job>),
 }
 
 #[derive(Debug)]
@@ -258,6 +269,9 @@ pub struct Helm {
     pub plan: Option<install::Plan>,
     /// Whether the cluster is protected or read-only.
     pub protect: crate::protect::Protection,
+    /// The logins Plancia keeps for Helm's repositories and registries,
+    /// lent to the commands it runs. The app keeps this current.
+    pub access: cli::Access,
     /// A `helm` command is running.
     pub running: bool,
     /// The command that runs, or the last one while its page is kept:
@@ -297,6 +311,7 @@ impl Helm {
             ask: None,
             plan: None,
             protect: Default::default(),
+            access: Default::default(),
             running: false,
             run: None,
             helm: cli::find(),
@@ -637,6 +652,11 @@ impl Helm {
                 }
                 Effect::None
             }
+            // A login that is forgotten cannot be read back: ask too.
+            install::Event::ForgetRegistry(host) => {
+                self.ask = Some(Ask::Small(Small::ForgetRegistry(host)));
+                Effect::None
+            }
             // The Preview step asks Helm by itself when it has nothing
             // current to show.
             event @ (install::Event::Step(_) | install::Event::Next) => {
@@ -658,6 +678,7 @@ impl Helm {
                 install::Effect::Scroll(pixels) => Effect::Scroll(pixels),
                 install::Effect::Editor(effect) => Effect::Editor(effect),
                 install::Effect::Jobs(jobs) => self.jobs(jobs),
+                install::Effect::Login(change, jobs) => Effect::Login(change, jobs),
                 install::Effect::Run => self.deploy(false, kubeconfig, context, now),
                 install::Effect::Close => {
                     self.plan = None;
@@ -891,6 +912,10 @@ impl Helm {
                                 _ => Effect::None,
                             };
                         }
+                    }
+                    Some(Ask::Small(Small::ForgetRegistry(host))) => {
+                        let change = install::Change::Forget(plancia_core::HelmKind::Registry, host);
+                        return Effect::Login(change, Vec::new());
                     }
                     None => {}
                 }

@@ -137,3 +137,35 @@ fn saving_goes_to_the_keyring_and_falls_back_to_the_file() {
     assert_eq!((kept.logins, kept.place, kept.moved), (one, Place::Keyring, 1));
     assert!(!file.exists());
 }
+
+#[test]
+fn the_logins_of_helm_are_kept_and_moved_with_the_others() {
+    use plancia_core::{HelmKind, HelmLogin, registry_host};
+    let login = |name: &str, password: &str| HelmLogin {
+        name: name.into(),
+        username: "ada".into(),
+        password: Secret::new(password),
+    };
+    let mut kept = logins(&[("lab", "tok-lab")]);
+    assert!(kept.set_helm(HelmKind::Repository, login("private", "pw-1")));
+    assert!(!kept.set_helm(HelmKind::Repository, login("private", "pw-1")));
+    assert!(kept.set_helm(HelmKind::Registry, login("ghcr.io", "pw-2")));
+    assert_eq!(kept.len(), 3);
+    assert_eq!(Logins::from_text(&kept.to_text()), Some(kept.clone()));
+
+    // A newer login of the same name takes the place of the older.
+    let mut newer = Logins::default();
+    newer.set_helm(HelmKind::Repository, login("private", "pw-3"));
+    newer.set_helm(HelmKind::Repository, login("other", "pw-4"));
+    let all = kept.clone().with(&newer);
+    assert_eq!(all.helm(HelmKind::Repository), &vec![login("other", "pw-4"), login("private", "pw-3")]);
+    assert_eq!(all.helm(HelmKind::Registry), &vec![login("ghcr.io", "pw-2")]);
+
+    assert!(kept.forget_helm(HelmKind::Registry, "ghcr.io") && !kept.forget_helm(HelmKind::Registry, "ghcr.io"));
+    // Nothing of a login shows when it is printed for debugging.
+    assert!(!format!("{kept:?}").contains("pw-1"));
+
+    assert_eq!(registry_host("oci://GHCR.io/org/chart"), "ghcr.io");
+    assert_eq!(registry_host(" https://registry.example:5000/ "), "registry.example:5000");
+    assert_eq!(registry_host("ghcr.io"), "ghcr.io");
+}

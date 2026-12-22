@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::widget::text_editor;
-use plancia_helm::cli::{self, Action as CliAction, Found, Options, Repo, Target};
+use plancia_core::prometheus::Secret;
+use plancia_core::{HelmKind, HelmLogin};
+use plancia_helm::cli::{self, Access, Action as CliAction, Found, Options, Repo, Target};
 use plancia_helm::{DiffLine, Release};
 use plancia_ui::code::CodeDoc;
 use plancia_ui::editor::{self, Editor};
@@ -72,7 +74,9 @@ pub enum Job {
     Repos,
     Search(String),
     Versions(String),
-    AddRepo(String, String),
+    /// Add a repository under a name, with the login it wants if it
+    /// wants one.
+    AddRepo(String, String, Option<HelmLogin>),
     RemoveRepo(String),
     UpdateRepos,
     /// The values a chart comes with: the chart and its version.
@@ -108,6 +112,18 @@ pub enum Event {
     RepoForm(bool),
     RepoName(String),
     RepoUrl(String),
+    /// The login of the repository being added, for one that wants one.
+    RepoUser(String),
+    RepoPassword(Secret),
+    /// Show the password that is being typed, or hide it again.
+    Reveal(bool),
+    /// Open or close the form that keeps the login of a registry.
+    RegistryForm(bool),
+    RegistryHost(String),
+    RegistryUser(String),
+    RegistryPassword(Secret),
+    KeepRegistry,
+    ForgetRegistry(String),
     AddRepo,
     RemoveRepo(String),
     UpdateRepos,
@@ -136,9 +152,43 @@ pub enum Effect {
     Scroll(f32),
     Editor(editor::Effect),
     Jobs(Vec<Job>),
+    /// A login for Helm is to be kept or forgotten, and Helm asked
+    /// these afterwards.
+    Login(Change, Vec<Job>),
     /// Install or upgrade, with these values.
     Run,
     Close,
+}
+
+/// A change to the logins Plancia keeps for Helm.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Keep(HelmKind, HelmLogin),
+    Forget(HelmKind, String),
+}
+
+/// A login while it is typed: of a repository being added (`name` and
+/// `url`), or of a registry (`name` is its host).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoginForm {
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    pub password: Secret,
+    /// The password shows as typed.
+    pub revealed: bool,
+}
+
+impl LoginForm {
+    /// The login typed, if one was: a user name is what makes one.
+    fn login(&self, name: &str) -> Option<HelmLogin> {
+        let username = self.username.trim();
+        (!username.is_empty()).then(|| HelmLogin {
+            name: name.to_string(),
+            username: username.to_string(),
+            password: self.password.clone(),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -154,8 +204,17 @@ pub struct Plan {
     pub values: Box<Editor>,
     /// The repositories the user has added to Helm; `None` while read.
     pub repos: Option<Result<Vec<Repo>, String>>,
-    /// The name and the address of a repository being added.
-    pub repo_form: Option<(String, String)>,
+    /// The name and the address of a repository being added, and its
+    /// login if it wants one.
+    pub repo_form: Option<LoginForm>,
+    /// The login of a registry being typed.
+    pub registry_form: Option<LoginForm>,
+    /// The logins Plancia keeps for Helm, to say which repositories and
+    /// registries have one. The app keeps this current.
+    pub access: Access,
+    /// What becomes of the logins when the command that runs has
+    /// succeeded.
+    pending: Option<Change>,
     /// A repository is being added, removed, or all are being updated.
     pub repo_busy: bool,
     /// What Helm said about that.
@@ -215,6 +274,9 @@ impl Plan {
             values: Box::new(Editor::with_assist(values, crate::assist::Yaml::plain())),
             repos: None,
             repo_form: None,
+            registry_form: None,
+            access: Access::default(),
+            pending: None,
             repo_busy: false,
             repo_said: None,
             search: String::new(),
@@ -421,28 +483,84 @@ impl Plan {
             Event::RepoForm(open) => {
                 self.repo_form = open.then(Default::default);
                 self.repo_said = None;
+                if open {
+                    self.registry_form = None;
+                }
             }
             Event::RepoName(name) => {
                 if let Some(form) = &mut self.repo_form {
-                    form.0 = name;
+                    form.name = name;
                 }
             }
             Event::RepoUrl(url) => {
                 if let Some(form) = &mut self.repo_form {
-                    form.1 = url;
+                    form.url = url;
                 }
             }
+            Event::RepoUser(username) => {
+                if let Some(form) = &mut self.repo_form {
+                    form.username = username;
+                }
+            }
+            Event::RepoPassword(password) => {
+                if let Some(form) = &mut self.repo_form {
+                    form.password = password;
+                }
+            }
+            Event::Reveal(shown) => {
+                if let Some(form) = self.repo_form.as_mut().or(self.registry_form.as_mut()) {
+                    form.revealed = shown;
+                }
+            }
+            Event::RegistryForm(open) => {
+                self.registry_form = open.then(Default::default);
+                if open {
+                    self.repo_form = None;
+                }
+            }
+            Event::RegistryHost(host) => {
+                if let Some(form) = &mut self.registry_form {
+                    form.name = host;
+                }
+            }
+            Event::RegistryUser(username) => {
+                if let Some(form) = &mut self.registry_form {
+                    form.username = username;
+                }
+            }
+            Event::RegistryPassword(password) => {
+                if let Some(form) = &mut self.registry_form {
+                    form.password = password;
+                }
+            }
+            Event::KeepRegistry => {
+                let Some(form) = &self.registry_form else { return Effect::None };
+                let host = plancia_core::registry_host(&form.name);
+                let Some(login) = form.login(&host).filter(|_| !host.is_empty()) else { return Effect::None };
+                self.registry_form = None;
+                // The values of a chart of that registry may be read now.
+                return Effect::Login(Change::Keep(HelmKind::Registry, login), self.want_defaults());
+            }
+            Event::ForgetRegistry(host) => {
+                return Effect::Login(Change::Forget(HelmKind::Registry, host), Vec::new());
+            }
             Event::AddRepo => {
-                let Some((name, url)) = &self.repo_form else { return Effect::None };
-                if name.trim().is_empty() || url.trim().is_empty() || self.repo_busy {
+                let Some(form) = &self.repo_form else { return Effect::None };
+                let (name, url) = (form.name.trim().to_string(), form.url.trim().to_string());
+                if name.is_empty() || url.is_empty() || self.repo_busy {
                     return Effect::None;
                 }
+                let login = form.login(&name);
                 self.repo_busy = true;
-                return Effect::Jobs(vec![Job::AddRepo(name.trim().to_string(), url.trim().to_string())]);
+                self.pending = login.clone().map(|login| Change::Keep(HelmKind::Repository, login));
+                return Effect::Jobs(vec![Job::AddRepo(name, url, login)]);
             }
             Event::RemoveRepo(name) => {
                 if !self.repo_busy {
                     self.repo_busy = true;
+                    // Its login, if Plancia keeps one, goes with it.
+                    self.pending =
+                        self.access.knows_repository(&name).then(|| Change::Forget(HelmKind::Repository, name.clone()));
                     return Effect::Jobs(vec![Job::RemoveRepo(name)]);
                 }
             }
@@ -454,6 +572,7 @@ impl Plan {
             }
             Event::RepoDone(said) => {
                 self.repo_busy = false;
+                let change = self.pending.take().filter(|_| said.is_ok());
                 if said.is_ok() {
                     self.repo_form = None;
                 }
@@ -466,7 +585,10 @@ impl Plan {
                 self.versions_of.clear();
                 let mut jobs = vec![Job::Repos, Job::Search(self.search.clone())];
                 jobs.extend(self.want_versions());
-                return Effect::Jobs(jobs);
+                return match change {
+                    Some(change) => Effect::Login(change, jobs),
+                    None => Effect::Jobs(jobs),
+                };
             }
             Event::Theirs(theirs) => {
                 self.theirs = theirs;
@@ -545,7 +667,10 @@ impl Plan {
 
 /// Ask `helm` one thing for the page, and say what it answered as the
 /// event the page hears.
-pub async fn answer(helm: PathBuf, job: Job) -> Event {
+///
+/// `access` is lent to the commands that fetch from a repository or a
+/// registry: the logins Plancia keeps for them.
+pub async fn answer(helm: PathBuf, job: Job, access: Access) -> Event {
     match job {
         Job::Repos => Event::Repos(cli::repos(&helm).await),
         Job::Search(text) => {
@@ -556,15 +681,15 @@ pub async fn answer(helm: PathBuf, job: Job) -> Event {
             let versions = cli::versions(&helm, &chart).await;
             Event::Versions(chart, versions)
         }
-        Job::AddRepo(name, url) => Event::RepoDone(cli::add_repo(&helm, &name, &url).await),
+        Job::AddRepo(name, url, login) => Event::RepoDone(cli::add_repo(&helm, &name, &url, login.as_ref()).await),
         Job::RemoveRepo(name) => Event::RepoDone(cli::remove_repo(&helm, &name).await),
-        Job::UpdateRepos => Event::RepoDone(cli::update_repos(&helm).await),
+        Job::UpdateRepos => Event::RepoDone(cli::update_repos(&helm, &access).await),
         Job::Defaults(chart, version) => {
-            let read = cli::show_values(&helm, &chart, &version).await;
+            let read = cli::show_values(&helm, &chart, &version, &access).await;
             Event::Defaults(chart, version, read)
         }
         Job::Preview(serial, action, target) => {
-            let rendered = cli::preview(&helm, &action, &target).await;
+            let rendered = cli::preview(&helm, &action, &target, &access).await;
             // The values were in a file of their own.
             if let CliAction::Upgrade { values, .. } | CliAction::Install { values, .. } = &action {
                 let _ = std::fs::remove_file(values);

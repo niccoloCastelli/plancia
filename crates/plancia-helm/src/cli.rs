@@ -10,7 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use plancia_core::Gate;
+use plancia_core::{Gate, HelmLogin};
+
+pub use crate::access::Access;
+use crate::access::{Lent, give_back};
 
 /// A change to a release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,21 +148,57 @@ pub fn shown_line(action: &Action, target: &Target) -> String {
 /// printed; `Err` what it printed when it failed, or why it did not run.
 /// Every action changes a release, so each asks the cluster's `gate`
 /// first: for a read-only cluster `helm` is not started.
-pub async fn run(helm: &Path, action: &Action, target: &Target, gate: &Gate) -> Result<String, String> {
+pub async fn run(
+    helm: &Path,
+    action: &Action,
+    target: &Target,
+    gate: &Gate,
+    access: &Access,
+) -> Result<String, String> {
     let what = format!("{} {}", action.verb().to_lowercase(), target.name);
     gate.allow(&what).map_err(|refused| refused.to_string())?;
-    output(helm, arguments(action, target)).await
+    output_with(helm, arguments(action, target), access).await
 }
 
 /// Run `helm` with these arguments: what it printed, or what it said
 /// when it failed.
 async fn output(helm: &Path, arguments: Vec<String>) -> Result<String, String> {
-    let output = tokio::process::Command::new(helm)
-        .args(arguments)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .map_err(|err| format!("helm could not be started: {err}"))?;
+    started(helm, arguments, &Lent::default(), None).await
+}
+
+/// [`output`], with the logins of `access` lent to the command, and
+/// what it printed scrubbed of them.
+async fn output_with(helm: &Path, arguments: Vec<String>, access: &Access) -> Result<String, String> {
+    if access.is_empty() {
+        return output(helm, arguments).await;
+    }
+    let lent = lend(helm, access, false).await?;
+    let result = started(helm, arguments, &lent, None).await;
+    result.map(|said| access.scrub(&said)).map_err(|said| access.scrub(&said))
+}
+
+/// The copies of Helm's files with the logins in them, for one command.
+async fn lend(helm: &Path, access: &Access, always: bool) -> Result<Lent, String> {
+    let env = output(helm, vec!["env".to_string()]).await?;
+    access.lend(&env, always)
+}
+
+/// Start `helm` pointed at what was `lent`, with `typed` on its
+/// standard input (a password never goes among the arguments, which
+/// every process of the computer can read).
+async fn started(helm: &Path, arguments: Vec<String>, lent: &Lent, typed: Option<&str>) -> Result<String, String> {
+    use tokio::io::AsyncWriteExt;
+    let mut command = tokio::process::Command::new(helm);
+    command.args(arguments).envs(lent.env.iter().map(|(name, path)| (name, path)));
+    command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    command.stdin(if typed.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() });
+    let mut child = command.spawn().map_err(|err| format!("helm could not be started: {err}"))?;
+    if let (Some(typed), Some(mut stdin)) = (typed, child.stdin.take()) {
+        // Helm may end without reading it: that is its answer to give.
+        let _ = stdin.write_all(typed.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+    let output = child.wait_with_output().await.map_err(|err| format!("helm could not be waited for: {err}"))?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
     if output.status.success() {
         Ok(text(&output.stdout))
@@ -192,6 +231,7 @@ pub async fn follow(
     action: &Action,
     target: &Target,
     gate: &Gate,
+    access: &Access,
     mut said: impl FnMut(String),
 ) -> Result<String, String> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -199,8 +239,13 @@ pub async fn follow(
     gate.allow(&what).map_err(|refused| refused.to_string())?;
     let mut arguments = arguments(action, target);
     arguments.push("--debug".to_string());
+    // The logins are lent until Helm has ended; nothing it says is
+    // passed on before it was scrubbed of them.
+    let lent = if access.is_empty() { Lent::default() } else { lend(helm, access, false).await? };
+    let mut said = |line: String| said(access.scrub(&line));
     let mut child = tokio::process::Command::new(helm)
         .args(arguments)
+        .envs(lent.env.iter().map(|(name, path)| (name, path)))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -232,6 +277,8 @@ pub async fn follow(
     };
     let (printed, errors) = tokio::join!(printed, logged);
     let status = child.wait().await.map_err(|err| format!("helm could not be waited for: {err}"))?;
+    drop(lent);
+    let (printed, errors) = (access.scrub(&printed), access.scrub(&errors));
     if status.success() {
         // With --debug the release is printed at length: its head is enough.
         Ok(printed.lines().take_while(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n"))
@@ -267,7 +314,7 @@ pub fn log_line(line: &str) -> Option<String> {
 /// and prints the release it would store. Nothing is written, so the
 /// gate is not asked. An install does not reach the cluster at all; an
 /// upgrade reads the release it would replace.
-pub async fn preview(helm: &Path, action: &Action, target: &Target) -> Result<crate::Release, String> {
+pub async fn preview(helm: &Path, action: &Action, target: &Target, access: &Access) -> Result<crate::Release, String> {
     if !matches!(action, Action::Install { .. } | Action::Upgrade { .. }) {
         return Err("only an install or an upgrade has a preview".to_string());
     }
@@ -275,7 +322,7 @@ pub async fn preview(helm: &Path, action: &Action, target: &Target) -> Result<cr
     // The preview never waits and never creates a namespace.
     arguments.retain(|argument| argument != "--wait" && argument != "--create-namespace");
     arguments.extend(["--dry-run=client".to_string(), "--output".to_string(), "json".to_string()]);
-    let printed = output(helm, arguments).await?;
+    let printed = output_with(helm, arguments, access).await?;
     // Helm may print warnings before the release.
     let json = printed.find('{').map_or(printed.as_str(), |at| &printed[at..]);
     let release: serde_json::Value =
@@ -341,8 +388,22 @@ pub async fn repos(helm: &Path) -> Result<Vec<Repo>, String> {
 /// Add a repository under a name. It is written to the user's own Helm
 /// configuration, as `helm repo add` in a terminal would; no cluster is
 /// involved.
-pub async fn add_repo(helm: &Path, name: &str, url: &str) -> Result<String, String> {
-    output(helm, vec!["repo".to_string(), "add".to_string(), name.trim().to_string(), url.trim().to_string()]).await
+///
+/// A repository that wants a `login` gets it for the download of its
+/// index, the password on Helm's standard input, and Helm writes to a
+/// copy of its repository list: what goes back into Helm's own file is
+/// the repository without its login, which Plancia keeps.
+pub async fn add_repo(helm: &Path, name: &str, url: &str, login: Option<&HelmLogin>) -> Result<String, String> {
+    let (name, url) = (name.trim().to_string(), url.trim().to_string());
+    let mut arguments = vec!["repo".to_string(), "add".to_string(), name.clone(), url];
+    let Some(login) = login else { return output(helm, arguments).await };
+    let lone = Access { repositories: vec![login.clone()], registries: Vec::new() };
+    arguments.extend(["--username".to_string(), login.username.clone(), "--password-stdin".to_string()]);
+    let lent = lend(helm, &Access::default(), true).await?;
+    let result = started(helm, arguments, &lent, Some(login.password.expose())).await;
+    let said = result.map_err(|said| lone.scrub(&said))?;
+    give_back(&lent, &[name.as_str()])?;
+    Ok(lone.scrub(&said))
 }
 
 /// Forget a repository.
@@ -351,8 +412,8 @@ pub async fn remove_repo(helm: &Path, name: &str) -> Result<String, String> {
 }
 
 /// Fetch what the repositories hold now.
-pub async fn update_repos(helm: &Path) -> Result<String, String> {
-    output(helm, vec!["repo".to_string(), "update".to_string()]).await
+pub async fn update_repos(helm: &Path, access: &Access) -> Result<String, String> {
+    output_with(helm, vec!["repo".to_string(), "update".to_string()], access).await
 }
 
 /// The charts of the added repositories whose name or description holds
@@ -381,12 +442,12 @@ pub async fn versions(helm: &Path, chart: &str) -> Result<Vec<String>, String> {
 
 /// The values a chart comes with, as its own `values.yaml` has them,
 /// comments and all. `chart` is what `helm install` takes.
-pub async fn show_values(helm: &Path, chart: &str, version: &str) -> Result<String, String> {
+pub async fn show_values(helm: &Path, chart: &str, version: &str, access: &Access) -> Result<String, String> {
     let mut arguments = vec!["show".to_string(), "values".to_string(), chart.trim().to_string()];
     if !version.trim().is_empty() {
         arguments.extend(["--version".to_string(), version.trim().to_string()]);
     }
-    output(helm, arguments).await
+    output_with(helm, arguments, access).await
 }
 
 /// Whether a chart reference names a chart of an added repository
@@ -440,10 +501,11 @@ mod tests {
         // say so and not this.
         let missing = Path::new("/nonexistent/helm");
         for action in [Action::Uninstall, Action::Rollback(2)] {
-            let refused = run(missing, &action, &target(), &gate).await.unwrap_err();
+            let refused = run(missing, &action, &target(), &gate, &Access::default()).await.unwrap_err();
             assert!(refused.contains("read-only in Plancia") && refused.contains("web"), "{refused}");
         }
-        let started = run(missing, &Action::Uninstall, &target(), &Gate::default()).await.unwrap_err();
+        let started =
+            run(missing, &Action::Uninstall, &target(), &Gate::default(), &Access::default()).await.unwrap_err();
         assert!(started.starts_with("helm could not be started"), "{started}");
     }
 
@@ -540,9 +602,12 @@ mod tests {
         let gate = Gate::default();
         gate.set_read_only(true);
         let missing = Path::new("/nonexistent/helm");
-        let refused = follow(missing, &Action::Uninstall, &target(), &gate, |_| {}).await.unwrap_err();
+        let refused =
+            follow(missing, &Action::Uninstall, &target(), &gate, &Access::default(), |_| {}).await.unwrap_err();
         assert!(refused.contains("read-only in Plancia"), "{refused}");
-        let started = follow(missing, &Action::Uninstall, &target(), &Gate::default(), |_| {}).await.unwrap_err();
+        let started = follow(missing, &Action::Uninstall, &target(), &Gate::default(), &Access::default(), |_| {})
+            .await
+            .unwrap_err();
         assert!(started.starts_with("helm could not be started"), "{started}");
     }
 
@@ -581,7 +646,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_preview_is_only_for_an_install_or_an_upgrade() {
-        let refused = preview(Path::new("/nonexistent/helm"), &Action::Uninstall, &target()).await.unwrap_err();
+        let refused = preview(Path::new("/nonexistent/helm"), &Action::Uninstall, &target(), &Access::default())
+            .await
+            .unwrap_err();
         assert!(refused.contains("only an install"), "{refused}");
     }
 
@@ -599,7 +666,9 @@ mod tests {
     #[tokio::test]
     async fn a_command_that_cannot_start_or_fails_says_so() {
         let missing =
-            run(Path::new("/nonexistent/helm"), &Action::Uninstall, &target(), &Gate::default()).await.unwrap_err();
+            run(Path::new("/nonexistent/helm"), &Action::Uninstall, &target(), &Gate::default(), &Access::default())
+                .await
+                .unwrap_err();
         assert!(missing.starts_with("helm could not be started"), "{missing}");
     }
 }
