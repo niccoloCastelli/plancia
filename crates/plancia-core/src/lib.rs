@@ -22,6 +22,7 @@
 //! - [`access`] says what a service account, a user or a group may do:
 //!   the rules RBAC grants it, with the role and binding behind each, and
 //!   the API server's own answer to one question (an access review).
+//! - [`diff`] is the difference between two texts, line by line.
 //! - [`exec`] runs a command in a container with a terminal attached.
 //! - [`forward`] carries a local port to a port of a pod.
 //! - [`files`] lists the files of a container and copies them out and in,
@@ -61,6 +62,7 @@ pub mod autoscale;
 pub mod catalog;
 pub mod certs;
 pub mod create;
+pub mod diff;
 pub mod discovery;
 pub mod exec;
 pub mod facts;

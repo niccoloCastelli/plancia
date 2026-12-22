@@ -7,9 +7,17 @@
 //! in sync and healthy, its resources, the operation in progress, its
 //! history) and builds the patches that ask the controller to sync,
 //! refresh, stop an operation or roll back, the same way Argo CD's own
-//! API server does. No Argo CD token or endpoint is needed.
+//! API server does. No Argo CD token or endpoint is needed for that.
+//!
+//! One thing does need Argo CD's own API server: the rendered diff, what
+//! Argo CD wants of each resource beside what the cluster has. [`server`]
+//! reaches that server through the cluster and logs in to it, and
+//! [`diff`] turns its answer into lines.
 //!
 //! It builds on `plancia-core` for the objects and has no GUI dependency.
+
+pub mod diff;
+pub mod server;
 
 pub use plancia_core as core;
 use plancia_core::object::parse_time;

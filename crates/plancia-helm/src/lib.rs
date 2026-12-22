@@ -203,45 +203,7 @@ pub fn manifest_objects(manifest: &str) -> Vec<ManifestObject> {
     objects
 }
 
-/// A line of the difference between two texts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DiffLine {
-    Same(String),
-    Removed(String),
-    Added(String),
-    /// Lines that are the same on both sides and were left out: how many.
-    Skipped(usize),
-}
-
-/// The difference between two texts, line by line, keeping `context`
-/// unchanged lines around each change. Empty when the texts are the same.
-pub fn diff(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
-    let changes = similar::TextDiff::from_lines(old, new);
-    let mut lines = Vec::new();
-    let mut last_end = 0;
-    for group in changes.grouped_ops(context) {
-        let start = group.first().map_or(0, |op| op.old_range().start);
-        if start > last_end {
-            lines.push(DiffLine::Skipped(start - last_end));
-        }
-        for op in &group {
-            for change in changes.iter_changes(op) {
-                let text = change.value().trim_end_matches('\n').to_string();
-                lines.push(match change.tag() {
-                    similar::ChangeTag::Equal => DiffLine::Same(text),
-                    similar::ChangeTag::Delete => DiffLine::Removed(text),
-                    similar::ChangeTag::Insert => DiffLine::Added(text),
-                });
-            }
-        }
-        last_end = group.last().map_or(last_end, |op| op.old_range().end);
-    }
-    let total = old.lines().count();
-    if !lines.is_empty() && total > last_end {
-        lines.push(DiffLine::Skipped(total - last_end));
-    }
-    lines
-}
+pub use plancia_core::diff::{DiffLine, diff};
 
 /// Pack a release the way Helm stores it, for tests and for the fake
 /// cluster: the value of `data.release` of its Secret.

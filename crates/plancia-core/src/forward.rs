@@ -310,6 +310,75 @@ impl ClusterSession {
     }
 }
 
+/// One connection to a port of a pod, carried through the API server
+/// like a forward's, with no port opened on this machine. It ends when
+/// it is dropped.
+pub type Tunnel = tokio::io::DuplexStream;
+
+/// A Service that was looked for by its labels: where it is and the
+/// ports it has, as `(name, port)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundService {
+    pub namespace: String,
+    pub name: String,
+    pub ports: Vec<(String, u16)>,
+}
+
+impl ClusterSession {
+    /// Open one connection to `port` of the target: of the pod, or of a
+    /// ready pod of the Service. Nothing listens on this machine, so no
+    /// other program can use the way in.
+    pub async fn tunnel(&self, target: &Target, port: u16) -> Result<Tunnel, SessionError> {
+        let action = format!("connect to {target}");
+        let failed = |message: String| SessionError::Other { action: action.clone(), message };
+        let opened = async {
+            let (pod, pod_port) = resolve(&self.client, target, port).await?;
+            let api: Api<Pod> = Api::namespaced(self.client.clone(), &target.namespace);
+            let mut forwarder = api
+                .portforward(&pod, &[pod_port])
+                .await
+                .map_err(|err| describe(&err, &format!("reach the pod {pod}")))?;
+            let stream =
+                forwarder.take_stream(pod_port).ok_or_else(|| format!("the pod {pod} gave no connection"))?;
+            // The forwarder lives as long as the connection is used.
+            self.runtime.spawn(async move {
+                let _ = forwarder.join().await;
+            });
+            Ok::<_, String>(stream)
+        };
+        crate::session::bounded(&self.server, self.options.request_timeout, opened).await?.map_err(failed)
+    }
+
+    /// The Services of every namespace that carry these labels
+    /// (`app=web,tier=a`).
+    pub async fn services_labelled(&self, labels: &str) -> Result<Vec<FoundService>, SessionError> {
+        let services: Api<Service> = Api::all(self.client.clone());
+        let action = format!("look for the Services labelled {labels}");
+        let listed = crate::session::bounded(
+            &self.server,
+            self.options.request_timeout,
+            services.list(&ListParams::default().labels(labels)),
+        )
+        .await?
+        .map_err(|err| crate::session::classify(err, &self.server, &action))?;
+        Ok(listed
+            .items
+            .into_iter()
+            .map(|service| FoundService {
+                namespace: service.metadata.namespace.unwrap_or_default(),
+                name: service.metadata.name.unwrap_or_default(),
+                ports: service
+                    .spec
+                    .and_then(|spec| spec.ports)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|port| Some((port.name.unwrap_or_default(), u16::try_from(port.port).ok()?)))
+                    .collect(),
+            })
+            .collect())
+    }
+}
+
 /// Why a local port could not be listened on, in words.
 pub fn bind_problem(local: u16, err: &std::io::Error) -> String {
     match err.kind() {
