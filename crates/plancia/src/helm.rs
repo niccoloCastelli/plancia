@@ -206,8 +206,8 @@ pub enum Ask {
         ask: Confirm,
         action: CliAction,
     },
-    /// Install the chart of the page: asked on a protected cluster only,
-    /// as a plain question.
+    /// Install the chart of the page, or upgrade its release: asked on a
+    /// protected cluster only, as a plain question.
     Deploy(Confirm),
     /// A small question about nothing in the cluster.
     Small(Small),
@@ -841,23 +841,28 @@ impl Helm {
     }
 
     /// Install the chart of the page, or upgrade its release. On a
-    /// protected cluster an install is asked about first (`confirmed`
-    /// says it was): it is a plain question, as for what adds and does
-    /// not delete. An upgrade asks nothing, on any cluster.
+    /// protected cluster either is asked about first (`confirmed` says
+    /// it was): a plain question, not the cluster's name, as for what
+    /// changes the cluster without deleting. On any other cluster
+    /// neither asks.
     fn deploy(&mut self, confirmed: bool, kubeconfig: &std::path::Path, context: &str, now: i64) -> Effect {
         let Some(plan) = &mut self.plan else { return Effect::None };
         if self.running || self.helm.is_none() || plan.problem().is_some() {
             return Effect::None;
         }
         let target = plan.target(kubeconfig, context);
-        if plan.is_install() && self.protect.is_protected() && !confirmed {
+        if self.protect.is_protected() && !confirmed {
+            let sentence = match plan.is_install() {
+                true => "Helm installs the chart as a new release in this protected cluster.",
+                false => "Helm upgrades the release in this protected cluster to the chart and the values of the page.",
+            };
             self.ask = Some(Ask::Deploy(Confirm {
-                title: format!("Install {}?", target.name),
+                title: format!("{} {}?", plan.verb(), target.name),
                 namespace: Some(target.namespace.clone()),
                 cluster: context.to_string(),
-                sentence: "Helm installs the chart as a new release in this protected cluster.".to_string(),
+                sentence: sentence.to_string(),
                 objects: vec![plan.command(kubeconfig, context)],
-                action: format!("Install {}", target.name),
+                action: format!("{} {}", plan.verb(), target.name),
                 destructive: false,
             }));
             return Effect::None;

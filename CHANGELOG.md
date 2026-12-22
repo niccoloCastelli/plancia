@@ -66,8 +66,9 @@
 - Removing a repository on the install page asks first, since it is
   removed from Helm on the computer and not only from Plancia; leaving
   the page with values you wrote asks before it drops them.
-- A protected cluster asks a plain question before a chart is installed;
-  a read-only cluster has no install.
+- A protected cluster asks a plain question before a chart is installed
+  and before a release is upgraded, which used to ask nothing; a
+  read-only cluster has neither.
 - Logins are kept in the system keyring, no longer in a plain file: the
   Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC) and the
   Keychain on macOS, as one entry named "Plancia logins". The logins

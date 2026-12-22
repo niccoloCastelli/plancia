@@ -732,6 +732,33 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
     shows(&app, &["The values the chart would compute with, against the ones the release computes with now."]);
     let _ = page(&mut app, Page::Shown(Shown::Manifest));
     shows(&app, &["What would change in the manifest of the release.", "  name: web-site"]);
+    // On a protected cluster an upgrade asks the same plain question
+    // as an install; Cancel leaves the page as it was.
+    app.tabs[0].helm.as_mut().unwrap().protect.name = Some("fake".into());
+    assert_eq!(page(&mut app, Page::Run), Effect::None);
+    let Some(Ask::Deploy(question)) = &helm(&app).ask else { panic!("a question") };
+    assert_eq!((question.title.as_str(), question.action.as_str()), ("Upgrade web?", "Upgrade web"));
+    assert!(question.objects[0].starts_with("helm upgrade web acme/web"), "{:?}", question.objects);
+    assert!(!helm(&app).guarded() && !helm(&app).running, "the name of the cluster is not wanted");
+    shows(
+        &app,
+        &[
+            "Upgrade web?",
+            "Helm upgrades the release in this protected cluster to the chart and the values of the page.",
+        ],
+    );
+    let _ = ask(&mut app, Event::Cancel);
+    assert!(helm(&app).plan.is_some() && !helm(&app).running);
+    let _ = page(&mut app, Page::Run);
+    let Effect::Run(Action::Upgrade { values, .. }, _, label) = ask(&mut app, Event::Confirm) else {
+        panic!("helm is run after the question")
+    };
+    std::fs::remove_file(values).unwrap();
+    assert_eq!(label, "Upgrade");
+    let _ = ask(&mut app, Event::Ran("Upgrade".into(), Err("not run in this test".into())));
+    let _ = ask(&mut app, Event::CloseRun);
+    // On any other cluster it runs at once.
+    app.tabs[0].helm.as_mut().unwrap().protect.name = None;
     let Effect::Run(Action::Upgrade { values, .. }, _, label) = page(&mut app, Page::Run) else {
         panic!("helm is run")
     };

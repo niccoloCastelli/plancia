@@ -102,12 +102,13 @@ in its settings file and change nothing in the cluster or the kubeconfig.
     off. Enter in the field confirms once the name is right.
   - *A plain question,* with Cancel first: restarting a workload,
     cordoning a node, scaling to zero, renewing a certificate, installing
-    a Helm chart and every run of an automation. Cordoning, scaling to
-    zero, installing a chart and an automation that asks nothing else are
-    only asked about on a protected cluster.
+    a Helm chart, upgrading a Helm release and every run of an automation.
+    Cordoning, scaling to zero, installing a chart, upgrading a release
+    and an automation that asks nothing else are only asked about on a
+    protected cluster.
 
   Scaling to another number, pausing, suspending, triggering a CronJob,
-  uncordoning, a Helm upgrade, Flux's reconcile, pausing an autoscaler
+  uncordoning, Flux's reconcile, pausing an autoscaler
   and stopping an Argo CD operation go on as on any cluster.
 - **Read-only** turns every change off. The commands that would change
   the cluster are disabled, with a note or a tooltip that says why: edit
