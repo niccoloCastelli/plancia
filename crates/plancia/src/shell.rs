@@ -321,7 +321,8 @@ impl App {
 
     /// Whether a menu or dialog is open.
     fn popup_open(&self) -> bool {
-        self.menu.is_some()
+        self.quit_ask
+            || self.menu.is_some()
             || self.rail_menu.is_some()
             || self.shell.group_menu.is_some()
             || self.dialog.is_some()
@@ -1005,7 +1006,9 @@ impl App {
             self.shell.menu_row = None;
         }
         // A dialog that just opened starts with focus on Cancel or Close.
-        let dialog = if self.shell.shortcuts {
+        let dialog = if self.quit_ask {
+            Some("quit")
+        } else if self.shell.shortcuts {
             Some("shortcuts")
         } else if self.active_tab().is_some_and(|tab| tab.browser.ask.is_some()) {
             Some("ask")
@@ -1581,14 +1584,20 @@ impl App {
         };
         let sentence =
             format!("{what} Quitting ends Helm halfway, which can leave the release pending and block later upgrades.");
-        let ring = |position| self.dialog_ring(position).then_some(position);
+        // Quitting is the answer that cannot be taken back: it is the
+        // danger button, and Cancel has the focus from the start, shown
+        // however the question was opened.
+        let focused = match self.shell.dialog_button {
+            Some(plancia_ui::confirm::ACTION) => plancia_ui::confirm::ACTION,
+            _ => plancia_ui::confirm::CANCEL,
+        };
         Some(plancia_ui::confirm::question(
             self.theme(),
             "Quit while Helm is running?",
             sentence,
             "Quit",
-            false,
-            ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+            true,
+            Some(focused),
             Message::QuitAnswered(false),
             Message::QuitAnswered(true),
         ))

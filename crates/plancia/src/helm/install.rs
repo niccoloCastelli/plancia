@@ -124,6 +124,13 @@ pub enum Event {
     RegistryPassword(Secret),
     KeepRegistry,
     ForgetRegistry(String),
+    /// Type another login for a repository or a registry that has one:
+    /// a password that ran out, a user that changed.
+    ChangeLogin(HelmKind, String),
+    /// Close the form of a repository's other login.
+    ChangeCancel,
+    /// Keep the other login of a repository.
+    KeepLogin,
     AddRepo,
     RemoveRepo(String),
     UpdateRepos,
@@ -209,6 +216,9 @@ pub struct Plan {
     pub repo_form: Option<LoginForm>,
     /// The login of a registry being typed.
     pub registry_form: Option<LoginForm>,
+    /// Another login being typed for a repository that has one: `name`
+    /// is the repository's.
+    pub repo_login: Option<LoginForm>,
     /// The logins Plancia keeps for Helm, to say which repositories and
     /// registries have one. The app keeps this current.
     pub access: Access,
@@ -275,6 +285,7 @@ impl Plan {
             repos: None,
             repo_form: None,
             registry_form: None,
+            repo_login: None,
             access: Access::default(),
             pending: None,
             repo_busy: false,
@@ -381,6 +392,14 @@ impl Plan {
         vec![Job::Defaults(wanted.0, wanted.1)]
     }
 
+    /// The logins Plancia keeps for Helm, of one kind.
+    fn access_of(&self, kind: HelmKind) -> &Vec<HelmLogin> {
+        match kind {
+            HelmKind::Repository => &self.access.repositories,
+            HelmKind::Registry => &self.access.registries,
+        }
+    }
+
     /// Ask for the versions of the chart, if it is of a repository and
     /// they are not known.
     fn want_versions(&mut self) -> Vec<Job> {
@@ -485,6 +504,7 @@ impl Plan {
                 self.repo_said = None;
                 if open {
                     self.registry_form = None;
+                    self.repo_login = None;
                 }
             }
             Event::RepoName(name) => {
@@ -498,17 +518,18 @@ impl Plan {
                 }
             }
             Event::RepoUser(username) => {
-                if let Some(form) = &mut self.repo_form {
+                if let Some(form) = self.repo_login.as_mut().or(self.repo_form.as_mut()) {
                     form.username = username;
                 }
             }
             Event::RepoPassword(password) => {
-                if let Some(form) = &mut self.repo_form {
+                if let Some(form) = self.repo_login.as_mut().or(self.repo_form.as_mut()) {
                     form.password = password;
                 }
             }
             Event::Reveal(shown) => {
-                if let Some(form) = self.repo_form.as_mut().or(self.registry_form.as_mut()) {
+                let forms = [&mut self.repo_login, &mut self.repo_form, &mut self.registry_form];
+                if let Some(form) = forms.into_iter().flatten().next() {
                     form.revealed = shown;
                 }
             }
@@ -516,7 +537,28 @@ impl Plan {
                 self.registry_form = open.then(Default::default);
                 if open {
                     self.repo_form = None;
+                    self.repo_login = None;
                 }
+            }
+            // One form at a time: the one that opens closes the others.
+            // The password is typed again; only the user name is known.
+            Event::ChangeLogin(kind, name) => {
+                let username = self.access_of(kind).iter().find(|login| login.name == name).map(|l| l.username.clone());
+                let form = LoginForm { name, username: username.unwrap_or_default(), ..LoginForm::default() };
+                (self.repo_form, self.repo_login, self.registry_form) = match kind {
+                    HelmKind::Repository => (None, Some(form), None),
+                    HelmKind::Registry => (None, None, Some(form)),
+                };
+            }
+            Event::ChangeCancel => self.repo_login = None,
+            Event::KeepLogin => {
+                let Some(form) = &self.repo_login else { return Effect::None };
+                let Some(login) = form.login(&form.name) else { return Effect::None };
+                self.repo_login = None;
+                self.repo_said = None;
+                // What the repository holds may be read with it now.
+                self.versions_of.clear();
+                return Effect::Login(Change::Keep(HelmKind::Repository, login), self.want_versions());
             }
             Event::RegistryHost(host) => {
                 if let Some(form) = &mut self.registry_form {

@@ -161,11 +161,11 @@ impl Small {
                 "Remove",
             ),
             Small::ForgetRegistry(host) => (
-                format!("Forget the login of {host}?"),
-                "Plancia keeps it nowhere else. Charts of that registry cannot be fetched until a login is typed \
-                 again. Releases installed from it stay as they are."
+                format!("Remove the login for {host}?"),
+                "Its password cannot be shown again. Charts of that registry cannot be fetched until a login is \
+                 typed again; releases installed from it stay as they are."
                     .to_string(),
-                "Forget",
+                "Remove",
             ),
         }
     }

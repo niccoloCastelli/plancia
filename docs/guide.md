@@ -536,7 +536,10 @@ gets it when you add it: under its name and address, type the user name
 and the password (or token). A registry that charts are pulled from with
 `oci://` gets its login under **Registry logins**: its host, a user name
 and a password. A repository or a registry Plancia keeps the login of
-shows a lock and the user name; the password is never shown again.
+shows a lock and "Signed in as" with the user name; the password is never
+shown again. **Change login** on its line takes another user name or
+password, for one that ran out; **Add login** gives one to a repository
+that has none.
 
 Plancia keeps these logins itself, in the system keyring with its other
 logins, and not in Helm's files. Each time it runs `helm` it lends them to
@@ -553,7 +556,7 @@ The `helm` command in a terminal does not have these logins: for a
 repository added here it knows the name and address only. Logins you gave
 Helm yourself, with `helm repo add --username` or `helm registry login`,
 stay where Helm keeps them and work in Plancia as before. Removing a
-repository forgets the login Plancia kept for it; forgetting a registry's
+repository removes the login Plancia kept for it; removing a registry's
 login asks first.
 
 ## Argo CD

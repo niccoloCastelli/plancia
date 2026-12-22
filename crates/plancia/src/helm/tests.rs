@@ -791,6 +791,14 @@ fn a_command_is_followed_while_it_runs_and_says_what_holds_it() {
     let _ = app.update(Message::Quit);
     assert!(app.quit_ask);
     shows(&app, &["Quit while Helm is running?", "Quit"]);
+    // Cancel has the focus: Enter stays, and only a step to Quit quits.
+    assert_eq!(app.shell.dialog_button, Some(plancia_ui::confirm::CANCEL));
+    picture(&app, "helm-quit-question");
+    let enter = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
+    let _ = app.update(Message::Shell(crate::shell::Msg::Key(enter, Default::default(), false)));
+    assert!(!app.quit_ask && helm(&app).running);
+    let _ = app.update(Message::Quit);
+    assert_eq!(app.shell.dialog_button, Some(plancia_ui::confirm::CANCEL));
     let _ = app.update(Message::QuitAnswered(false));
     assert!(!app.quit_ask && helm(&app).running);
     // The window's own close asks the same, with no tray to go to.
@@ -902,12 +910,21 @@ fn the_logins_of_repositories_and_registries_are_kept_by_plancia() {
     page(&mut app, Page::RepoForm(true));
     page(&mut app, Page::RepoName("acme".into()));
     page(&mut app, Page::RepoUrl("https://charts.acme.io".into()));
-    hides(&app, &["The login is kept in logins.toml"]);
+    // The fields have their labels, and the note names where the
+    // logins are on this computer: the file here, the keyring where
+    // there is one.
+    shows(&app, &["Name", "Address", "User name (optional)", "Password or token (optional)"]);
+    let in_file = "The login is kept in logins.toml beside Plancia's settings, in a file only you can read. The \
+                   helm command in a terminal does not have it.";
+    let in_keyring = "The login is kept in the system keyring. The helm command in a terminal does not have it.";
+    assert!(matches!(app.logins_place, plancia_core::vault::Place::File(_)));
+    shows(&app, &[in_file]);
+    app.logins_place = plancia_core::vault::Place::Keyring;
+    shows(&app, &[in_keyring]);
+    hides(&app, &[in_file]);
     page(&mut app, Page::RepoUser(" ada ".into()));
     page(&mut app, Page::RepoPassword(Secret::new("pw-9f3")));
     hides(&app, &["pw-9f3"]);
-    let said = "not in Helm's repository list: Plancia lends it to each helm command it runs";
-    assert!(app.helm_login_note_for_tests().contains(said));
     page(&mut app, Page::Reveal(true));
     shows(&app, &["pw-9f3"]);
     page(&mut app, Page::Reveal(false));
@@ -929,8 +946,50 @@ fn the_logins_of_repositories_and_registries_are_kept_by_plancia() {
     assert_eq!(helm(&app).access.repositories, vec![login("acme", "pw-9f3")]);
     assert_eq!(helm(&app).plan.as_ref().unwrap().access, helm(&app).access);
     page(&mut app, Page::Repos(Ok(vec![Repo { name: "acme".into(), url: "https://charts.acme.io".into() }])));
-    shows(&app, &["acme", "https://charts.acme.io", "Login of ada"]);
+    shows(&app, &["acme", "https://charts.acme.io", "Signed in as ada"]);
     hides(&app, &["pw-9f3"]);
+
+    // A password that ran out is typed again on the repository's line:
+    // the user name is there, the password never is.
+    shows(&app, &["Change login"]);
+    page(&mut app, Page::ChangeLogin(HelmKind::Repository, "acme".into()));
+    shows(&app, &["User name", "Password or token", "ada", "Save login"]);
+    hides(&app, &["pw-9f3", "Change login", "User name (optional)"]);
+    page(&mut app, Page::KeepLogin);
+    assert_eq!(app.logins.helm(HelmKind::Repository), &vec![login("acme", "")], "an empty password is one too");
+    page(&mut app, Page::ChangeLogin(HelmKind::Repository, "acme".into()));
+    page(&mut app, Page::RepoPassword(Secret::new("pw-new")));
+    page(&mut app, Page::ChangeCancel);
+    assert_eq!(app.logins.helm(HelmKind::Repository), &vec![login("acme", "")]);
+    page(&mut app, Page::ChangeLogin(HelmKind::Repository, "acme".into()));
+    page(&mut app, Page::RepoUser("ci".into()));
+    page(&mut app, Page::RepoPassword(Secret::new("pw-new")));
+    page(&mut app, Page::KeepLogin);
+    let changed = HelmLogin { name: "acme".into(), username: "ci".into(), password: Secret::new("pw-new") };
+    assert_eq!(app.logins.helm(HelmKind::Repository), &vec![changed.clone()]);
+    assert_eq!(helm(&app).access.repositories, vec![changed]);
+    shows(&app, &["Signed in as ci", "Change login"]);
+    hides(&app, &["pw-new", "Save login"]);
+
+    // A repository without a login can be given one the same way.
+    page(
+        &mut app,
+        Page::Repos(Ok(vec![
+            Repo { name: "acme".into(), url: "https://charts.acme.io".into() },
+            Repo { name: "open".into(), url: "https://charts.open.example".into() },
+        ])),
+    );
+    shows(&app, &["Add login", "Change login"]);
+    page(&mut app, Page::ChangeLogin(HelmKind::Repository, "open".into()));
+    page(&mut app, Page::KeepLogin);
+    assert_eq!(app.logins.helm(HelmKind::Repository).len(), 1, "a login needs a user name");
+    page(&mut app, Page::RepoUser("bob".into()));
+    page(&mut app, Page::KeepLogin);
+    assert_eq!(app.logins.helm(HelmKind::Repository).len(), 2);
+    shows(&app, &["Signed in as bob"]);
+    hides(&app, &["Add login"]);
+    app.logins.forget_helm(HelmKind::Repository, "open");
+    page(&mut app, Page::Repos(Ok(vec![Repo { name: "acme".into(), url: "https://charts.acme.io".into() }])));
 
     // Removed from Helm, its login goes with it.
     page(&mut app, Page::RemoveRepo("acme".into()));
@@ -950,7 +1009,7 @@ fn the_logins_of_repositories_and_registries_are_kept_by_plancia() {
     page(&mut app, Page::KeepRegistry);
     assert_eq!(app.logins.helm(HelmKind::Registry), &vec![login("ghcr.io", "tok-77x")]);
     assert_eq!(helm(&app).access.registries, vec![login("ghcr.io", "tok-77x")]);
-    shows(&app, &["ghcr.io", "Login of ada", "Add a registry login"]);
+    shows(&app, &["ghcr.io", "Signed in as ada", "Add a registry login"]);
     hides(&app, &["tok-77x"]);
 
     // Both kinds side by side, and a login being typed, for looking at.
@@ -967,13 +1026,31 @@ fn the_logins_of_repositories_and_registries_are_kept_by_plancia() {
     page(&mut app, Page::RepoUrl("https://charts.internal.example".into()));
     page(&mut app, Page::RepoUser("ci-reader".into()));
     page(&mut app, Page::RepoPassword(Secret::new("pw-9f3")));
-    picture(&app, "helm-install-logins");
+    // Each state in both themes.
+    let both = |app: &mut App, name: &str| {
+        for (appearance, theme) in [(crate::app::Appearance::Dark, "dark"), (crate::app::Appearance::Light, "light")] {
+            while app.appearance != appearance {
+                let _ = app.update(Message::CycleAppearance);
+            }
+            picture(app, &format!("{name}-{theme}"));
+        }
+    };
+    both(&mut app, "helm-logins-repository");
     page(&mut app, Page::RepoForm(false));
+    // The registry's other login, with its form open.
+    page(&mut app, Page::ChangeLogin(HelmKind::Registry, "ghcr.io".into()));
+    shows(&app, &["Registry", "User name", "Password or token", "Save login", in_keyring]);
+    hides(&app, &["tok-77x"]);
+    page(&mut app, Page::RegistryPassword(Secret::new("tok-88y")));
+    both(&mut app, "helm-logins-registry");
+    page(&mut app, Page::KeepRegistry);
+    assert_eq!(app.logins.helm(HelmKind::Registry), &vec![login("ghcr.io", "tok-88y")]);
 
     // Forgetting it asks first: Plancia keeps it nowhere else.
     page(&mut app, Page::ForgetRegistry("ghcr.io".into()));
     assert!(matches!(helm(&app).ask, Some(Ask::Small(_))));
-    shows(&app, &["Forget the login of ghcr.io?", "Forget"]);
+    shows(&app, &["Remove the login for ghcr.io?", "Remove"]);
+    both(&mut app, "helm-logins-forget");
     let _ = app.update(Message::Helm(id, Event::Cancel));
     assert_eq!(app.logins.helm(HelmKind::Registry).len(), 1);
     page(&mut app, Page::ForgetRegistry("ghcr.io".into()));
