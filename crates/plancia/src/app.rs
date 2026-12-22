@@ -723,9 +723,11 @@ impl App {
             if tab.create.as_ref().is_some_and(|create| create.editor.is_scrolling()) {
                 subs.push(every().map(|(id, _)| Message::Create(id, crate::create::Event::Editor(Typed::Tick))));
             }
-            let upgrade = tab.helm.as_ref().and_then(|helm| helm.ask.as_ref());
-            if matches!(upgrade, Some(crate::helm::Ask::Upgrade { values, .. }) if values.is_scrolling()) {
-                subs.push(every().map(|(id, _)| Message::Helm(id, crate::helm::Event::UpgradeValues(Typed::Tick))));
+            let plan = tab.helm.as_ref().and_then(|helm| helm.plan.as_ref());
+            if plan.is_some_and(|plan| plan.values.is_scrolling()) {
+                subs.push(every().map(|(id, _)| {
+                    Message::Helm(id, crate::helm::Event::Plan(crate::helm::install::Event::Values(Typed::Tick)))
+                }));
             }
         }
         // The cluster page reads usage and readiness every few seconds.
@@ -1351,28 +1353,34 @@ impl App {
                     crate::helm::Effect::Scroll(y) => {
                         operation::scroll_by(yaml_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y })
                     }
-                    crate::helm::Effect::Editor(effect) => match &helm.ask {
-                        Some(crate::helm::Ask::Upgrade { values, .. }) => values.task(effect),
-                        _ => Task::none(),
+                    crate::helm::Effect::Editor(effect) => match &helm.plan {
+                        Some(plan) => plan.values.task(effect),
+                        None => Task::none(),
                     },
-                    crate::helm::Effect::Run(action, label) => {
-                        let (Some(binary), Some(target)) =
-                            (helm.helm.clone(), helm.cli_target(&kubeconfig, &tab.context))
-                        else {
-                            return Task::none();
-                        };
+                    crate::helm::Effect::Run(action, target, label) => {
+                        let Some(binary) = helm.helm.clone() else { return Task::none() };
                         let gate = tab.gate.clone();
                         Task::perform(
                             async move {
+                                use plancia_helm::cli::Action;
                                 let result = plancia_helm::cli::run(&binary, &action, &target, &gate).await;
-                                // The values of an upgrade were in a file of their own.
-                                if let plancia_helm::cli::Action::Upgrade { values, .. } = &action {
+                                // The values of an install or an upgrade were in a file of their own.
+                                if let Action::Upgrade { values, .. } | Action::Install { values, .. } = &action {
                                     let _ = std::fs::remove_file(values);
                                 }
                                 (label, result)
                             },
                             move |(label, result)| Message::Helm(id, crate::helm::Event::Ran(label, result)),
                         )
+                    }
+                    crate::helm::Effect::Jobs(jobs) => {
+                        let Some(binary) = helm.helm.clone() else { return Task::none() };
+                        Task::batch(jobs.into_iter().map(|job| {
+                            let binary = binary.clone();
+                            Task::perform(crate::helm::install::answer(binary, job), move |event| {
+                                Message::Helm(id, crate::helm::Event::Plan(event))
+                            })
+                        }))
                     }
                 }
             }

@@ -4692,7 +4692,9 @@ fn helm_releases_are_read_inspected_and_compared_without_helm() {
     app.tabs[0].helm.as_mut().unwrap().helm = None;
     shows(
         &app,
-        &["The helm command is not installed: releases can be read, not rolled back, upgraded or uninstalled."],
+        &[
+            "The helm command is not installed: releases can be read, not installed, rolled back, upgraded or uninstalled.",
+        ],
     );
     send(&mut app, Event::Rollback(1));
     send(&mut app, Event::Confirm);
@@ -4712,7 +4714,10 @@ fn helm_releases_are_read_inspected_and_compared_without_helm() {
     let now = app.now;
     let namespaces = app.tabs[0].browser.namespaces.clone();
     let effect = app.tabs[0].helm.as_mut().unwrap().update(Event::Confirm, &namespaces, &kubeconfig, "fake", now);
-    assert_eq!(effect, HelmEffect::Run(plancia_helm::cli::Action::Rollback(1), "Roll back".into()));
+    assert!(
+        matches!(&effect, HelmEffect::Run(plancia_helm::cli::Action::Rollback(1), target, label) if target.name == "web" && label == "Roll back"),
+        "{effect:?}"
+    );
     assert!(helm(&app).running);
     send(&mut app, Event::Ran("Roll back".into(), Ok("Rollback was a success! Happy Helming!".into())));
     assert!(!helm(&app).running);

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Helm charts can be installed from Plancia. **Install a chart**, in the
+  Helm section, opens a page in three steps. *Chart*: a chart of a
+  repository you added to Helm, found by searching them, with its
+  versions to pick from, or anything else `helm install` takes (an
+  `oci://` reference, a folder, an archive, a URL); the release's name
+  and namespace, which Helm can create; whether the chart's hooks run and
+  whether Helm waits until everything is ready. Repositories can be
+  added, removed and updated from the page. *Values*: an editor for
+  yours, beside the ones the chart comes with. *Preview*: what Helm would
+  make of it, rendered without touching the cluster, as the difference
+  between the values the chart would compute with and the ones it comes
+  with, the manifest, and the hooks with the moments they run at. The
+  command Helm will be given shows at the foot of the page; when Helm
+  refuses, what it said stays on the page.
+- Upgrading a release is the same page, in place of the old dialog, so an
+  upgrade can be previewed too: the computed values and the manifest are
+  set against the ones the release has now. The chart is still yours to
+  give each time.
+- A release lists its hooks in its Summary, with how the last run of each
+  ended.
+- A protected cluster asks a plain question before a chart is installed;
+  a read-only cluster has no install.
 - Every table sorts by a press on a column's header, as the lists of
   resources do: ascending, then descending, then back to its own order,
   with the same arrow in the header. New with this: Traffic paths, the

@@ -1,0 +1,551 @@
+//! Installing a chart and upgrading a release: one page of the Helm
+//! section, in three steps.
+//!
+//! *Chart* says what to install and where: a chart of a repository the
+//! user has added to Helm, found by searching them, or anything else
+//! `helm install` takes (an `oci://` reference, a folder, an archive, a
+//! URL), its version, the release's name and namespace, and whether the
+//! hooks run and Helm waits. *Values* is the editor of the values the
+//! user supplies, beside the ones the chart comes with. *Preview* is what
+//! Helm would make of it, rendered without touching the cluster: the
+//! computed values against the chart's own (for an upgrade, against the
+//! ones the release computes with now), the manifest, and the hooks.
+//!
+//! Everything Helm knows is asked of the `helm` command ([`Job`]); the
+//! page itself changes nothing until Install or Upgrade is pressed.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use iced::widget::text_editor;
+use plancia_helm::cli::{self, Action as CliAction, Found, Options, Repo, Target};
+use plancia_helm::{DiffLine, Release};
+use plancia_ui::code::CodeDoc;
+use plancia_ui::editor::{self, Editor};
+
+/// How many unchanged lines show around a change in the preview.
+const CONTEXT: usize = 3;
+
+/// What the page is for.
+#[derive(Debug, Clone)]
+pub enum What {
+    Install,
+    /// Upgrade this release: its newest revision.
+    Upgrade(Arc<Release>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Chart,
+    Values,
+    Preview,
+}
+
+/// What of the preview shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Values,
+    Manifest,
+    Hooks,
+}
+
+/// What Helm would make of the page as it was when the preview was asked.
+#[derive(Debug)]
+pub struct Preview {
+    pub release: Release,
+    /// The computed values, against the chart's own or, for an upgrade,
+    /// against the ones the release computes with now.
+    pub values: Vec<DiffLine>,
+    /// For an upgrade: the manifest against the release's.
+    pub changes: Vec<DiffLine>,
+    /// The rendered manifest.
+    pub manifest: CodeDoc,
+    /// The page changed since.
+    pub stale: bool,
+}
+
+/// Something to ask of the `helm` command. None of these changes a
+/// cluster; adding, removing and updating repositories change the user's
+/// own Helm configuration, as the same commands in a terminal would.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Job {
+    Repos,
+    Search(String),
+    Versions(String),
+    AddRepo(String, String),
+    RemoveRepo(String),
+    UpdateRepos,
+    /// The values a chart comes with: the chart and its version.
+    Defaults(String, String),
+    /// Render without installing. The number says which state of the
+    /// page was asked about.
+    Preview(u64, CliAction, Target),
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Step(Step),
+    Chart(String),
+    /// Enter in the chart field: read its versions, if it is of a
+    /// repository.
+    ChartGiven,
+    Version(String),
+    Name(String),
+    Namespace(String),
+    RunHooks(bool),
+    Wait(bool),
+    CreateNamespace(bool),
+    Values(editor::Event),
+    Search(String),
+    Found(String, Result<Vec<Found>, String>),
+    /// A chart of the search was pressed.
+    Pick(usize),
+    Versions(String, Result<Vec<String>, String>),
+    Repos(Result<Vec<Repo>, String>),
+    /// Open or close the form that adds a repository.
+    RepoForm(bool),
+    RepoName(String),
+    RepoUrl(String),
+    AddRepo,
+    RemoveRepo(String),
+    UpdateRepos,
+    RepoDone(Result<String, String>),
+    /// Show the values the chart comes with, or the user's.
+    Theirs(bool),
+    Defaults(String, String, Result<String, String>),
+    Preview,
+    Previewed(u64, Result<Box<Release>, String>),
+    Shown(Shown),
+    Code(text_editor::Action),
+    Fold(usize),
+    Scrolled(f32),
+    Wheel(f32),
+    Copy(String),
+    /// Install, or upgrade.
+    Run,
+    /// Leave the page.
+    Back,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    None,
+    Copy(String),
+    Scroll(f32),
+    Editor(editor::Effect),
+    Jobs(Vec<Job>),
+    /// Install or upgrade, with these values.
+    Run,
+    Close,
+}
+
+#[derive(Debug)]
+pub struct Plan {
+    pub what: What,
+    pub step: Step,
+    /// The chart as `helm install` takes it.
+    pub chart: String,
+    pub version: String,
+    pub name: String,
+    pub namespace: String,
+    pub options: Options,
+    pub values: Box<Editor>,
+    /// The repositories the user has added to Helm; `None` while read.
+    pub repos: Option<Result<Vec<Repo>, String>>,
+    /// The name and the address of a repository being added.
+    pub repo_form: Option<(String, String)>,
+    /// A repository is being added, removed, or all are being updated.
+    pub repo_busy: bool,
+    /// What Helm said about that.
+    pub repo_said: Option<Result<String, String>>,
+    pub search: String,
+    pub found: Option<Result<Vec<Found>, String>>,
+    /// Every version of the chart, when it is of a repository, and the
+    /// chart they are of.
+    pub versions: Vec<String>,
+    versions_of: String,
+    /// The values step shows the chart's own values, not the editor.
+    pub theirs: bool,
+    /// The chart's own values, and the chart and version they are of.
+    pub defaults: Option<Result<CodeDoc, String>>,
+    defaults_of: (String, String),
+    pub preview: Option<Result<Box<Preview>, String>>,
+    pub previewing: bool,
+    pub shown: Shown,
+    pub offset: f32,
+    /// What Helm said when the install or the upgrade failed.
+    pub failure: Option<String>,
+    /// Counts the changes to what a preview depends on.
+    serial: u64,
+}
+
+impl Plan {
+    /// The page for a new release, in `namespace` unless the user says
+    /// otherwise, and what to ask Helm first.
+    pub fn install(namespace: &str) -> (Self, Vec<Job>) {
+        let plan = Self::new(What::Install, String::new(), String::new(), String::new(), namespace.to_string(), "");
+        (plan, vec![Job::Repos, Job::Search(String::new())])
+    }
+
+    /// The page that upgrades `release`. Helm does not record where a
+    /// chart came from, so the chart's name is only a start: the
+    /// reference is the user's to give, each time.
+    pub fn upgrade(release: Arc<Release>) -> (Self, Vec<Job>) {
+        let values = plancia_helm::to_yaml(&release.values);
+        let (chart, version) = (release.chart.clone(), release.chart_version.clone());
+        let (name, namespace) = (release.name.clone(), release.namespace.clone());
+        let mut plan = Self::new(What::Upgrade(release), chart.clone(), version, name, namespace, &values);
+        plan.search = chart.clone();
+        (plan, vec![Job::Repos, Job::Search(chart)])
+    }
+
+    fn new(what: What, chart: String, version: String, name: String, namespace: String, values: &str) -> Self {
+        Self {
+            what,
+            step: Step::Chart,
+            chart,
+            version,
+            name,
+            namespace,
+            options: Options::default(),
+            values: Box::new(Editor::with_assist(values, crate::assist::Yaml::plain())),
+            repos: None,
+            repo_form: None,
+            repo_busy: false,
+            repo_said: None,
+            search: String::new(),
+            found: None,
+            versions: Vec::new(),
+            versions_of: String::new(),
+            theirs: false,
+            defaults: None,
+            defaults_of: Default::default(),
+            preview: None,
+            previewing: false,
+            shown: Shown::Values,
+            offset: 0.0,
+            failure: None,
+            serial: 0,
+        }
+    }
+
+    pub fn is_install(&self) -> bool {
+        matches!(self.what, What::Install)
+    }
+
+    /// The verb of the page: "Install" or "Upgrade".
+    pub fn verb(&self) -> &'static str {
+        if self.is_install() { "Install" } else { "Upgrade" }
+    }
+
+    /// The versions of the chart as it is written now, if they are known.
+    pub fn versions(&self) -> &[String] {
+        if self.versions_of == self.chart.trim() { &self.versions } else { &[] }
+    }
+
+    /// Why the page cannot be run or previewed yet, in a sentence.
+    pub fn problem(&self) -> Option<String> {
+        if self.chart.trim().is_empty() {
+            return Some("Give the chart to install.".to_string());
+        }
+        if let Some(problem) = cli::name_problem(self.name.trim()) {
+            return Some(problem.to_string());
+        }
+        if self.namespace.trim().is_empty() {
+            return Some("Give the namespace of the release.".to_string());
+        }
+        self.values.has_errors().then(|| "The values are not valid YAML.".to_string())
+    }
+
+    /// The release the page is about, as the `helm` command addresses it.
+    pub fn target(&self, kubeconfig: &Path, context: &str) -> Target {
+        Target {
+            name: self.name.trim().to_string(),
+            namespace: self.namespace.trim().to_string(),
+            kubeconfig: kubeconfig.to_path_buf(),
+            context: context.to_string(),
+        }
+    }
+
+    /// The command of the page, with its values in the file at `values`.
+    pub fn action(&self, values: PathBuf) -> CliAction {
+        let (chart, version, options) = (self.chart.trim().to_string(), self.version.trim().to_string(), self.options);
+        match self.what {
+            What::Install => CliAction::Install { chart, version, values, options },
+            What::Upgrade(_) => CliAction::Upgrade { chart, version, values, options },
+        }
+    }
+
+    /// The command as the foot of the page shows it.
+    pub fn command(&self, kubeconfig: &Path, context: &str) -> String {
+        cli::shown_line(&self.action(PathBuf::from("values")), &self.target(kubeconfig, context))
+    }
+
+    /// What a preview depends on changed.
+    fn touched(&mut self) {
+        self.serial += 1;
+        self.failure = None;
+        if let Some(Ok(preview)) = &mut self.preview {
+            preview.stale = true;
+        }
+    }
+
+    /// Read the chart's own values when they are wanted and not the ones
+    /// of the chart as it is written now.
+    fn want_defaults(&mut self) -> Vec<Job> {
+        let wanted = (self.chart.trim().to_string(), self.version.trim().to_string());
+        if wanted.0.is_empty() || (self.defaults.is_some() && self.defaults_of == wanted) {
+            return Vec::new();
+        }
+        self.defaults = None;
+        self.defaults_of = wanted.clone();
+        vec![Job::Defaults(wanted.0, wanted.1)]
+    }
+
+    /// Ask for the versions of the chart, if it is of a repository and
+    /// they are not known.
+    fn want_versions(&mut self) -> Vec<Job> {
+        let chart = self.chart.trim().to_string();
+        if !cli::in_repository(&chart) || self.versions_of == chart {
+            return Vec::new();
+        }
+        vec![Job::Versions(chart)]
+    }
+
+    /// Ask Helm to render the page as it is. `values` is the file the
+    /// values were written to.
+    pub fn preview_job(&mut self, values: PathBuf, kubeconfig: &Path, context: &str) -> Job {
+        self.previewing = true;
+        self.step = Step::Preview;
+        Job::Preview(self.serial, self.action(values), self.target(kubeconfig, context))
+    }
+
+    pub fn update(&mut self, event: Event) -> Effect {
+        match event {
+            Event::Step(step) => {
+                self.step = step;
+                self.offset = 0.0;
+                if step == Step::Values && self.theirs {
+                    return Effect::Jobs(self.want_defaults());
+                }
+            }
+            Event::Chart(chart) => {
+                self.chart = chart;
+                self.touched();
+            }
+            Event::ChartGiven => return Effect::Jobs(self.want_versions()),
+            Event::Version(version) => {
+                self.version = version;
+                self.touched();
+            }
+            Event::Name(name) => {
+                if self.is_install() {
+                    self.name = name;
+                    self.touched();
+                }
+            }
+            Event::Namespace(namespace) => {
+                if self.is_install() {
+                    self.namespace = namespace;
+                    self.touched();
+                }
+            }
+            Event::RunHooks(run) => {
+                self.options.no_hooks = !run;
+                self.touched();
+            }
+            Event::Wait(wait) => self.options.wait = wait,
+            Event::CreateNamespace(create) => self.options.create_namespace = create,
+            Event::Values(event) => {
+                let outcome = self.values.update(event);
+                if outcome.edited {
+                    self.touched();
+                }
+                if outcome.save {
+                    return Effect::Run;
+                }
+                return Effect::Editor(outcome.effect);
+            }
+            Event::Search(text) => {
+                self.search = text;
+                return Effect::Jobs(vec![Job::Search(self.search.clone())]);
+            }
+            Event::Found(text, found) => {
+                // An answer to an older search is not shown.
+                if text == self.search {
+                    self.found = Some(found);
+                }
+            }
+            Event::Pick(at) => {
+                let Some(Ok(found)) = &self.found else { return Effect::None };
+                let Some(found) = found.get(at) else { return Effect::None };
+                self.chart = found.name.clone();
+                self.version = found.version.clone();
+                if self.is_install() && self.name.trim().is_empty() {
+                    self.name = found.name.rsplit('/').next().unwrap_or_default().to_string();
+                }
+                self.touched();
+                return Effect::Jobs(self.want_versions());
+            }
+            Event::Versions(chart, versions) => {
+                if let Ok(versions) = versions {
+                    self.versions = versions;
+                    self.versions_of = chart;
+                }
+            }
+            Event::Repos(repos) => self.repos = Some(repos),
+            Event::RepoForm(open) => {
+                self.repo_form = open.then(Default::default);
+                self.repo_said = None;
+            }
+            Event::RepoName(name) => {
+                if let Some(form) = &mut self.repo_form {
+                    form.0 = name;
+                }
+            }
+            Event::RepoUrl(url) => {
+                if let Some(form) = &mut self.repo_form {
+                    form.1 = url;
+                }
+            }
+            Event::AddRepo => {
+                let Some((name, url)) = &self.repo_form else { return Effect::None };
+                if name.trim().is_empty() || url.trim().is_empty() || self.repo_busy {
+                    return Effect::None;
+                }
+                self.repo_busy = true;
+                return Effect::Jobs(vec![Job::AddRepo(name.trim().to_string(), url.trim().to_string())]);
+            }
+            Event::RemoveRepo(name) => {
+                if !self.repo_busy {
+                    self.repo_busy = true;
+                    return Effect::Jobs(vec![Job::RemoveRepo(name)]);
+                }
+            }
+            Event::UpdateRepos => {
+                if !self.repo_busy {
+                    self.repo_busy = true;
+                    return Effect::Jobs(vec![Job::UpdateRepos]);
+                }
+            }
+            Event::RepoDone(said) => {
+                self.repo_busy = false;
+                if said.is_ok() {
+                    self.repo_form = None;
+                }
+                // What Helm prints at length is a line here.
+                self.repo_said = Some(match said {
+                    Ok(said) => Ok(said.lines().last().unwrap_or_default().to_string()),
+                    Err(said) => Err(said),
+                });
+                // The versions may be others now.
+                self.versions_of.clear();
+                let mut jobs = vec![Job::Repos, Job::Search(self.search.clone())];
+                jobs.extend(self.want_versions());
+                return Effect::Jobs(jobs);
+            }
+            Event::Theirs(theirs) => {
+                self.theirs = theirs;
+                self.offset = 0.0;
+                if theirs {
+                    return Effect::Jobs(self.want_defaults());
+                }
+            }
+            Event::Defaults(chart, version, read) => {
+                if self.defaults_of == (chart, version) {
+                    self.defaults = Some(read.map(|text| {
+                        let mut doc = CodeDoc::default();
+                        doc.set_source(&text);
+                        doc
+                    }));
+                }
+            }
+            // The values go to a file first: the section does that.
+            Event::Preview | Event::Run => {}
+            Event::Previewed(serial, rendered) => {
+                self.previewing = false;
+                let stale = serial != self.serial;
+                self.preview = Some(rendered.map(|release| Box::new(self.previewed(*release, stale))));
+            }
+            Event::Shown(shown) => {
+                self.shown = shown;
+                self.offset = 0.0;
+            }
+            Event::Code(action) => {
+                if let Some(pixels) = plancia_ui::code::scroll_delta(&action) {
+                    return Effect::Scroll(pixels);
+                }
+                if let Some(doc) = self.doc() {
+                    doc.perform(action);
+                }
+            }
+            Event::Fold(line) => {
+                if let Some(doc) = self.doc() {
+                    doc.toggle(line);
+                }
+            }
+            Event::Scrolled(offset) => self.offset = offset,
+            Event::Wheel(pixels) => return Effect::Scroll(pixels),
+            Event::Copy(text) => return Effect::Copy(text),
+            Event::Back => return Effect::Close,
+        }
+        Effect::None
+    }
+
+    /// The read-only code that shows: the chart's values, or the
+    /// manifest of the preview.
+    fn doc(&mut self) -> Option<&mut CodeDoc> {
+        match self.step {
+            Step::Values => self.defaults.as_mut()?.as_mut().ok(),
+            Step::Preview => self.preview.as_mut()?.as_mut().ok().map(|preview| &mut preview.manifest),
+            Step::Chart => None,
+        }
+    }
+
+    /// What Helm rendered, set against what there is: the chart's own
+    /// values for an install, the release as it is for an upgrade.
+    fn previewed(&self, release: Release, stale: bool) -> Preview {
+        let computed = plancia_helm::to_yaml(&plancia_helm::merged(&release.defaults, &release.values));
+        let (before, changes) = match &self.what {
+            What::Install => (plancia_helm::to_yaml(&release.defaults), Vec::new()),
+            What::Upgrade(current) => (
+                plancia_helm::to_yaml(&plancia_helm::merged(&current.defaults, &current.values)),
+                plancia_helm::diff(&current.manifest, &release.manifest, CONTEXT),
+            ),
+        };
+        let mut manifest = CodeDoc::default();
+        manifest.set_source(&release.manifest);
+        Preview { values: plancia_helm::diff(&before, &computed, CONTEXT), changes, manifest, release, stale }
+    }
+}
+
+/// Ask `helm` one thing for the page, and say what it answered as the
+/// event the page hears.
+pub async fn answer(helm: PathBuf, job: Job) -> Event {
+    match job {
+        Job::Repos => Event::Repos(cli::repos(&helm).await),
+        Job::Search(text) => {
+            let found = cli::search(&helm, &text).await;
+            Event::Found(text, found)
+        }
+        Job::Versions(chart) => {
+            let versions = cli::versions(&helm, &chart).await;
+            Event::Versions(chart, versions)
+        }
+        Job::AddRepo(name, url) => Event::RepoDone(cli::add_repo(&helm, &name, &url).await),
+        Job::RemoveRepo(name) => Event::RepoDone(cli::remove_repo(&helm, &name).await),
+        Job::UpdateRepos => Event::RepoDone(cli::update_repos(&helm).await),
+        Job::Defaults(chart, version) => {
+            let read = cli::show_values(&helm, &chart, &version).await;
+            Event::Defaults(chart, version, read)
+        }
+        Job::Preview(serial, action, target) => {
+            let rendered = cli::preview(&helm, &action, &target).await;
+            // The values were in a file of their own.
+            if let CliAction::Upgrade { values, .. } | CliAction::Install { values, .. } = &action {
+                let _ = std::fs::remove_file(values);
+            }
+            Event::Previewed(serial, rendered.map(Box::new))
+        }
+    }
+}

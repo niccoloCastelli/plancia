@@ -467,3 +467,240 @@ fn a_header_sorts_the_releases_and_the_resources_of_one() {
     send(&mut app, Event::SortResources(1));
     assert_eq!((live(&app).sort, short(&app)), (None, unsorted));
 }
+
+/// What `helm install --dry-run -o json` prints for the chart of the
+/// tests, with the values the user gave.
+fn rendered(theme: &str) -> Box<plancia_helm::Release> {
+    Box::new(plancia_helm::release_of(&json!({
+        "name": "web", "namespace": "shop", "version": 1,
+        "info": {"status": "pending-install", "description": "Dry run complete"},
+        "chart": {"metadata": {"name": "web", "version": "1.2.3", "appVersion": "4.5"},
+            "values": {"greeting": "hello", "site": {"theme": "light"}}},
+        "config": {"site": {"theme": theme}},
+        "manifest": format!("---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web-site\ndata:\n  theme: {theme}\n"),
+        "hooks": [{"name": "web-migrate", "kind": "Job", "events": ["pre-install", "pre-upgrade"], "weight": -5,
+            "delete_policies": ["before-hook-creation"], "manifest": "kind: Job\n"}],
+    })))
+}
+
+#[test]
+fn a_chart_is_found_previewed_and_installed_from_its_page() {
+    use plancia_helm::cli::{Action, Found, Repo};
+
+    use super::install::{Event as Page, Job, Shown, Step};
+    use super::{Ask, Effect};
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(cluster()));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Helm));
+    pump(&runtime, &mut app, id, "the releases", |app| helm(app).status == WatchStatus::Live && helm(app).len() == 1);
+    let kubeconfig = server.kubeconfig();
+    // The model is asked directly where the test reads what it would
+    // have `helm` do; nothing here starts the command.
+    let ask = |app: &mut App, event: Event| {
+        let (now, namespaces) = (app.now, app.tabs[0].browser.namespaces.clone());
+        app.tabs[0].helm.as_mut().unwrap().update(event, &namespaces, &kubeconfig, fake_apiserver::CONTEXT, now)
+    };
+    let page = |app: &mut App, event: Page| ask(app, Event::Plan(event));
+    fn plan(app: &App) -> &super::install::Plan {
+        helm(app).plan.as_ref().expect("the page is open")
+    }
+
+    // Without the helm command there is nothing to install with.
+    app.tabs[0].helm.as_mut().unwrap().helm = None;
+    shows(&app, &["Install a chart"]);
+    assert_eq!(ask(&mut app, Event::Install), Effect::None);
+    let _ = ask(&mut app, Event::Plan(Page::Back));
+    app.tabs[0].helm.as_mut().unwrap().helm = Some("/nonexistent/helm".into());
+
+    // The page opens on the Chart step and asks Helm what it has.
+    assert_eq!(ask(&mut app, Event::Install), Effect::Jobs(vec![Job::Repos, Job::Search(String::new())]));
+    shows(&app, &["Install a chart", "Reading the repositories...", "Searching...", "Give the chart to install."]);
+    let _ = page(&mut app, Page::Repos(Ok(Vec::new())));
+    let _ = page(&mut app, Page::Found(String::new(), Ok(Vec::new())));
+    shows(&app, &["No repositories to search."]);
+
+    // A repository is added, and its charts are found.
+    let _ = page(&mut app, Page::RepoForm(true));
+    assert_eq!(page(&mut app, Page::AddRepo), Effect::None, "a repository needs a name and an address");
+    let _ = page(&mut app, Page::RepoName("acme".into()));
+    let _ = page(&mut app, Page::RepoUrl(" https://charts.acme.io ".into()));
+    assert_eq!(
+        page(&mut app, Page::AddRepo),
+        Effect::Jobs(vec![Job::AddRepo("acme".into(), "https://charts.acme.io".into())])
+    );
+    assert_eq!(
+        page(&mut app, Page::RepoDone(Ok("\"acme\" has been added to your repositories".into()))),
+        Effect::Jobs(vec![Job::Repos, Job::Search(String::new())])
+    );
+    let _ = page(&mut app, Page::Repos(Ok(vec![Repo { name: "acme".into(), url: "https://charts.acme.io".into() }])));
+    let found = |name: &str, version: &str| Found {
+        name: name.into(),
+        version: version.into(),
+        app_version: "4.5".into(),
+        description: format!("The chart of {name}"),
+    };
+    assert_eq!(page(&mut app, Page::Search("we".into())), Effect::Jobs(vec![Job::Search("we".into())]));
+    // The answer to an older search is not shown.
+    let _ = page(&mut app, Page::Found(String::new(), Ok(vec![found("acme/old", "0.1.0")])));
+    assert!(plan(&app).found.as_ref().is_some_and(|found| found.as_ref().is_ok_and(Vec::is_empty)));
+    let _ = page(&mut app, Page::Found("we".into(), Ok(vec![found("acme/web", "1.2.3"), found("acme/wex", "2.0.0")])));
+    shows(
+        &app,
+        &[
+            "acme",
+            "https://charts.acme.io",
+            "acme/web",
+            "The chart of acme/wex",
+            "\"acme\" has been added to your repositories",
+        ],
+    );
+
+    // A press on a chart gives it, its newest version and a name.
+    assert_eq!(page(&mut app, Page::Pick(0)), Effect::Jobs(vec![Job::Versions("acme/web".into())]));
+    let _ = page(&mut app, Page::Versions("acme/web".into(), Ok(vec!["1.2.3".into(), "1.2.0".into()])));
+    assert_eq!(
+        (plan(&app).chart.as_str(), plan(&app).version.as_str(), plan(&app).name.as_str()),
+        ("acme/web", "1.2.3", "web")
+    );
+    assert_eq!(plan(&app).versions(), ["1.2.3", "1.2.0"]);
+    // In the first of the chosen namespaces, or `default`.
+    assert_eq!(plan(&app).namespace, "default");
+    let _ = page(&mut app, Page::Namespace("shop".into()));
+    let _ = page(&mut app, Page::Name("Web".into()));
+    shows(&app, &["A release name has only lower-case letters, digits, - and ."]);
+    assert_eq!(page(&mut app, Page::Run), Effect::None, "a page with a problem is not run");
+    let _ = page(&mut app, Page::Name("web".into()));
+    let place = format!("--namespace shop --kube-context fake --kubeconfig {}", kubeconfig.display());
+    assert_eq!(
+        plan(&app).command(&kubeconfig, "fake"),
+        format!("helm install web acme/web --version 1.2.3 --values '<the values>' {place}")
+    );
+    picture(&app, "helm-install-chart");
+
+    // The values, and the chart's own beside them.
+    let _ = page(&mut app, Page::Step(Step::Values));
+    assert_eq!(
+        page(&mut app, Page::Theirs(true)),
+        Effect::Jobs(vec![Job::Defaults("acme/web".into(), "1.2.3".into())])
+    );
+    shows(&app, &["Reading the chart's values."]);
+    let _ =
+        page(&mut app, Page::Defaults("acme/web".into(), "1.2.3".into(), Ok("# The words.\ngreeting: hello\n".into())));
+    shows(&app, &["The values the chart comes with. Yours override them key by key."]);
+    assert_eq!(page(&mut app, Page::Theirs(true)), Effect::None, "they are read once");
+    let _ = page(&mut app, Page::Theirs(false));
+
+    // A preview writes the values to a file for Helm and shows what it rendered.
+    let Effect::Jobs(jobs) = page(&mut app, Page::Preview) else { panic!("a preview is asked of helm") };
+    let [Job::Preview(serial, Action::Install { chart, values, .. }, target)] = jobs.as_slice() else {
+        panic!("one preview: {jobs:?}")
+    };
+    assert_eq!((chart.as_str(), target.name.as_str(), target.namespace.as_str()), ("acme/web", "web", "shop"));
+    assert!(values.is_file(), "the values are in a file");
+    std::fs::remove_file(values).unwrap();
+    assert!(plan(&app).previewing && plan(&app).step == Step::Preview);
+    shows(&app, &["Helm is rendering the chart."]);
+    let _ = page(&mut app, Page::Previewed(*serial, Ok(rendered("dark"))));
+    shows(
+        &app,
+        &[
+            "web 1.2.3",
+            "1 hook",
+            "The values the chart would compute with, against the ones it comes with.",
+            "  theme: light",
+            "  theme: dark",
+        ],
+    );
+    picture(&app, "helm-install-preview");
+    let _ = page(&mut app, Page::Shown(Shown::Hooks));
+    shows(
+        &app,
+        &["web-migrate", "Job", "Runs at pre-install, pre-upgrade, weight -5. Deleted on before-hook-creation"],
+    );
+    let _ = page(&mut app, Page::RunHooks(false));
+    shows(
+        &app,
+        &[
+            "Hooks are turned off in the Chart step: none of these would run.",
+            "The chart, the release or the values changed since this preview.",
+        ],
+    );
+    let _ = page(&mut app, Page::RunHooks(true));
+    let _ = page(&mut app, Page::Previewed(serial + 2, Err("chart \"web\" not found".into())));
+    shows(&app, &["The chart could not be rendered. Helm said: chart \"web\" not found"]);
+
+    // Install runs the command; a failure stays on the page, in Helm's words.
+    let Effect::Run(Action::Install { values, .. }, target, label) = page(&mut app, Page::Run) else {
+        panic!("helm is run")
+    };
+    std::fs::remove_file(values).unwrap();
+    assert_eq!((target.name.as_str(), label.as_str()), ("web", "Install"));
+    assert!(helm(&app).running);
+    assert_eq!(page(&mut app, Page::Run), Effect::None, "not twice at once");
+    let _ = ask(&mut app, Event::Ran("Install".into(), Err("INSTALLATION FAILED: cannot reuse a name".into())));
+    assert!(!helm(&app).running && helm(&app).toasts.is_empty());
+    shows(&app, &["Install failed. Helm said: INSTALLATION FAILED: cannot reuse a name"]);
+    // Done, the page closes on the releases, and the new one opens when it is listed.
+    let Effect::Run(Action::Install { values, .. }, ..) = page(&mut app, Page::Run) else { panic!("helm is run") };
+    std::fs::remove_file(values).unwrap();
+    let _ = ask(&mut app, Event::Ran("Install".into(), Ok("NAME: web\nSTATUS: deployed".into())));
+    assert!(helm(&app).plan.is_none());
+    shows(&app, &["Releases", "NAME: web"]);
+
+    // A protected cluster asks a plain question before it installs.
+    app.tabs[0].helm.as_mut().unwrap().protect.name = Some("fake".into());
+    let _ = ask(&mut app, Event::Install);
+    for event in [Page::Chart("oci://ghcr.io/acme/web".into()), Page::Name("web2".into())] {
+        let _ = page(&mut app, event);
+    }
+    assert_eq!(page(&mut app, Page::Run), Effect::None);
+    let Some(Ask::Deploy(question)) = &helm(&app).ask else { panic!("a question") };
+    assert_eq!(question.title, "Install web2?");
+    assert!(!helm(&app).guarded() && !helm(&app).running, "the name of the cluster is not wanted");
+    let Effect::Run(Action::Install { chart, values, .. }, ..) = ask(&mut app, Event::Confirm) else {
+        panic!("helm is run after the question")
+    };
+    std::fs::remove_file(values).unwrap();
+    assert_eq!(chart, "oci://ghcr.io/acme/web");
+    let _ = ask(&mut app, Event::Ran("Install".into(), Ok(String::new())));
+
+    // A read-only cluster has no install page.
+    let model = app.tabs[0].helm.as_mut().unwrap();
+    (model.protect.name, model.protect.read_only) = (None, true);
+    assert_eq!(ask(&mut app, Event::Install), Effect::None);
+    assert!(helm(&app).plan.is_none());
+    app.tabs[0].helm.as_mut().unwrap().protect.read_only = false;
+
+    // An upgrade is the same page on a release: its name and namespace
+    // are fixed, the chart is the user's to give, and the preview is
+    // set against the release as it is.
+    // The install above opened the side panel on the release of its name.
+    assert!(helm(&app).detail.as_ref().is_some_and(|detail| detail.name == "web" && detail.release.is_some()));
+    assert_eq!(ask(&mut app, Event::Upgrade), Effect::Jobs(vec![Job::Repos, Job::Search("nginx".into())]));
+    shows(
+        &app,
+        &[
+            "Upgrade web",
+            "nginx 15.1.0, revision 1",
+            "Helm does not record where a chart came from: give the chart as helm upgrade takes it.",
+        ],
+    );
+    let _ = page(&mut app, Page::Name("other".into()));
+    assert_eq!((plan(&app).name.as_str(), plan(&app).namespace.as_str()), ("web", "shop"));
+    let _ = page(&mut app, Page::Chart("acme/web".into()));
+    let Effect::Jobs(jobs) = page(&mut app, Page::Preview) else { panic!("a preview") };
+    let [Job::Preview(serial, Action::Upgrade { values, .. }, _)] = jobs.as_slice() else { panic!("{jobs:?}") };
+    std::fs::remove_file(values).unwrap();
+    let _ = page(&mut app, Page::Previewed(*serial, Ok(rendered("dark"))));
+    shows(&app, &["The values the chart would compute with, against the ones the release computes with now."]);
+    let _ = page(&mut app, Page::Shown(Shown::Manifest));
+    shows(&app, &["What would change in the manifest of the release.", "  name: web-site"]);
+    let Effect::Run(Action::Upgrade { values, .. }, _, label) = page(&mut app, Page::Run) else {
+        panic!("helm is run")
+    };
+    std::fs::remove_file(values).unwrap();
+    assert_eq!(label, "Upgrade");
+    let _ = ask(&mut app, Event::Ran("Upgrade".into(), Ok("Release \"web\" has been upgraded.".into())));
+    assert!(helm(&app).plan.is_none());
+}

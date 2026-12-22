@@ -51,6 +51,11 @@ impl App {
             return container(self.page_header(tab, "Helm").push(widget::muted(t, said))).padding(SPACE_5).into();
         };
         let page: Element<'a, Message> = match &helm.detail {
+            // Installing a chart or upgrading a release takes the page.
+            _ if helm.plan.is_some() => match &helm.plan {
+                Some(plan) => self.helm_plan_page(tab, helm, plan),
+                None => Space::new().into(),
+            },
             Some(panel) => responsive(move |page| {
                 let (width, pushes) = panel_layout(&self.drawer, page.width);
                 let drawer = drawer::layer(
@@ -99,6 +104,7 @@ impl App {
                 text(count).size(MONO).font(font::MONO).color(t.color(T::TextMuted)),
                 Space::new().width(Length::Fill),
                 container(search).width(260),
+                self.helm_install_button(id, helm, panel.is_some()),
             ]
             .spacing(SPACE_3)
             .align_y(Alignment::Center),
@@ -107,8 +113,8 @@ impl App {
         ];
         let mut area = self.page_header_problem(tab).push(header).spacing(SPACE_3);
         if helm.helm.is_none() {
-            let said =
-                "The helm command is not installed: releases can be read, not rolled back, upgraded or uninstalled.";
+            let said = "The helm command is not installed: releases can be read, not installed, rolled back, upgraded or \
+                 uninstalled.";
             area = area.push(widget::banner(t, Banner::Info, said, None));
         }
         if let WatchStatus::Failed(error) = &helm.status {
@@ -169,6 +175,29 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
+    }
+
+    /// The button that opens the page that installs a chart. It needs
+    /// the helm command and a cluster that may be changed, and says so.
+    /// Beside an open side panel it is its icon alone (`narrow`).
+    fn helm_install_button<'a>(&'a self, id: TabId, helm: &'a Helm, narrow: bool) -> Element<'a, Message> {
+        let t = self.theme();
+        let why = if helm.helm.is_none() {
+            Some("Installing a chart needs the helm command.")
+        } else if helm.protect.read_only {
+            Some(crate::protect::READ_ONLY)
+        } else {
+            None
+        };
+        let press = why.is_none().then(|| Message::Helm(id, Event::Install));
+        if narrow {
+            return widget::icon_button(t, Icon::Plus, why.unwrap_or("Install a chart"), press);
+        }
+        let install = widget::labelled_button(t, Some(Icon::Plus), "Install a chart", Btn::Primary, press);
+        match why {
+            Some(why) => plancia_ui::tip::tip(t, install, why),
+            None => install,
+        }
     }
 
     /// The error of a failed connection with a way to retry, or nothing.
@@ -311,6 +340,9 @@ impl App {
         if helm.helm.is_none() {
             sections.push(widget::muted(t, "Install the helm command to roll back, upgrade or uninstall."));
         }
+        if !release.hooks.is_empty() {
+            sections.push(detail::section(t, "Hooks", self.hooks_list(&release.hooks, false, true)));
+        }
         if !release.notes.trim().is_empty() {
             let notes = text(release.notes.trim().to_string()).size(MONO).font(font::MONO).color(t.color(T::Text));
             sections.push(detail::section(t, "Notes", notes));
@@ -388,7 +420,7 @@ impl App {
 
     /// The lines of a comparison: removed lines after a minus on the soft
     /// danger ground, added ones after a plus on the soft success ground.
-    fn diff_view<'a>(&'a self, lines: &'a [DiffLine]) -> Element<'a, Message> {
+    pub(crate) fn diff_view<'a>(&'a self, lines: &'a [DiffLine]) -> Element<'a, Message> {
         let t = self.theme();
         if lines.is_empty() {
             return widget::muted(t, "No difference.");
@@ -517,59 +549,13 @@ impl App {
                 send(Event::Confirm),
                 self.typed_name(tab),
             ),
-            Ask::Upgrade { chart, version, values } => {
-                let field = |placeholder: &str, value: &str, on_input: fn(String) -> Event| {
-                    iced::widget::text_input(placeholder, value)
-                        .size(UI)
-                        .padding(Padding::from([5.0, SPACE_2]))
-                        .style(style::text_field(t))
-                        .on_input(move |value| send(on_input(value)))
-                };
-                let labelled = |label: &'static str, control: Element<'a, Message>| {
-                    row![text(label).size(UI).color(t.color(T::TextSecondary)).width(96), control]
-                        .spacing(SPACE_3)
-                        .align_y(Alignment::Center)
-                };
-                let editor =
-                    container(plancia_ui::editor::view(t, values, move |event| send(Event::UpgradeValues(event))))
-                        .height(260);
-                let ready = !chart.trim().is_empty();
-                let body = column![
-                    labelled("Chart", field("repo/chart, oci://..., or a folder", chart, Event::UpgradeChart).into()),
-                    labelled("Version", field("the newest", version, Event::UpgradeVersion).width(160).into()),
-                    widget::muted(
-                        t,
-                        "Helm does not record where a chart came from: give the chart as helm upgrade takes it."
-                    ),
-                    text("Values").size(UI).color(t.color(T::TextSecondary)),
-                    editor,
-                    row![
-                        Space::new().width(Length::Fill),
-                        plancia_ui::chrome::dialog_button(
-                            t,
-                            "Cancel",
-                            Btn::Secondary,
-                            self.dialog_ring(0),
-                            Some(send(Event::Cancel))
-                        ),
-                        plancia_ui::chrome::dialog_button(
-                            t,
-                            "Upgrade",
-                            Btn::Primary,
-                            self.dialog_ring(1),
-                            ready.then(|| send(Event::Confirm))
-                        ),
-                    ]
-                    .spacing(SPACE_2),
-                ]
-                .spacing(SPACE_3);
-                let title = format!("Upgrade {}", tab.helm.as_ref()?.detail.as_ref().map_or("", |d| d.name.as_str()));
-                plancia_ui::chrome::modal(
-                    t,
-                    plancia_ui::chrome::dialog(t, title, 640.0, body, send(Event::Cancel)),
-                    send(Event::Cancel),
-                )
-            }
+            Ask::Deploy(ask) => plancia_ui::confirm::confirm(
+                t,
+                ask,
+                ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+                send(Event::Cancel),
+                send(Event::Confirm),
+            ),
         })
     }
 }

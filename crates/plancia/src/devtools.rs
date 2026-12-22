@@ -930,6 +930,82 @@ mod enabled {
                             if let Some(show) = show {
                                 steps = steps.chain(Task::done(Message::Helm(tab, crate::helm::Event::Show(show))));
                             }
+                            // `PLANCIA_HELM=install` opens the page that
+                            // installs a chart, `<row>:upgrade` the one
+                            // that upgrades that release. `PLANCIA_HELM_PLAN`
+                            // then fills it in, a step every 600 ms:
+                            // `chart=..,version=..,name=..,namespace=..,
+                            // search=..,pick=<n>,values=<yaml>,nohooks,create,
+                            // step=values|preview,theirs,preview,
+                            // shown=manifest|hooks,run`.
+                            let page = match (row, shown) {
+                                ("install", _) => Some(crate::helm::Event::Install),
+                                (_, "upgrade") => Some(crate::helm::Event::Upgrade),
+                                _ => None,
+                            };
+                            if let Some(page) = page {
+                                use crate::helm::install::{Event as Plan, Shown, Step};
+                                // The picture is taken after the last
+                                // step, and no sooner than `PLANCIA_WAIT`.
+                                let settle = |ms| {
+                                    Task::perform(
+                                        async move { tokio::time::sleep(Duration::from_millis(ms)).await },
+                                        |()| Message::Tick,
+                                    )
+                                };
+                                steps = match row {
+                                    "install" => open_section(tab, section).chain(settle(1500)),
+                                    _ => {
+                                        let select =
+                                            Message::Helm(tab, crate::helm::Event::Select(row.parse().unwrap_or(0)));
+                                        open_section(tab, section)
+                                            .chain(settle(1500))
+                                            .chain(Task::done(select))
+                                            .chain(settle(600))
+                                    }
+                                };
+                                let script = env("PLANCIA_HELM_PLAN").unwrap_or_default();
+                                let events = script.split(',').filter_map(|step| {
+                                    let (key, value) = step.split_once('=').unwrap_or((step, ""));
+                                    let value = value.to_string();
+                                    Some(match key {
+                                        "chart" => Plan::Chart(value),
+                                        "version" => Plan::Version(value),
+                                        "name" => Plan::Name(value),
+                                        "namespace" => Plan::Namespace(value),
+                                        "search" => Plan::Search(value),
+                                        "pick" => Plan::Pick(value.parse().unwrap_or(0)),
+                                        "values" => Plan::Values(plancia_ui::editor::Event::Action(
+                                            iced::widget::text_editor::Action::Edit(
+                                                iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(
+                                                    value.replace("\\n", "\n"),
+                                                )),
+                                            ),
+                                        )),
+                                        "nohooks" => Plan::RunHooks(false),
+                                        "create" => Plan::CreateNamespace(true),
+                                        "step" if value == "values" => Plan::Step(Step::Values),
+                                        "step" if value == "preview" => Plan::Step(Step::Preview),
+                                        "theirs" => Plan::Theirs(true),
+                                        "preview" => Plan::Preview,
+                                        "shown" if value == "manifest" => Plan::Shown(Shown::Manifest),
+                                        "shown" if value == "hooks" => Plan::Shown(Shown::Hooks),
+                                        "run" => Plan::Run,
+                                        _ => return None,
+                                    })
+                                });
+                                steps = steps.chain(Task::done(Message::Helm(tab, page)));
+                                for event in events {
+                                    let message = Message::Helm(tab, crate::helm::Event::Plan(event));
+                                    // The sleep starts when its turn comes,
+                                    // not when the chain is made.
+                                    steps = steps.chain(Task::perform(
+                                        async { tokio::time::sleep(Duration::from_millis(600)).await },
+                                        move |()| message.clone(),
+                                    ));
+                                }
+                                steps = steps.chain(later(wait(1500), Msg::Ready(tab)));
+                            }
                         }
                         // `PLANCIA_TRAFFIC=<step>,<step>` drives the Traffic
                         // paths view once the paths are read: a number
