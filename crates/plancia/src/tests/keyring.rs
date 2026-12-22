@@ -65,7 +65,7 @@ fn the_logins_of_an_older_version_move_into_the_keyring_at_startup() {
     assert_eq!((app.logins.clone(), app.logins_place.clone()), (old.clone(), Place::Keyring));
     assert!(!file.exists(), "the file is gone once the keyring holds its logins");
     assert_eq!(Logins::from_text(&keyring.text().unwrap()), Some(old.clone()));
-    shows(&app, &["In the system keyring, as \"Plancia logins\""]);
+    shows(&app, &["System keyring, as \"Plancia logins\""]);
     let said: Vec<_> = app.shell.toasts.shown().iter().map(|toast| toast.text.clone()).collect();
     assert_eq!(said, ["Moved 1 login from logins.toml into the keyring"]);
     assert_eq!(app.notice, None);
@@ -128,11 +128,7 @@ fn without_a_keyring_the_logins_file_is_used_and_settings_say_why() {
     ask_keyring(&runtime, &mut app);
     assert_eq!(app.logins_place, Place::File("it cannot be reached".into()));
     let _ = app.update(Message::ShowDialog(Some(Dialog::Settings)));
-    shows(
-        &app,
-        &["In logins.toml beside the settings file, readable by you alone and not encrypted. The system keyring \
-           is not used: it cannot be reached."],
-    );
+    shows(&app, &["logins.toml, not encrypted. No keyring: it cannot be reached"]);
     let _ = app.update(Message::ShowDialog(None));
 
     let source = app.catalog.get("alpha").unwrap().source.clone();
