@@ -753,10 +753,20 @@ On this computer it keeps, under `~/.config/plancia/`:
 | File or folder | What |
 |---|---|
 | `settings.toml` | The settings, with the highlights and the saved searches of logs, and for each cluster its saved port forwards, saved views and pins |
-| `logins.toml` | Logins for Prometheus at an address, readable by you alone, not encrypted |
+| `logins.toml` | Only where the system keyring cannot be used: logins for Prometheus at an address, readable by you alone, not encrypted |
 | `automations/` | Your automations |
 | `templates/` | The templates you saved in Create resource |
 | `runs/` | The records of the last 200 runs of automations |
+
+Logins (the password or token of a Prometheus at an address) are not in
+that folder: they are in the system keyring, as one entry named **Plancia
+logins**. That is the Secret Service on Linux (GNOME Keyring, KWallet,
+KeePassXC) and the Keychain on macOS. A `logins.toml` written by a version
+before this one is moved into the keyring the first time Plancia starts,
+and removed once the keyring holds what was in it. Where there is no
+keyring, or it stays locked, Plancia goes on using `logins.toml` as before;
+**Settings**, under Files, says where the logins are and why. Starting
+Plancia with `PLANCIA_KEYRING=off` keeps them in the file on purpose.
 
 The values of Secrets are never written there, nor to any log.
 
