@@ -14,10 +14,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use iced::widget::text_editor;
 use plancia_automation::batch::{self, State, Summary};
 use plancia_automation::history::{self, Record};
 use plancia_automation::library::{self, Entry, Scope};
-use plancia_automation::{Automation, Input, Plan, Target};
+use plancia_automation::{Automation, Input, ParamType, Plan, Target};
 use plancia_core::{CellValue, Level, sort};
 use plancia_ui::confirm::Confirm;
 use plancia_ui::table::Sort;
@@ -240,6 +241,9 @@ pub enum Ask {
         targets: Vec<Target>,
         /// The values asked for, with those of the first resource.
         inputs: Vec<Input>,
+        /// What is typed in the inputs that take several lines, by the
+        /// input's place in `inputs`.
+        areas: BTreeMap<usize, text_editor::Content>,
         /// The inputs left as offered. With several resources each gets
         /// its own default for these.
         offered: BTreeSet<String>,
@@ -313,6 +317,9 @@ pub enum Event {
     RunOn(String, Vec<Target>),
     /// A value typed or chosen in the question before a run.
     Input(usize, String),
+    /// Something done in an input of several lines: typed, selected,
+    /// pasted.
+    Area(usize, text_editor::Action),
     Cancel,
     Confirm,
     CopyYaml,
@@ -1026,7 +1033,8 @@ impl Automations {
         if automation.asks(&inputs) || targets.len() > 1 || self.protect.is_protected() {
             let preview = preview(&automation, target, &self.context, &inputs);
             let offered = inputs.iter().map(|input| input.param.name.clone()).collect();
-            self.ask = Some(Ask::Run { automation: Box::new(automation), targets, inputs, offered, preview });
+            let areas = areas(&inputs);
+            self.ask = Some(Ask::Run { automation: Box::new(automation), targets, inputs, areas, offered, preview });
             return Effect::None;
         }
         match automation.plan(target, &self.context, &BTreeMap::new()) {
@@ -1148,18 +1156,35 @@ impl Automations {
                 return self.begin(automation, targets, now);
             }
             Event::Input(index, value) => {
-                if let Some(Ask::Run { automation, targets, inputs, offered, preview: shown }) = &mut self.ask
+                if let Some(Ask::Run { automation, targets, inputs, areas, offered, preview: shown }) = &mut self.ask
                     && let Some(input) = inputs.get_mut(index)
                 {
+                    if let Some(area) = areas.get_mut(&index) {
+                        *area = text_editor::Content::with_text(&value);
+                    }
                     input.value = value;
                     // A value the user gave is the same for every resource.
                     offered.remove(&input.param.name);
                     *shown = preview(automation, targets.first(), &self.context, inputs);
                 }
             }
+            Event::Area(index, action) => {
+                if let Some(Ask::Run { automation, targets, inputs, areas, offered, preview: shown }) = &mut self.ask
+                    && let (Some(input), Some(area)) = (inputs.get_mut(index), areas.get_mut(&index))
+                {
+                    let edit = action.is_edit();
+                    area.perform(action);
+                    // Moving the caret or selecting changes no value.
+                    if edit {
+                        input.value = typed(area);
+                        offered.remove(&input.param.name);
+                        *shown = preview(automation, targets.first(), &self.context, inputs);
+                    }
+                }
+            }
             Event::Cancel => self.ask = None,
             Event::Confirm => match self.ask.take() {
-                Some(Ask::Run { automation, targets, inputs, offered, preview }) => {
+                Some(Ask::Run { automation, targets, inputs, areas, offered, preview }) => {
                     let values = inputs.iter().map(|input| (input.param.name.clone(), input.value.clone())).collect();
                     match automation.plan(targets.first(), &self.context, &values) {
                         Ok(_) if targets.len() > 1 => {
@@ -1167,7 +1192,7 @@ impl Automations {
                         }
                         Ok(plan) => return self.start(plan, now),
                         // The question stays, with what is wrong in it.
-                        Err(_) => self.ask = Some(Ask::Run { automation, targets, inputs, offered, preview }),
+                        Err(_) => self.ask = Some(Ask::Run { automation, targets, inputs, areas, offered, preview }),
                     }
                 }
                 Some(Ask::Delete { path, .. }) => match library::remove(&path) {
@@ -1294,6 +1319,25 @@ impl Automations {
 pub fn said(error: &str) -> String {
     let line = error.lines().next().unwrap_or_default().trim_end_matches('.');
     format!("{}.", plancia_ui::widget::sentence(line.to_string()))
+}
+
+/// A field of several lines for each input that takes them, holding the
+/// value offered.
+fn areas(inputs: &[Input]) -> BTreeMap<usize, text_editor::Content> {
+    let several = |(_, input): &(usize, &Input)| input.param.kind == ParamType::Text;
+    inputs
+        .iter()
+        .enumerate()
+        .filter(several)
+        .map(|(index, input)| (index, text_editor::Content::with_text(&input.value)))
+        .collect()
+}
+
+/// The text of a field of several lines, without the line end the field
+/// closes it with.
+fn typed(area: &text_editor::Content) -> String {
+    let text = area.text();
+    text.strip_suffix('\n').map(str::to_string).unwrap_or(text)
 }
 
 /// Where and what an automation would run with these answers.
@@ -1499,6 +1543,37 @@ command: [dump, \"{{ params.file }}\"]
         // A resource opens its own run.
         let _ = model.update(Event::Open(members[1].shown.clone()), 14);
         assert_eq!(model.past().map(|record| record.exit_code), Some(Some(3)));
+    }
+
+    #[test]
+    fn a_field_of_several_lines_gives_its_text_to_the_command() {
+        let (dir, mut model, _runs) = library();
+        let query = "name: Query\nmode: local\nparams: [{name: query, type: text, default: select 1}]\n\
+                     command: [psql, \"--command={{ params.query }}\"]\n";
+        std::fs::write(dir.path().join("automations/query.yaml"), query).unwrap();
+        let _ = model.update(Event::Reload, 10);
+        let _ = model.update(Event::RunOn("Query".into(), Vec::new()), 10);
+        let Some(Ask::Run { areas, .. }) = &model.ask else { panic!("it asks for the query") };
+        assert_eq!(areas.get(&0).map(typed).as_deref(), Some("select 1"), "the field holds what is offered");
+
+        // Typed at the end: a line end, then more.
+        let edit =
+            |text: &str| text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(text.to_string())));
+        let _ = model.update(Event::Area(0, text_editor::Action::Move(text_editor::Motion::DocumentEnd)), 10);
+        let Some(Ask::Run { offered, .. }) = &model.ask else { panic!() };
+        assert!(offered.contains("query"), "moving the caret changes no value");
+        let _ = model.update(Event::Area(0, edit(",\n  'it''s' as b;")), 10);
+        let Some(Ask::Run { inputs, preview, offered, .. }) = &model.ask else { panic!() };
+        assert_eq!(inputs[0].value, "select 1,\n  'it''s' as b;");
+        assert!(!offered.contains("query"));
+        assert!(preview.as_ref().is_ok_and(|(_, command)| command.contains("select 1,\n")), "{preview:?}");
+
+        // A value set whole is in the field too.
+        let _ = model.update(Event::Input(0, "select 2\nfrom t".into()), 10);
+        let Some(Ask::Run { areas, .. }) = &model.ask else { panic!() };
+        assert_eq!(areas.get(&0).map(typed).as_deref(), Some("select 2\nfrom t"));
+        let _ = model.update(Event::Confirm, 10);
+        assert_eq!(model.runs[0].plan.command, ["psql", "--command=select 2\nfrom t"]);
     }
 
     #[test]

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A parameter of an automation can take several lines: `type: text`. The
+  question before the run shows a field that grows with what is typed,
+  where Enter starts a new line, for a SQL query or a script. The text
+  reaches the command as one word, line ends included.
+
 ## 1.3.0
 
 - Opening a big Helm release no longer freezes the window. A release

@@ -42,8 +42,15 @@ A field that is not in this table is refused, with its name.
 ### Parameters
 
 Each entry of `params` has a `name` (letters, digits and `_`), and may have
-a `type` (`string`, the default, `number`, `boolean` or `choice`), a
-`description`, a `default`, and for a `choice` its `choices`.
+a `type` (`string`, the default, `text`, `number`, `boolean` or `choice`),
+a `description`, a `default`, and for a `choice` its `choices`.
+
+A `text` is a string of several lines, such as a query or a script: the
+question shows a field where Enter starts a new line, and the Run button
+runs. Give it a word of its own in a `command` written as a list, and it
+reaches the program as typed, with its line ends, quotes and `$`: no
+shell reads it. In a command written as one line `sh -c` reads it, so
+keep a `text` out of those.
 
 ### What a text can use
 
@@ -270,6 +277,31 @@ params:
     default: postgres
 command: ["psql", "-U", "postgres", "{{ params.database }}"]
 interactive: true
+```
+
+```yaml
+name: SQL query
+description: Run a query on the read-only service of the database
+mode: pod
+image: postgres:17
+namespace: shop
+params:
+  - name: query
+    type: text
+    description: The SQL to run
+  - name: database
+    default: shop
+command: [psql, --no-psqlrc, "--dbname={{ params.database }}", "--command={{ params.query }}"]
+pod:
+  env:
+    - name: PGHOST
+      value: db-ro
+    - name: PGUSER
+      valueFrom:
+        secretKeyRef: { name: db-credentials, key: username }
+    - name: PGPASSWORD
+      valueFrom:
+        secretKeyRef: { name: db-credentials, key: password }
 ```
 
 ```yaml

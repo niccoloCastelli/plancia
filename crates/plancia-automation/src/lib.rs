@@ -499,6 +499,8 @@ impl PodOptions {
 pub enum ParamType {
     #[default]
     String,
+    /// Text of several lines, such as a query or a script.
+    Text,
     Number,
     Boolean,
     /// One of `choices`.
@@ -1038,6 +1040,22 @@ interactive: true
     }
 
     #[test]
+    fn a_text_of_several_lines_is_one_word_of_the_command() {
+        let automation = Automation::parse(
+            "name: Query\nmode: pod\nimage: postgres:17\nparams: [{name: query, type: text}]\n\
+             command: [psql, \"--command={{ params.query }}\"]\n",
+        )
+        .unwrap();
+        assert_eq!(automation.params[0].kind, ParamType::Text);
+        let query = "select 'it''s; \"x\"' as a, -- a comment\n       $1 as b\nfrom t;";
+        let values = BTreeMap::from([("query".to_string(), query.to_string())]);
+        let plan = automation.plan(None, "lab", &values).unwrap();
+        assert_eq!(plan.command, ["psql".to_string(), format!("--command={query}")], "as typed, line ends too");
+        // Written and read again it is the same automation.
+        assert_eq!(Automation::parse(&automation.to_yaml()).unwrap(), automation);
+    }
+
+    #[test]
     fn defaults_come_from_the_resource_and_values_are_typed() {
         let automation = Automation::parse(
             r#"
@@ -1356,7 +1374,7 @@ command: ["dump", "{{ params.file }}", "{{ params.lines }}"]
         let page = include_str!("../../../docs/automations.md");
         let examples: Vec<&str> =
             page.split("```yaml\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
-        assert_eq!(examples.len(), 8);
+        assert_eq!(examples.len(), 9);
         for example in &examples {
             let automation = Automation::parse(example).unwrap_or_else(|error| panic!("{error}\n{example}"));
             // Each can be planned on what it applies to.
