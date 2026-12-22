@@ -212,6 +212,31 @@ fn a_diff_on_screen_is_read_again_when_the_application_changes() {
     ));
     answered(&mut app, id, nothing);
     shows(&app, &["Argo CD compares no resources for this Application."]);
+    // Nothing differs while the Application still says it is out of
+    // sync: Argo CD's verdict is the older of the two.
+    server.apply("applications", argo_app("shop", "retail", "OutOfSync", "Healthy", None));
+    pump(&runtime, &mut app, id, "the diff to be asked for once more", |app| {
+        argo(app).compared().is_some_and(|compared| compared.reading)
+    });
+    let same = json!({"items": [{"kind": "ConfigMap", "namespace": "shop", "name": "settings",
+        "normalizedLiveState": "{\"a\":1}", "predictedLiveState": "{\"a\":1}"}]});
+    let server_at = Server { namespace: "argocd".into(), service: "s".into(), port: 80 };
+    answered(&mut app, id, Ok((compare(&managed(&same), CONTEXT), server_at, Known::default())));
+    shows(&app, &["Nothing differs. Refresh to have Argo CD compare again."]);
+    server.apply("applications", argo_app("shop", "retail", "Synced", "Healthy", None));
+    pump(&runtime, &mut app, id, "the diff to be asked for a last time", |app| {
+        argo(app).compared().is_some_and(|compared| compared.reading)
+    });
+    answered(
+        &mut app,
+        id,
+        Ok((
+            compare(&managed(&same), CONTEXT),
+            Server { namespace: "argocd".into(), service: "s".into(), port: 80 },
+            Known::default(),
+        )),
+    );
+    shows(&app, &["No difference: the 1 resource is as Argo CD wants."]);
 
     // On another tab nothing is read; it is when the tab shows again.
     let _ = app.update(Message::Argo(id, Event::Show(Tab::Resources)));

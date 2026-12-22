@@ -1030,12 +1030,12 @@ fn tab_argo_refused(tab: Option<&crate::app::ClusterTab>) -> bool {
 pub(crate) fn login_note(prometheus: &str) -> &'static str {
     match Source::parse(prometheus) {
         Some(Source::Url(url)) if url.starts_with("http://") => {
-            "The login is sent with every question to this address. The address is not https, so the login \
+            "The Prometheus login is sent with every question to this address. The address is not https, so the login \
              travels unprotected."
         }
-        Some(Source::Url(_)) => "The login is sent with every question to this address.",
+        Some(Source::Url(_)) => "The Prometheus login is sent with every question to this address.",
         _ => {
-            "Not sent now. A login goes only to a Prometheus at an address (https://...): one inside the cluster \
+            "Not sent now. The Prometheus login goes only to a Prometheus at an address (https://...): one inside the cluster \
              is asked through the API server, which reads the login header for itself and does not pass it on."
         }
     }
@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn the_dialog_says_where_a_login_goes() {
-        assert!(login_note("https://prometheus.example").starts_with("The login is sent"));
+        assert!(login_note("https://prometheus.example").starts_with("The Prometheus login is sent"));
         assert!(login_note("http://prometheus.example").contains("unprotected"));
         assert!(login_note("").starts_with("Not sent now"));
         assert!(login_note("monitoring/prometheus:9090").starts_with("Not sent now"));

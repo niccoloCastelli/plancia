@@ -733,6 +733,10 @@ impl App {
         let count = |count: usize| if count == 1 { "1 resource".to_string() } else { format!("{count} resources") };
         let said = match (diff.resources.len(), diff.compared) {
             (0, 0) => "Argo CD compares no resources for this Application.".to_string(),
+            // Argo CD's verdict is older than what it holds now.
+            (0, _) if argo.selected().is_some_and(|app| app.sync == "OutOfSync") => {
+                "Nothing differs. Refresh to have Argo CD compare again.".to_string()
+            }
             (0, all) => format!(
                 "No difference: {} as Argo CD wants.",
                 match all {

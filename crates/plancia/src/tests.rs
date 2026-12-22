@@ -6136,10 +6136,10 @@ fn the_login_of_a_prometheus_is_set_for_a_cluster() {
     hides(&app, &["User name"]);
     let _ = app.update(cluster(ClusterMsg::LoginKind(LoginKind::Basic)));
     let inside = crate::clusters::login_note("");
-    assert!(inside.starts_with("Not sent now. A login goes only to a Prometheus at an address"));
+    assert!(inside.starts_with("Not sent now. The Prometheus login goes only to a Prometheus at an address"));
     shows(&app, &["User name", inside]);
     let _ = app.update(cluster(ClusterMsg::Prometheus("https://prometheus.example".into())));
-    shows(&app, &["The login is sent with every question to this address."]);
+    shows(&app, &["The Prometheus login is sent with every question to this address."]);
     let _ = app.update(cluster(ClusterMsg::Username("ada".into())));
     let _ = app.update(cluster(ClusterMsg::Password(Secret::new("s3cret-pw"))));
     // The password is typed into a field that hides it.
