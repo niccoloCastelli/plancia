@@ -467,7 +467,10 @@ Secrets, so it needs no `helm` command: chart and versions, history, the
 values you supplied and those the chart computes with, the manifest, the
 notes, what the release installed and how that stands now, and the
 difference between two revisions, and its hooks with how the last run of
-each ended. Install, roll back, upgrade and uninstall run the `helm`
+each ended. A big release (megabytes of chart, a manifest of tens of
+thousands of lines) is read in the background: its row says "Reading…"
+and its panel shows a spinner for a moment, while the rest of the window
+goes on working. Install, roll back, upgrade and uninstall run the `helm`
 command when it is installed.
 
 **Install a chart** opens a page in three steps, with the command Helm

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Opening a big Helm release no longer freezes the window. A release
+  whose Secret holds megabytes is decoded on a thread of its own, and
+  what its panel shows (the objects and the text of a manifest of tens of
+  thousands of lines) is made ready there too; meanwhile the panel shows
+  a spinner and the list says "Reading…" in the release's row. The same
+  goes for the preview of a chart on the install page. Small releases
+  open at once, as before. On a release of 5 MB with a manifest of
+  34,000 lines the window used to stop for over a second.
 - An Argo CD Application has a **Diff** tab in its side panel: the
   resources that are not as Argo CD wants them, each with its lines, what
   the cluster has after a minus and what a sync brings after a plus. A

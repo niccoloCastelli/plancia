@@ -624,7 +624,7 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
     assert_eq!(page(&mut app, Page::Next), Effect::None);
     assert_eq!(plan(&app).step, Step::Values);
     let Effect::Jobs(jobs) = page(&mut app, Page::Next) else { panic!("a preview is asked of helm") };
-    let [Job::Preview(serial, Action::Install { chart, values, .. }, target)] = jobs.as_slice() else {
+    let [Job::Preview(serial, Action::Install { chart, values, .. }, target, None)] = jobs.as_slice() else {
         panic!("one preview: {jobs:?}")
     };
     assert_eq!((chart.as_str(), target.name.as_str(), target.namespace.as_str()), ("acme/web", "web", "shop"));
@@ -632,7 +632,8 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
     std::fs::remove_file(values).unwrap();
     assert!(plan(&app).previewing && plan(&app).step == Step::Preview);
     shows(&app, &["Helm is rendering the chart."]);
-    let _ = page(&mut app, Page::Previewed(*serial, Ok(rendered("dark"))));
+    let made = super::install::Preview::of(*rendered("dark"), None);
+    let _ = page(&mut app, Page::Previewed(*serial, Ok(super::Handoff::new(made))));
     shows(
         &app,
         &[
@@ -721,9 +722,13 @@ fn a_chart_is_found_previewed_and_installed_from_its_page() {
     assert_eq!((plan(&app).name.as_str(), plan(&app).namespace.as_str()), ("web", "shop"));
     let _ = page(&mut app, Page::Chart("acme/web".into()));
     let Effect::Jobs(jobs) = page(&mut app, Page::Preview) else { panic!("a preview") };
-    let [Job::Preview(serial, Action::Upgrade { values, .. }, _)] = jobs.as_slice() else { panic!("{jobs:?}") };
+    let [Job::Preview(serial, Action::Upgrade { values, .. }, _, Some(current))] = jobs.as_slice() else {
+        panic!("{jobs:?}")
+    };
+    let current = current.clone();
     std::fs::remove_file(values).unwrap();
-    let _ = page(&mut app, Page::Previewed(*serial, Ok(rendered("dark"))));
+    let made = super::install::Preview::of(*rendered("dark"), Some(&current));
+    let _ = page(&mut app, Page::Previewed(*serial, Ok(super::Handoff::new(made))));
     shows(&app, &["The values the chart would compute with, against the ones the release computes with now."]);
     let _ = page(&mut app, Page::Shown(Shown::Manifest));
     shows(&app, &["What would change in the manifest of the release.", "  name: web-site"]);
@@ -1057,4 +1062,130 @@ fn the_logins_of_repositories_and_registries_are_kept_by_plancia() {
     let _ = app.update(Message::Helm(id, Event::Confirm));
     assert!(app.logins.helm(HelmKind::Registry).is_empty() && helm(&app).access.registries.is_empty());
     hides(&app, &["ghcr.io"]);
+}
+
+/// How many objects the big release of the tests installs.
+const OBJECTS: usize = 300;
+
+/// A release as big as the big ones are: megabytes of chart files in
+/// its Secret and a manifest of thousands of lines.
+fn big_release() -> Value {
+    let mut manifest = String::new();
+    for at in 0..OBJECTS {
+        manifest.push_str(&format!("---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-{at}\ndata:\n"));
+        for line in 0..14 {
+            manifest
+                .push_str(&format!("  key-{line}: \"value {line} of the config map number {at}, and some more\"\n"));
+        }
+    }
+    // Not the same text over and over: that would pack to nothing.
+    let files: Vec<Value> = (0..400u64)
+        .map(|at| {
+            let mut state: u64 = at * 2 + 1;
+            let data: String = (0..6000)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407);
+                    char::from(b'a' + (state >> 59) as u8 % 26)
+                })
+                .collect();
+            json!({"name": format!("templates/t{at}.yaml"), "data": data})
+        })
+        .collect();
+    let release = json!({
+        "name": "big", "namespace": "shop", "version": 1,
+        "info": {"status": "deployed", "description": "Install complete", "last_deployed": "2026-12-01T10:00:00Z"},
+        "chart": {"metadata": {"name": "stack", "version": "60.1.0", "appVersion": "2.0"}, "values": {"a": 1},
+            "templates": files},
+        "config": {}, "manifest": manifest,
+    });
+    json!({
+        "metadata": {"name": "sh.helm.release.v1.big.v1", "namespace": "shop",
+            "labels": {"owner": "helm", "name": "big", "status": "deployed", "version": "1"}},
+        "type": "helm.sh/release.v1",
+        "data": {"release": plancia_helm::encode(&release)},
+    })
+}
+
+#[test]
+fn a_big_release_is_read_away_from_the_window_with_a_loader() {
+    use super::Reading;
+    let runtime = Runtime::new().unwrap();
+    let server = runtime.block_on(FakeApiServer::start(cluster().with_object("secrets", big_release())));
+    let (mut app, id) = connected(&runtime, &server);
+    let _ = app.update(Message::SelectSection(id, Section::Helm));
+    pump(&runtime, &mut app, id, "the releases", |app| helm(app).status == WatchStatus::Live && helm(app).len() == 2);
+    let send = |app: &mut App, event| {
+        let _ = app.update(Message::Helm(id, event));
+    };
+    // What the section wants read is taken by the app after each
+    // message and run on a thread; here the test is that thread.
+    fn reads(app: &mut App) -> Vec<Reading> {
+        app.tabs[0].helm.as_mut().unwrap().take_reads()
+    }
+    fn row<'a>(app: &'a App, name: &str) -> &'a super::Row {
+        (0..helm(app).len()).filter_map(|at| helm(app).row(at)).find(|row| row.name == name).expect("the release")
+    }
+
+    let stored = big_release()["data"]["release"].as_str().unwrap().len();
+    assert!(stored > 1_000_000, "the Secret holds {stored} bytes");
+    // The small release is listed whole at once; the big one says it is
+    // being read, and nothing of it was decoded on the way.
+    assert_eq!((row(&app, "web").chart.as_str(), row(&app, "web").reading), ("nginx", false));
+    assert!(row(&app, "big").reading && row(&app, "big").chart.is_empty());
+    shows(&app, &["big", "Reading\u{2026}"]);
+    // The app took the work with the message that listed it: asked once.
+    assert!(reads(&mut app).is_empty());
+    let _ = app.update(Message::Helm(id, Event::Filter(String::new())));
+    assert!(reads(&mut app).is_empty(), "a revision is asked for once");
+
+    // Opened before it is decoded, its panel has the loader in every tab but the history.
+    let big = (0..helm(&app).len()).find(|&at| helm(&app).row(at).unwrap().name == "big").unwrap();
+    send(&mut app, Event::Select(big));
+    let detail = |app: &App| helm(app).detail.as_ref().map(|d| (d.reading, d.release.is_some())).unwrap();
+    assert_eq!(detail(&app), (true, false));
+    shows(&app, &["Reading the release. A big one takes a moment."]);
+    picture(&app, "helm-reading");
+    for tab in [Tab::Values, Tab::Manifest, Tab::Resources] {
+        send(&mut app, Event::Show(tab));
+        shows(&app, &["Reading the release. A big one takes a moment."]);
+    }
+    send(&mut app, Event::Show(Tab::Summary));
+
+    // Decoded, the list knows its chart; the panel is still made ready,
+    // since its manifest is big too.
+    let secret: plancia_core::DynamicObject = serde_json::from_value(big_release()).unwrap();
+    let key = ObjKey::of(&secret);
+    let decoded = Reading::Decode(key.clone(), Arc::new(secret)).run();
+    assert!(matches!(&decoded, Event::Decoded(_, Ok(release)) if release.chart == "stack"));
+    send(&mut app, decoded);
+    assert_eq!((row(&app, "big").chart.as_str(), row(&app, "big").reading), ("stack", false));
+    assert_eq!(detail(&app), (true, false));
+    let mut wanted = reads(&mut app);
+    assert!(wanted.is_empty(), "the app took the work");
+    // Ask again by hand, as the app did, to run it here.
+    let release = match Reading::Decode(key.clone(), Arc::new(serde_json::from_value(big_release()).unwrap())).run() {
+        Event::Decoded(_, Ok(release)) => release,
+        other => panic!("{other:?}"),
+    };
+    wanted.push(Reading::Prepare(key.clone(), release));
+    let started = Instant::now();
+    let prepared = wanted.remove(0).run();
+    let took = started.elapsed();
+    send(&mut app, prepared);
+    assert_eq!(detail(&app), (false, true));
+    shows(&app, &["stack 60.1.0", "Install complete"]);
+    // What was made ready is what shows: the objects and the manifest's text.
+    let shown = helm(&app).detail.as_ref().unwrap();
+    assert_eq!(shown.resources.len(), OBJECTS);
+    assert_eq!(shown.manifest.len(), OBJECTS * 20);
+    // Putting it on screen is quick, however long the preparing took.
+    let started = Instant::now();
+    send(&mut app, Event::Show(Tab::Manifest));
+    send(&mut app, Event::Show(Tab::Summary));
+    assert!(started.elapsed() < took.max(Duration::from_millis(50)), "{:?} against {took:?}", started.elapsed());
+
+    // An answer for a revision that is gone is dropped.
+    let gone = ObjKey::new(Some("shop"), "sh.helm.release.v1.gone.v1");
+    send(&mut app, Event::Decoded(gone, Err("too late".into())));
+    assert_eq!(helm(&app).len(), 2);
 }

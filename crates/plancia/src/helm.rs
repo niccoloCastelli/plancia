@@ -17,9 +17,9 @@ pub mod run;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use iced::widget::text_editor;
 use plancia_core::{
@@ -39,6 +39,77 @@ type Revisions = BTreeMap<(String, String), Vec<(i64, String, ObjKey)>>;
 /// How many unchanged lines show around a change in a comparison.
 const CONTEXT: usize = 3;
 
+/// From this size of its Secret's stored text on, a revision is decoded
+/// off the UI: unpacking and parsing megabytes takes long enough to be
+/// felt, and a release of a few kilobytes is read at once.
+const BACKGROUND_FROM: usize = 256 * 1024;
+
+/// From this size of its manifest on, what the side panel shows of a
+/// revision is made ready off the UI: the objects of the manifest and
+/// the text of the Manifest tab, which costs a second for thirty
+/// thousand lines.
+const BIG_MANIFEST: usize = 200 * 1024;
+
+/// Work on a release that is done away from the UI.
+#[derive(Debug, Clone)]
+pub enum Reading {
+    /// Decode the revision this Secret holds.
+    Decode(ObjKey, Arc<DynamicObject>),
+    /// Make ready what the side panel shows of a decoded revision.
+    Prepare(ObjKey, Arc<Release>),
+}
+
+impl Reading {
+    /// Do the work; the event is what the section then hears.
+    pub fn run(self) -> Event {
+        match self {
+            Reading::Decode(key, secret) => Event::Decoded(key, plancia_helm::decode(&secret).map(Arc::new)),
+            Reading::Prepare(key, release) => {
+                let prepared = Prepared {
+                    objects: plancia_helm::manifest_objects(&release.manifest),
+                    manifest: CodeDoc::new(&release.manifest),
+                };
+                Event::Prepared(key, Handoff::new(prepared))
+            }
+        }
+    }
+
+    /// The revision the work is about, by its Secret.
+    pub fn key(&self) -> &ObjKey {
+        match self {
+            Reading::Decode(key, _) | Reading::Prepare(key, _) => key,
+        }
+    }
+}
+
+/// What the side panel shows of a revision with a big manifest.
+#[derive(Debug)]
+pub struct Prepared {
+    objects: Vec<ManifestObject>,
+    manifest: CodeDoc,
+}
+
+/// Something handed from where it was made to the section inside an
+/// event, which must be cloneable: it is taken once.
+#[derive(Debug)]
+pub struct Handoff<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Clone for Handoff<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> Handoff<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(Some(value))))
+    }
+
+    pub(crate) fn take(&self) -> Option<T> {
+        self.0.lock().ok()?.take()
+    }
+}
+
 /// One release in the list: its newest revision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -52,6 +123,9 @@ pub struct Row {
     pub updated: Option<i64>,
     /// How many revisions the cluster keeps of it.
     pub revisions: usize,
+    /// Its newest revision is still being decoded: the chart and its
+    /// versions are not known yet.
+    pub reading: bool,
 }
 
 impl Row {
@@ -106,6 +180,10 @@ pub struct Detail {
     pub release: Option<Arc<Release>>,
     /// Why the revision cannot be shown, when it cannot.
     pub error: Option<String>,
+    /// The revision is being read away from the UI: a big release.
+    pub reading: bool,
+    /// The revision a comparison was asked with, while it is decoded.
+    pub comparing: Option<i64>,
     /// Show the values the chart computes with, not only the supplied ones.
     pub computed: bool,
     pub values: CodeDoc,
@@ -208,6 +286,10 @@ pub enum Event {
     Plan(install::Event),
     Cancel,
     Confirm,
+    /// A revision was decoded away from the UI.
+    Decoded(ObjKey, Result<Arc<Release>, String>),
+    /// What the side panel shows of a big revision is ready.
+    Prepared(ObjKey, Handoff<Prepared>),
     /// The `helm` command said something while it runs.
     Said(String),
     /// The `helm` command ended.
@@ -252,6 +334,15 @@ pub struct Helm {
     secrets: HashMap<ObjKey, Arc<DynamicObject>>,
     /// The decoded revisions, by their Secret.
     decoded: HashMap<ObjKey, Result<Arc<Release>, String>>,
+    /// The revisions that are being decoded away from the UI.
+    asked: HashSet<ObjKey>,
+    /// The revision whose side panel is being made ready, and the one
+    /// that is ready and not shown yet.
+    preparing: Option<ObjKey>,
+    prepared: Option<(ObjKey, Prepared)>,
+    /// The work to hand to a thread of its own: the app takes it after
+    /// every message ([`Helm::take_reads`]).
+    reads: Vec<Reading>,
     rows: Vec<Row>,
     /// The rows that show, after the namespace choice and the filter.
     shown: Vec<usize>,
@@ -302,6 +393,10 @@ impl Helm {
             status,
             secrets: objects.into_iter().map(|object| (ObjKey::of(&object), object)).collect(),
             decoded: HashMap::new(),
+            asked: HashSet::new(),
+            preparing: None,
+            prepared: None,
+            reads: Vec::new(),
             rows: Vec::new(),
             shown: Vec::new(),
             filter: String::new(),
@@ -336,6 +431,7 @@ impl Helm {
             for key in &update.deleted {
                 self.secrets.remove(key);
                 self.decoded.remove(key);
+                self.asked.remove(key);
             }
             if let Some(status) = &update.status {
                 self.status = status.clone();
@@ -382,7 +478,7 @@ impl Helm {
         if followed == Some(revision) {
             return;
         }
-        let Ok(release) = self.decode(&key) else { return };
+        let Some(Ok(release)) = self.decode(&key) else { return };
         let mut objects = plancia_helm::manifest_objects(&release.manifest);
         // The hooks Helm creates around the command; one it deletes as
         // soon as it succeeded would only ever read as not there.
@@ -426,16 +522,32 @@ impl Helm {
         );
     }
 
-    fn decode(&mut self, key: &ObjKey) -> Result<Arc<Release>, String> {
+    /// The revision a Secret holds, decoded: at once when it is small or
+    /// already known, and `None` while a big one is decoded away from
+    /// the UI, which is asked for here and heard as [`Event::Decoded`].
+    fn decode(&mut self, key: &ObjKey) -> Option<Result<Arc<Release>, String>> {
         if let Some(known) = self.decoded.get(key) {
-            return known.clone();
+            return Some(known.clone());
         }
-        let decoded = match self.secrets.get(key) {
-            Some(secret) => plancia_helm::decode(secret).map(Arc::new),
-            None => Err("the revision is gone".to_string()),
+        let Some(secret) = self.secrets.get(key) else {
+            return Some(Err("the revision is gone".to_string()));
         };
+        let stored = secret.data.pointer("/data/release").and_then(|text| text.as_str()).map_or(0, str::len);
+        if stored >= BACKGROUND_FROM {
+            if self.asked.insert(key.clone()) {
+                self.reads.push(Reading::Decode(key.clone(), secret.clone()));
+            }
+            return None;
+        }
+        let decoded = plancia_helm::decode(secret).map(Arc::new);
         self.decoded.insert(key.clone(), decoded.clone());
-        decoded
+        Some(decoded)
+    }
+
+    /// The work that is waiting to be done away from the UI. Whoever
+    /// takes it runs each ([`Reading::run`]) and sends back its event.
+    pub fn take_reads(&mut self) -> Vec<Reading> {
+        std::mem::take(&mut self.reads)
     }
 
     /// The Secrets of each release, by namespace and name, newest last.
@@ -464,6 +576,8 @@ impl Helm {
             follow: true,
             release: None,
             error: None,
+            reading: false,
+            comparing: None,
             computed: false,
             values: CodeDoc::default(),
             manifest: CodeDoc::default(),
@@ -491,7 +605,9 @@ impl Helm {
         let mut rows = Vec::with_capacity(releases.len());
         for ((namespace, name), revisions) in &releases {
             let Some((revision, status, key)) = revisions.last() else { continue };
-            let newest = self.decode(key).ok();
+            let read = self.decode(key);
+            let reading = read.is_none();
+            let newest = read.and_then(Result::ok);
             let field = |pick: fn(&Release) -> &String| newest.as_deref().map(pick).cloned().unwrap_or_default();
             rows.push(Row {
                 namespace: namespace.clone(),
@@ -503,6 +619,7 @@ impl Helm {
                 app_version: field(|release| &release.app_version),
                 updated: newest.as_ref().and_then(|release| release.updated),
                 revisions: revisions.len(),
+                reading,
             });
         }
         self.rows = rows;
@@ -547,11 +664,14 @@ impl Helm {
         };
         let newest = revisions.last().map_or(0, |(revision, ..)| *revision);
         let follow = self.detail.as_ref().is_some_and(|detail| detail.follow);
+        // The history says more than the labels of the Secrets only
+        // while its tab shows: every revision is decoded for it.
+        let whole = self.detail.as_ref().is_some_and(|detail| detail.tab == Tab::History);
         let history: Vec<HistoryEntry> = revisions
             .iter()
             .rev()
             .map(|(revision, status, key)| {
-                let release = self.decode(key).ok();
+                let release = if whole { self.decode(key).and_then(Result::ok) } else { None };
                 HistoryEntry {
                     revision: *revision,
                     status: status.clone(),
@@ -564,23 +684,55 @@ impl Helm {
             .collect();
         let target = if follow || !revisions.iter().any(|(revision, ..)| *revision == shown) { newest } else { shown };
         let key = revisions.iter().find(|(revision, ..)| *revision == target).map(|(.., key)| key.clone());
-        let release = key.map(|key| self.decode(&key));
+        let read = key.as_ref().map(|key| self.decode(key));
         let Some(detail) = &mut self.detail else { return };
         detail.history = history;
         detail.follow = target == newest;
         if detail.revision != target || detail.release.is_none() {
+            if detail.revision != target {
+                detail.compared = None;
+            }
             detail.revision = target;
-            detail.compared = None;
-            match release {
-                Some(Ok(release)) => {
+            match (key, read) {
+                (Some(key), Some(Some(Ok(release)))) => {
+                    // What a big manifest shows is made ready away from
+                    // the UI, and the panel says it is being read.
+                    let ready = match self.prepared.take() {
+                        Some((of, prepared)) if of == key => Some(prepared),
+                        other => {
+                            self.prepared = other;
+                            None
+                        }
+                    };
+                    let (objects, manifest) = match ready {
+                        Some(prepared) => (prepared.objects, prepared.manifest),
+                        None if release.manifest.len() >= BIG_MANIFEST => {
+                            detail.reading = true;
+                            if self.preparing.as_ref() != Some(&key) {
+                                self.preparing = Some(key.clone());
+                                self.reads.push(Reading::Prepare(key, release));
+                            }
+                            return;
+                        }
+                        None => (plancia_helm::manifest_objects(&release.manifest), CodeDoc::new(&release.manifest)),
+                    };
                     detail.error = None;
-                    detail.resources = plancia_helm::manifest_objects(&release.manifest);
-                    detail.manifest.set_source(&release.manifest);
+                    detail.reading = false;
+                    detail.resources = objects;
+                    detail.manifest = manifest;
                     detail.release = Some(release);
                     detail.show_values();
                 }
-                Some(Err(error)) => detail.error = Some(error),
-                None => detail.error = Some("the revision is gone".to_string()),
+                (_, Some(Some(Err(error)))) => {
+                    detail.reading = false;
+                    detail.error = Some(error);
+                }
+                // Being decoded: the panel waits for it.
+                (_, Some(None)) => detail.reading = true,
+                _ => {
+                    detail.reading = false;
+                    detail.error = Some("the revision is gone".to_string());
+                }
             }
         }
     }
@@ -778,13 +930,42 @@ impl Helm {
                 self.detail = Some(self.detail_of(row));
                 self.rebuild(namespaces);
             }
-            Event::Close => self.detail = None,
+            Event::Close => {
+                self.detail = None;
+                self.prepared = None;
+            }
             Event::Show(tab) => {
                 if let Some(detail) = &mut self.detail {
                     detail.tab = tab;
                     detail.offset = 0.0;
                 }
+                // The History tab reads every revision; the others follow.
+                if tab == Tab::History {
+                    self.rebuild(namespaces);
+                }
                 self.sync_live();
+            }
+            Event::Decoded(key, decoded) => {
+                self.asked.remove(&key);
+                // A revision that was deleted meanwhile is not kept.
+                if self.secrets.contains_key(&key) {
+                    self.decoded.insert(key, decoded);
+                    self.rebuild(namespaces);
+                    // A comparison that waited for this revision.
+                    let waiting = self.detail.as_ref().and_then(|detail| detail.comparing);
+                    if let Some(with) = waiting {
+                        self.compare(Some(with));
+                    }
+                }
+            }
+            Event::Prepared(key, handoff) => {
+                if self.preparing.as_ref() == Some(&key) {
+                    self.preparing = None;
+                }
+                if let Some(prepared) = handoff.take() {
+                    self.prepared = Some((key, prepared));
+                    self.rebuild(namespaces);
+                }
             }
             Event::Computed(computed) => {
                 if let Some(detail) = &mut self.detail {
@@ -1018,7 +1199,17 @@ impl Helm {
         let key = self.revisions().get(&place).and_then(|revisions| {
             revisions.iter().find(|(revision, ..)| *revision == with).map(|(.., key)| key.clone())
         });
-        let Some(Ok(other)) = key.map(|key| self.decode(&key)) else { return };
+        let other = match key.map(|key| self.decode(&key)) {
+            Some(Some(Ok(other))) => other,
+            // Being decoded: the comparison is made when it is there.
+            Some(None) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.comparing = Some(with);
+                }
+                return;
+            }
+            _ => return,
+        };
         // From the older to the newer, whichever is shown.
         let (old, new) = if other.revision < shown.revision { (&other, &shown) } else { (&shown, &other) };
         let values =
@@ -1026,6 +1217,7 @@ impl Helm {
         let manifest = plancia_helm::diff(&old.manifest, &new.manifest, CONTEXT);
         if let Some(detail) = &mut self.detail {
             detail.compared = Some((with, values, manifest));
+            detail.comparing = None;
         }
     }
 
