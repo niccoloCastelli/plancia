@@ -25,7 +25,7 @@ const HELD_SHOWN: usize = 4;
 const OBJECTS_SHOWN: usize = 8;
 
 /// The columns of the objects a command is about.
-fn columns() -> Vec<Column> {
+pub(crate) fn columns() -> Vec<Column> {
     vec![
         Column::new("Name", ColumnWidth::Fill(2)).at_least(220.0),
         Column::new("Status", ColumnWidth::Fill(3)).at_least(200.0),
@@ -34,7 +34,35 @@ fn columns() -> Vec<Column> {
     ]
 }
 
-static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
+/// The cells of a line of the objects a command is about.
+pub(crate) fn object_cells<'a>(run: &'a Run, live: &'a crate::helm::live::Live, position: usize) -> Vec<Cell<'a>> {
+    let Some(line) = live.line(position) else { return Vec::new() };
+    let icon = match line.container {
+        Some(_) => Icon::by_name("container"),
+        None => crate::icons::icon_of(&line.kind, line.custom),
+    };
+    let name = Cell::Tree(TreeCell {
+        flag: None,
+        depth: line.depth,
+        toggle: line.toggle,
+        icon,
+        kind: Cow::Borrowed(line.kind.as_str()),
+        label: Cow::Borrowed(line.name.as_str()),
+        badge: None,
+        status: None,
+        note: false,
+        aside: None,
+    });
+    vec![
+        name,
+        match run.word(line) {
+            Some((level, word)) => Cell::Status(status_of(level), Cow::Owned(word)),
+            None => Cell::Secondary(Cow::Borrowed("Loading\u{2026}")),
+        },
+        line.ready.as_deref().map_or(Cell::Empty, |ready| Cell::Number(Cow::Borrowed(ready))),
+        Cell::Secondary(Cow::Borrowed(line.kind.as_str())),
+    ]
+}
 
 impl App {
     /// How the command stands, in a few words after a mark: running for
@@ -198,41 +226,14 @@ impl App {
             None => widget::muted(t, "Helm stored no release, so there are no objects to follow."),
             Some(live) if live.len() == 0 => widget::muted(t, "The release holds no objects."),
             Some(live) => {
-                let columns: &'static [Column] = COLUMNS.get_or_init(columns);
-                Table::new(t, columns, live.len(), move |position| {
-                    let Some(line) = live.line(position) else { return Vec::new() };
-                    let icon = match line.container {
-                        Some(_) => Icon::by_name("container"),
-                        None => crate::icons::icon_of(&line.kind, line.custom),
-                    };
-                    let name = Cell::Tree(TreeCell {
-                        flag: None,
-                        depth: line.depth,
-                        toggle: line.toggle,
-                        icon,
-                        kind: Cow::Borrowed(line.kind.as_str()),
-                        label: Cow::Borrowed(line.name.as_str()),
-                        badge: None,
-                        status: None,
-                        note: false,
-                        aside: None,
-                    });
-                    vec![
-                        name,
-                        match run.word(line) {
-                            Some((level, word)) => Cell::Status(status_of(level), Cow::Owned(word)),
-                            None => Cell::Secondary(Cow::Borrowed("Loading\u{2026}")),
-                        },
-                        line.ready.as_deref().map_or(Cell::Empty, |ready| Cell::Number(Cow::Borrowed(ready))),
-                        Cell::Secondary(Cow::Borrowed(line.kind.as_str())),
-                    ]
-                })
-                .offset(live.offset)
-                .dimmed(move |position| live.line(position).is_some_and(|line| line.missing))
-                .on_toggle(move |position| Message::Helm(id, Event::RunToggle(position)))
-                .on_scroll(move |offset, _| Message::Helm(id, Event::RunListed(offset)))
-                .on_select(move |position| Message::Helm(id, Event::RunToggle(position)))
-                .view()
+                let grid = self.grids.get(crate::grid::GridId::HelmRun);
+                grid.on(Table::new(t, grid.columns(), live.len(), move |position| object_cells(run, live, position)))
+                    .offset(live.offset)
+                    .dimmed(move |position| live.line(position).is_some_and(|line| line.missing))
+                    .on_toggle(move |position| Message::Helm(id, Event::RunToggle(position)))
+                    .on_scroll(move |offset, _| Message::Helm(id, Event::RunListed(offset)))
+                    .on_select(move |position| Message::Helm(id, Event::RunToggle(position)))
+                    .view()
             }
         };
         // As tall as its lines, up to a few; what Helm says takes the rest.

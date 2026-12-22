@@ -26,9 +26,7 @@ use crate::browser_view::{panel_layout, status_of};
 /// The columns of the list of Applications, made once. Their least
 /// widths fit the page beside the left menu in a window of the default
 /// size.
-static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
-
-fn columns() -> Vec<Column> {
+pub(crate) fn columns() -> Vec<Column> {
     vec![
         Column::new("Name", ColumnWidth::Fill(5)).at_least(190.0),
         Column::new("Sync", ColumnWidth::Fixed(110.0)),
@@ -68,10 +66,15 @@ fn action<'a>(
     }
 }
 
-/// The widths of the Sync and Health columns of the Resources tab of
-/// an Application.
-const RESOURCE_SYNC: f32 = 104.0;
-const RESOURCE_HEALTH: f32 = 112.0;
+/// The columns of the Resources tab of an Application: the name takes
+/// what the Sync and Health columns leave.
+pub(crate) fn resource_columns() -> Vec<Column> {
+    vec![
+        Column::new("Name", ColumnWidth::Fill(1)).at_least(120.0),
+        Column::new("Sync", ColumnWidth::Fixed(104.0)),
+        Column::new("Health", ColumnWidth::Fixed(112.0)),
+    ]
+}
 /// The most lines of one resource the Diff tab draws.
 const DIFF_LINES: usize = 400;
 /// The heights of the Diff tab's parts, which F8 scrolls by: a line of
@@ -131,6 +134,55 @@ fn worse(sync: plancia_core::Level, health: plancia_core::Level) -> plancia_core
         _ => 0,
     };
     if rank(sync) > rank(health) { sync } else { health }
+}
+
+/// The cells of a line of the list of Applications.
+pub(crate) fn app_cells(argo: &Argo, position: usize, now: i64) -> Vec<Cell<'_>> {
+    match argo.line(position) {
+        Some(Line::Group { name, count, open }) => vec![
+            Cell::Tree(TreeCell {
+                flag: None,
+                toggle: Some(*open),
+                label: Cow::Owned(format!("{name} ({count})")),
+                ..TreeCell::default()
+            }),
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+        ],
+        Some(Line::App(at)) => {
+            let Some(app) = argo.app(*at) else { return Vec::new() };
+            let destination = crate::argo::destination(app);
+            let last = crate::argo::last_sync(app);
+            vec![
+                Cell::Tree(TreeCell {
+                    flag: None,
+                    depth: u8::from(argo.grouping != Grouping::None),
+                    icon: Icon::by_name("refresh-ccw-dot"),
+                    kind: Cow::Borrowed("Application"),
+                    label: Cow::Borrowed(app.name.as_str()),
+                    ..TreeCell::default()
+                }),
+                // What goes on with it comes before how it compares.
+                match argo.activity(app) {
+                    Some(word) => Cell::Status(Status::Progress, Cow::Borrowed(word)),
+                    None => Cell::Status(status_of(sync_level(&app.sync)), Cow::Borrowed(app.sync.as_str())),
+                },
+                Cell::Status(status_of(health_level(&app.health)), Cow::Borrowed(app.health.as_str())),
+                Cell::Secondary(Cow::Borrowed(app.project.as_str())),
+                Cell::Text(Cow::Owned(destination)),
+                Cell::Mono(Cow::Borrowed(app.target_revision.as_str())),
+                match last {
+                    Some(at) => Cell::Number(Cow::Owned(age(now - at))),
+                    None => Cell::Empty,
+                },
+            ]
+        }
+        None => Vec::new(),
+    }
 }
 
 impl App {
@@ -269,62 +321,17 @@ impl App {
         let body: Element<'a, Message> = if argo.kind.is_none() {
             empty::empty(t, icon, "Argo CD is not here", "This cluster does not serve Argo CD's Applications.", None)
         } else if argo.len() > 0 {
-            let columns: &'static [Column] = COLUMNS.get_or_init(columns);
-            let grouped = argo.grouping != Grouping::None;
-            Table::new(t, columns, argo.len(), move |position| match argo.line(position) {
-                Some(Line::Group { name, count, open }) => vec![
-                    Cell::Tree(TreeCell {
-                        flag: None,
-                        toggle: Some(*open),
-                        label: Cow::Owned(format!("{name} ({count})")),
-                        ..TreeCell::default()
-                    }),
-                    Cell::Empty,
-                    Cell::Empty,
-                    Cell::Empty,
-                    Cell::Empty,
-                    Cell::Empty,
-                    Cell::Empty,
-                ],
-                Some(Line::App(at)) => {
-                    let Some(app) = argo.app(*at) else { return Vec::new() };
-                    let destination = crate::argo::destination(app);
-                    let last = crate::argo::last_sync(app);
-                    vec![
-                        Cell::Tree(TreeCell {
-                            flag: None,
-                            depth: u8::from(grouped),
-                            icon: Icon::by_name("refresh-ccw-dot"),
-                            kind: Cow::Borrowed("Application"),
-                            label: Cow::Borrowed(app.name.as_str()),
-                            ..TreeCell::default()
-                        }),
-                        // What goes on with it comes before how it compares.
-                        match argo.activity(app) {
-                            Some(word) => Cell::Status(Status::Progress, Cow::Borrowed(word)),
-                            None => Cell::Status(status_of(sync_level(&app.sync)), Cow::Borrowed(app.sync.as_str())),
-                        },
-                        Cell::Status(status_of(health_level(&app.health)), Cow::Borrowed(app.health.as_str())),
-                        Cell::Secondary(Cow::Borrowed(app.project.as_str())),
-                        Cell::Text(Cow::Owned(destination)),
-                        Cell::Mono(Cow::Borrowed(app.target_revision.as_str())),
-                        match last {
-                            Some(at) => Cell::Number(Cow::Owned(age(now - at))),
-                            None => Cell::Empty,
-                        },
-                    ]
-                }
-                None => Vec::new(),
-            })
-            .offset(argo.table_offset)
-            .selection(move |position| argo.is_selected(position))
-            .id(table_id())
-            .sort(argo.sort)
-            .on_sort(move |column| send(Event::Sort(column)))
-            .on_select(move |position| send(Event::Select(position)))
-            .on_toggle(move |position| send(Event::Toggle(position)))
-            .on_scroll(move |offset, _| Message::ArgoScrolled(id, offset))
-            .view()
+            let grid = self.grids.get(crate::grid::GridId::ArgoApps);
+            grid.on(Table::new(t, grid.columns(), argo.len(), move |position| app_cells(argo, position, now)))
+                .offset(argo.table_offset)
+                .selection(move |position| argo.is_selected(position))
+                .id(table_id())
+                .sort(argo.sort)
+                .on_sort(move |column| send(Event::Sort(column)))
+                .on_select(move |position| send(Event::Select(position)))
+                .on_toggle(move |position| send(Event::Toggle(position)))
+                .on_scroll(move |offset, _| Message::ArgoScrolled(id, offset))
+                .view()
         } else if argo.total() > 0 {
             empty::empty(t, Icon::Search, "No application matches", "None matches the filter.", None)
         } else {
@@ -560,59 +567,65 @@ impl App {
         };
         // In the order of the sorted column; a tick still names the
         // resource by its place in Argo CD's list.
-        let rows = argo.resources_order(app).into_iter().map(|index| {
-            let resource = &app.resources[index];
-            let tick = widget::checkbox(t, "", is_picked(panel, resource), Some(send(Event::Pick(index))));
-            let name: Element<'a, Message> = if let Some(there) = there {
-                // In a cluster that is open: the name opens the list of
-                // its kind on it, in that cluster's tab.
-                let namespace =
-                    resource.namespace.clone().or(Some(app.destination_namespace.clone()).filter(|n| !n.is_empty()));
-                let key = plancia_core::ObjKey::new(namespace.as_deref(), &resource.name);
-                button(text(resource.name.clone()).size(UI).wrapping(Wrapping::None))
-                    .padding(0)
-                    .style(style::link(t))
-                    .on_press(Message::Reveal(there, resource.group.clone(), resource.kind.clone(), key))
-                    .into()
-            } else {
-                text(resource.name.clone()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None).into()
-            };
-            let mut line = row![tick].spacing(SPACE_2).align_y(Alignment::Center);
-            if let Some(icon) = crate::icons::icon_of(&resource.kind, false) {
-                line = line.push(plancia_ui::tip::tip(
-                    t,
-                    widget::icon(t, icon, ICON_MD, T::TextSecondary),
-                    resource.kind.clone(),
-                ));
-            }
-            line = line.push(container(name).width(Length::Fill).clip(true));
-            // Each state in its column, under its title.
-            let state = |word: &str, level: plancia_core::Level, width: f32| -> Element<'a, Message> {
-                if word.is_empty() {
-                    return Space::new().width(width).into();
+        let rows = move |widths: &[f32]| {
+            let (name_width, sync_width, health_width) = (widths[0], widths[1], widths[2]);
+            argo.resources_order(app).into_iter().map(move |index| {
+                let resource = &app.resources[index];
+                let tick = widget::checkbox(t, "", is_picked(panel, resource), Some(send(Event::Pick(index))));
+                let name: Element<'a, Message> = if let Some(there) = there {
+                    // In a cluster that is open: the name opens the list of
+                    // its kind on it, in that cluster's tab.
+                    let namespace = resource
+                        .namespace
+                        .clone()
+                        .or(Some(app.destination_namespace.clone()).filter(|n| !n.is_empty()));
+                    let key = plancia_core::ObjKey::new(namespace.as_deref(), &resource.name);
+                    button(text(resource.name.clone()).size(UI).wrapping(Wrapping::None))
+                        .padding(0)
+                        .style(style::link(t))
+                        .on_press(Message::Reveal(there, resource.group.clone(), resource.kind.clone(), key))
+                        .into()
+                } else {
+                    text(resource.name.clone()).size(UI).color(t.color(T::Text)).wrapping(Wrapping::None).into()
+                };
+                let mut line = row![tick].spacing(SPACE_2).align_y(Alignment::Center);
+                if let Some(icon) = crate::icons::icon_of(&resource.kind, false) {
+                    line = line.push(plancia_ui::tip::tip(
+                        t,
+                        widget::icon(t, icon, ICON_MD, T::TextSecondary),
+                        resource.kind.clone(),
+                    ));
                 }
-                container(plancia_ui::status::status(t, status_of(level), word.to_string()))
-                    .width(width)
-                    .clip(true)
-                    .into()
-            };
-            line = line.push(state(&resource.sync, sync_level(&resource.sync), RESOURCE_SYNC)).push(state(
-                &resource.health,
-                health_level(&resource.health),
-                RESOURCE_HEALTH,
-            ));
-            let mut block = column![line.height(ROW_HEIGHT - SPACE_1)];
-            if !resource.message.is_empty() {
-                block = block.push(
-                    container(text(resource.message.clone()).size(UI_SMALL).color(t.color(T::TextSecondary)))
-                        .padding(Padding { left: SPACE_5, ..Padding::ZERO }),
-                );
-            }
-            block.into()
-        });
+                line = line.push(container(name).width(Length::Fill).clip(true));
+                let mut line = row![container(line).width(name_width)].spacing(SPACE_2).align_y(Alignment::Center);
+                // Each state in its column, under its title.
+                let state = |word: &str, level: plancia_core::Level, width: f32| -> Element<'a, Message> {
+                    if word.is_empty() {
+                        return Space::new().width(width).into();
+                    }
+                    container(plancia_ui::status::status(t, status_of(level), word.to_string()))
+                        .width(width)
+                        .clip(true)
+                        .into()
+                };
+                line = line.push(state(&resource.sync, sync_level(&resource.sync), sync_width)).push(state(
+                    &resource.health,
+                    health_level(&resource.health),
+                    health_width,
+                ));
+                let mut block = column![line.height(ROW_HEIGHT - SPACE_1)];
+                if !resource.message.is_empty() {
+                    block = block.push(
+                        container(text(resource.message.clone()).size(UI_SMALL).color(t.color(T::TextSecondary)))
+                            .padding(Padding { left: SPACE_5, ..Padding::ZERO }),
+                    );
+                }
+                block.into()
+            })
+        };
         // The titles sort as those of every table do: the same button,
         // the same arrow.
-        let title = |index: usize, label: &str| {
+        let title = move |index: usize, label: &str| {
             let sorted = argo.resources_sort.filter(|sort| sort.column == index).map(|sort| sort.descending);
             plancia_ui::table::header_title(
                 t,
@@ -623,26 +636,38 @@ impl App {
                 Some(send(Event::SortResources(index))),
             )
         };
-        let head = row![
-            container(title(0, "Name")).width(Length::Fill),
-            container(title(1, "Sync")).width(RESOURCE_SYNC),
-            container(title(2, "Health")).width(RESOURCE_HEALTH),
-        ]
-        .spacing(SPACE_2)
-        .height(TABLE_HEADER_HEIGHT);
-        let top = column![widget::muted(t, note), column![head, widget::divider_h(t)]].spacing(SPACE_3);
-        column![
-            container(top).padding(Padding { top: SPACE_4, bottom: 0.0, left: SPACE_4, right: SPACE_4 }),
-            scrollable(
-                container(column(rows))
-                    .padding(Padding { top: SPACE_2, bottom: SPACE_4, left: SPACE_4, right: SPACE_4 })
-                    .width(Length::Fill),
-            )
-            .direction(plancia_ui::scroll::vertical())
+        let grid = self.grids.get(crate::grid::GridId::ArgoResources);
+        iced::widget::responsive(move |size| {
+            use plancia_ui::table::Edge;
+            let inner = size.width - 2.0 * SPACE_4;
+            let columns = grid.columns();
+            let widths = crate::grid::bounded(columns, inner, SPACE_2);
+            let room = |column| crate::grid::room(columns, column, inner, SPACE_2);
+            // The name takes what is left, so the edge between two
+            // columns resizes the one at its right.
+            let head = row![
+                container(title(0, "Name")).width(widths[0]),
+                grid.header(t, title(1, "Sync"), 1, widths[1], Edge::Left, room(1)),
+                grid.header(t, title(2, "Health"), 2, widths[2], Edge::Left, room(2)),
+            ]
+            .spacing(SPACE_2)
+            .height(TABLE_HEADER_HEIGHT);
+            let top = column![widget::muted(t, note.clone()), column![head, widget::divider_h(t)]].spacing(SPACE_3);
+            let list: Element<'a, Message> = column![
+                container(top).padding(Padding { top: SPACE_4, bottom: 0.0, left: SPACE_4, right: SPACE_4 }),
+                scrollable(
+                    container(column(rows(&widths)))
+                        .padding(Padding { top: SPACE_2, bottom: SPACE_4, left: SPACE_4, right: SPACE_4 })
+                        .width(Length::Fill),
+                )
+                .direction(plancia_ui::scroll::vertical())
+                .height(Length::Fill)
+                .style(style::scroll(t)),
+            ]
             .height(Length::Fill)
-            .style(style::scroll(t)),
-        ]
-        .height(Length::Fill)
+            .into();
+            grid.tracked(list, |column| (Edge::Left, room(column)))
+        })
         .into()
     }
 

@@ -21,9 +21,7 @@ use crate::browser_view::status_of;
 use crate::forwards::{Ask, Draft, Entry, Event, State};
 use crate::icons::{action, named};
 
-static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
-
-fn columns() -> Vec<Column> {
+pub(crate) fn columns() -> Vec<Column> {
     vec![
         Column::new("Name", ColumnWidth::Fill(2)).at_least(100.0),
         Column::new("Target", ColumnWidth::Fill(3)).at_least(140.0),
@@ -47,7 +45,7 @@ pub fn forward_status(state: &State) -> Status {
     status_of(state.level())
 }
 
-fn cells(entry: &Entry) -> Vec<Cell<'_>> {
+pub(crate) fn cells(entry: &Entry) -> Vec<Cell<'_>> {
     let spec = &entry.spec;
     vec![
         Cell::Text(Cow::Borrowed(entry.name())),
@@ -99,14 +97,14 @@ impl App {
                         starts by itself each time the cluster connects.";
             empty::empty(t, named(action::FORWARD).unwrap_or(Icon::Info), "No port forwards", said, None)
         } else {
-            let columns: &'static [Column] = COLUMNS.get_or_init(columns);
+            let grid = self.grids.get(crate::grid::GridId::Forwards);
             let selected = model.selected_position();
             let ring = self.shows_ring(crate::keys::TABLE);
             // The forwards in the order of the sorted column.
             let listed = model.listed();
-            Table::new(t, columns, listed.len(), move |position| {
+            grid.on(Table::new(t, grid.columns(), listed.len(), move |position| {
                 listed.get(position).map(|entry| cells(entry)).unwrap_or_default()
-            })
+            }))
             .sort(model.sort)
             .on_sort(move |column| Message::Forwards(id, Event::Sort(column)))
             .selected(selected)

@@ -58,9 +58,18 @@ fn kubeconfig_path<'a>(t: &'a Theme, path: String) -> Element<'a, Message> {
     container(shown).height(UI * 1.4).into()
 }
 
-const CATALOG_COLUMNS: [(&str, u16); 5] =
-    [("Context", 3), ("Cluster", 2), ("Server", 4), ("Namespace", 2), ("Kubeconfig", 3)];
-const STATUS_COLUMN: f32 = 132.0;
+/// The columns of the Clusters page.
+pub(crate) fn catalog_columns() -> Vec<plancia_ui::table::Column> {
+    use plancia_ui::table::{Column, ColumnWidth};
+    vec![
+        Column::new("Context", ColumnWidth::Fill(3)).at_least(120.0),
+        Column::new("Cluster", ColumnWidth::Fill(2)).at_least(80.0),
+        Column::new("Server", ColumnWidth::Fill(4)).at_least(120.0),
+        Column::new("Namespace", ColumnWidth::Fill(2)).at_least(80.0),
+        Column::new("Kubeconfig", ColumnWidth::Fill(3)).at_least(100.0),
+        Column::new("Status", ColumnWidth::Fixed(132.0)),
+    ]
+}
 
 impl App {
     /// The name field of the question on screen, when the cluster is
@@ -142,22 +151,6 @@ impl App {
             return page.push(widget::placeholder(t, "No clusters yet", detail)).into();
         }
 
-        let mut head = row![Space::new().width(ICON_BUTTON)]
-            .spacing(SPACE_3)
-            .padding(Padding::from([0.0, SPACE_3]))
-            .height(TABLE_HEADER_HEIGHT)
-            .align_y(Alignment::Center);
-        // The titles sort as those of every table do: the same button,
-        // the same arrow.
-        let title = |index: usize, label: &str| {
-            let sorted = self.catalog_sort.filter(|sort| sort.column == index).map(|sort| sort.descending);
-            plancia_ui::table::header_title(t, label, Align::Left, sorted, false, Some(Message::SortCatalog(index)))
-        };
-        for (index, (label, portion)) in CATALOG_COLUMNS.into_iter().enumerate() {
-            head = head.push(cell(title(index, label), Length::FillPortion(portion)));
-        }
-        head = head.push(cell(title(CATALOG_COLUMNS.len(), "Status"), Length::Fixed(STATUS_COLUMN)));
-
         // Favourites first, in their own group; the rest below.
         let (favourites, others): (Vec<&ClusterEntry>, Vec<&ClusterEntry>) =
             self.catalog.entries().iter().partition(|e| self.settings.is_favourite(&e.source, &e.context));
@@ -176,26 +169,57 @@ impl App {
                 |entry| entry.context.clone(),
             );
         }
-        let head = container(head).width(Length::Fill).style(style::table_head(t));
-        let mut table = column![head, widget::divider_h(t)];
-        let grouped = !favourites.is_empty();
-        if grouped {
-            table = table.push(container(widget::label(t, "Favourites")).padding(Padding::from([SPACE_2, SPACE_3])));
-        }
-        for entry in favourites {
-            table = table.push(self.catalog_row(entry, true));
-        }
-        if grouped && !others.is_empty() {
-            table =
-                table.push(container(widget::label(t, "Other clusters")).padding(Padding::from([SPACE_2, SPACE_3])));
-        }
-        for entry in others {
-            table = table.push(self.catalog_row(entry, false));
-        }
-        page.push(
-            scrollable(table).direction(plancia_ui::scroll::vertical()).height(Length::Fill).style(style::scroll(t)),
-        )
-        .into()
+        let grid = self.grids.get(crate::grid::GridId::Clusters);
+        let table = iced::widget::responsive(move |size| {
+            use plancia_ui::table::Edge;
+            // What the star's slot and the row's padding leave.
+            let inner = size.width - 2.0 * SPACE_3 - ICON_BUTTON - SPACE_3;
+            let columns = grid.columns();
+            let widths = crate::grid::bounded(columns, inner, SPACE_3);
+            let room = |column| crate::grid::room(columns, column, inner, SPACE_3);
+            let mut head = row![Space::new().width(ICON_BUTTON)]
+                .spacing(SPACE_3)
+                .padding(Padding::from([0.0, SPACE_3]))
+                .height(TABLE_HEADER_HEIGHT)
+                .align_y(Alignment::Center);
+            // The titles sort as those of every table do: the same
+            // button, the same arrow; and their edges resize the same.
+            for (index, (column, width)) in columns.iter().zip(&widths).enumerate() {
+                let sorted = self.catalog_sort.filter(|sort| sort.column == index).map(|sort| sort.descending);
+                let title = plancia_ui::table::header_title(
+                    t,
+                    &column.title,
+                    Align::Left,
+                    sorted,
+                    false,
+                    Some(Message::SortCatalog(index)),
+                );
+                head = head.push(grid.header(t, title, index, *width, Edge::Right, room(index)));
+            }
+            let head = container(head).width(Length::Fill).style(style::table_head(t));
+            let mut table = column![head, widget::divider_h(t)];
+            let grouped = !favourites.is_empty();
+            if grouped {
+                table =
+                    table.push(container(widget::label(t, "Favourites")).padding(Padding::from([SPACE_2, SPACE_3])));
+            }
+            for entry in &favourites {
+                table = table.push(self.catalog_row(entry, true, &widths));
+            }
+            if grouped && !others.is_empty() {
+                table = table
+                    .push(container(widget::label(t, "Other clusters")).padding(Padding::from([SPACE_2, SPACE_3])));
+            }
+            for entry in &others {
+                table = table.push(self.catalog_row(entry, false, &widths));
+            }
+            let table = scrollable(table)
+                .direction(plancia_ui::scroll::vertical())
+                .height(Length::Fill)
+                .style(style::scroll(t));
+            grid.tracked(table, |column| (Edge::Right, room(column)))
+        });
+        page.push(table).into()
     }
 
     /// What a cluster is worth in a column of the Clusters page, for
@@ -217,7 +241,7 @@ impl App {
         }
     }
 
-    fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry, favourite: bool) -> Element<'a, Message> {
+    fn catalog_row<'a>(&'a self, entry: &'a ClusterEntry, favourite: bool, widths: &[f32]) -> Element<'a, Message> {
         let t = self.theme();
         // The name the cluster was given in the app, with its context
         // after it; the context alone when it has no other name.
@@ -237,17 +261,14 @@ impl App {
             None => line(t, "not defined", T::TextMuted),
         };
         let (status, label) = connection_status(&entry.state);
-        let [(_, context), (_, cluster), (_, server_w), (_, namespace), (_, source)] = CATALOG_COLUMNS;
+        let width = |column: usize| Length::Fixed(widths.get(column).copied().unwrap_or_default());
         let cells = row![
-            cell(name, Length::FillPortion(context)),
-            cell(line(t, entry.cluster.clone(), T::TextSecondary), Length::FillPortion(cluster)),
-            cell(server, Length::FillPortion(server_w)),
-            cell(
-                line(t, entry.namespace.clone().unwrap_or_else(|| "-".into()), T::TextSecondary),
-                Length::FillPortion(namespace)
-            ),
-            cell(kubeconfig_path(t, display_path(&entry.source)), Length::FillPortion(source)),
-            cell(plancia_ui::status::status(t, status, label), Length::Fixed(STATUS_COLUMN)),
+            cell(name, width(0)),
+            cell(line(t, entry.cluster.clone(), T::TextSecondary), width(1)),
+            cell(server, width(2)),
+            cell(line(t, entry.namespace.clone().unwrap_or_else(|| "-".into()), T::TextSecondary), width(3)),
+            cell(kubeconfig_path(t, display_path(&entry.source)), width(4)),
+            cell(plancia_ui::status::status(t, status, label), width(5)),
         ]
         .spacing(SPACE_3)
         .align_y(Alignment::Center);

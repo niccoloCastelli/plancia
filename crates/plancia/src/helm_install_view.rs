@@ -33,11 +33,21 @@ pub const REPO_PASSWORD_ID: &str = "helm-repo-password";
 pub const REGISTRY_USER_ID: &str = "helm-registry-user";
 pub const REGISTRY_PASSWORD_ID: &str = "helm-registry-password";
 /// How many charts of a search show.
-const FOUND_SHOWN: usize = 40;
+pub(crate) const FOUND_SHOWN: usize = 40;
 /// The room of the command at the foot: two lines of it.
 const COMMAND_HEIGHT: f32 = 2.0 * COMMAND_LINE;
 /// The height of a line of it.
 const COMMAND_LINE: f32 = 16.0;
+
+/// The columns of the charts found in the repositories.
+pub(crate) fn chart_columns() -> Vec<plancia_ui::table::Column> {
+    use plancia_ui::table::{Column, ColumnWidth};
+    vec![
+        Column::new("Chart", ColumnWidth::Fill(3)).at_least(120.0),
+        Column::new("Newest", ColumnWidth::Fixed(96.0)),
+        Column::new("Description", ColumnWidth::Fill(5)).at_least(120.0),
+    ]
+}
 
 impl App {
     pub(crate) fn helm_plan_page<'a>(
@@ -560,63 +570,80 @@ impl App {
             Some(Ok(found)) => {
                 // The version here is the newest the repository has,
                 // whichever is chosen above.
-                let head = |label: &'static str| widget::table_header(t, label);
-                let mut rows = column![
-                    container(
-                        row![
-                            Space::new().width(ICON_SM),
-                            container(head("Chart")).width(Length::FillPortion(3)),
-                            container(head("Newest")).width(96),
-                            container(head("Description")).width(Length::FillPortion(5)),
+                let grid = self.grids.get(crate::grid::GridId::HelmCharts);
+                let shown = found.len().min(FOUND_SHOWN);
+                let rows = iced::widget::responsive(move |size| {
+                    use plancia_ui::table::Edge;
+                    // What the check's slot and the row's padding leave.
+                    let inner = size.width - 2.0 * SPACE_2 - ICON_SM - SPACE_3;
+                    let columns = grid.columns();
+                    let widths = crate::grid::bounded(columns, inner, SPACE_3);
+                    let room = |column| crate::grid::room(columns, column, inner, SPACE_3);
+                    let mut head = row![Space::new().width(ICON_SM)].spacing(SPACE_3).align_y(Alignment::Center);
+                    for (index, (column, width)) in columns.iter().zip(&widths).enumerate() {
+                        let title = container(widget::table_header(t, column.title.as_str())).center_y(Length::Fill);
+                        head = head.push(grid.header(t, title, index, *width, Edge::Right, room(index)));
+                    }
+                    let mut rows = column![
+                        container(head)
+                            .height(TABLE_HEADER_HEIGHT)
+                            .align_y(Alignment::Center)
+                            .padding(Padding::from([0.0, SPACE_2])),
+                        widget::divider_h(t),
+                    ]
+                    .spacing(0);
+                    for (at, chart) in found.iter().take(FOUND_SHOWN).enumerate() {
+                        // The chart in the field above wears a check, not
+                        // the colour of a selection.
+                        let chosen = chart.name == plan.chart.trim();
+                        let mark: Element<'a, Message> = match chosen {
+                            true => widget::icon(t, Icon::Check, ICON_SM, T::Text),
+                            false => Space::new().width(ICON_SM).into(),
+                        };
+                        let cell =
+                            |content: iced::widget::Text<'a>, width: f32| container(content).width(width).clip(true);
+                        let line = row![
+                            mark,
+                            cell(
+                                text(chart.name.as_str())
+                                    .size(UI)
+                                    .font(if chosen { font::UI_SEMIBOLD } else { font::UI_MEDIUM })
+                                    .color(t.color(T::Text))
+                                    .wrapping(Wrapping::None),
+                                widths[0]
+                            ),
+                            cell(
+                                text(chart.version.as_str())
+                                    .size(MONO)
+                                    .font(font::MONO)
+                                    .color(t.color(T::TextSecondary))
+                                    .wrapping(Wrapping::None),
+                                widths[1]
+                            ),
+                            cell(
+                                text(chart.description.as_str())
+                                    .size(UI_SMALL)
+                                    .color(t.color(T::TextSecondary))
+                                    .wrapping(Wrapping::None),
+                                widths[2]
+                            ),
                         ]
                         .spacing(SPACE_3)
-                        .align_y(Alignment::Center)
-                    )
-                    .height(TABLE_HEADER_HEIGHT)
-                    .align_y(Alignment::Center)
-                    .padding(Padding::from([0.0, SPACE_2])),
-                    widget::divider_h(t),
-                ]
-                .spacing(0);
-                for (at, chart) in found.iter().take(FOUND_SHOWN).enumerate() {
-                    // The chart in the field above wears a check, not
-                    // the colour of a selection.
-                    let chosen = chart.name == plan.chart.trim();
-                    let mark: Element<'a, Message> = match chosen {
-                        true => widget::icon(t, Icon::Check, ICON_SM, T::Text),
-                        false => Space::new().width(ICON_SM).into(),
-                    };
-                    let line = row![
-                        mark,
-                        text(chart.name.as_str())
-                            .size(UI)
-                            .font(if chosen { font::UI_SEMIBOLD } else { font::UI_MEDIUM })
-                            .color(t.color(T::Text))
-                            .wrapping(Wrapping::None)
-                            .width(Length::FillPortion(3)),
-                        text(chart.version.as_str())
-                            .size(MONO)
-                            .font(font::MONO)
-                            .color(t.color(T::TextSecondary))
-                            .wrapping(Wrapping::None)
-                            .width(96),
-                        text(chart.description.as_str())
-                            .size(UI_SMALL)
-                            .color(t.color(T::TextSecondary))
-                            .wrapping(Wrapping::None)
-                            .width(Length::FillPortion(5)),
-                    ]
-                    .spacing(SPACE_3)
-                    .align_y(Alignment::Center);
-                    rows = rows.push(
-                        button(container(line).center_y(Length::Fill).clip(true))
-                            .height(ROW_HEIGHT)
-                            .width(Length::Fill)
-                            .padding(Padding::from([0.0, SPACE_2]))
-                            .style(style::table_row(t, false))
-                            .on_press(send(Event::Pick(at))),
-                    );
-                }
+                        .align_y(Alignment::Center);
+                        rows = rows.push(
+                            button(container(line).center_y(Length::Fill).clip(true))
+                                .height(ROW_HEIGHT)
+                                .width(Length::Fill)
+                                .padding(Padding::from([0.0, SPACE_2]))
+                                .style(style::table_row(t, false))
+                                .on_press(send(Event::Pick(at))),
+                        );
+                    }
+                    grid.tracked(rows, |column| (Edge::Right, room(column)))
+                });
+                // As tall as its header and its rows: the page scrolls,
+                // so the list cannot take what is left.
+                let rows = container(rows).height(TABLE_HEADER_HEIGHT + BORDER_WIDTH + shown as f32 * ROW_HEIGHT);
                 content = content.push(rows);
                 if found.len() > FOUND_SHOWN {
                     let more = format!("{} more. Search to narrow them down.", found.len() - FOUND_SHOWN);

@@ -53,9 +53,11 @@ it: see [Build and run](#build-and-run).
 - Tables sort, select one or several rows (Ctrl, Shift, Ctrl+A, the arrow
   keys), and have a context menu that copies names and a read-only kubectl
   command. Columns can be resized by their header's edge, fitted with a
-  double click, and shown or hidden; this is remembered per kind. While the
-  pointer is on a table its rows do not move: new rows wait behind an
-  "N new" line and deleted ones stay dimmed until the pointer leaves.
+  double click, and shown or hidden; this is remembered per kind. The
+  other tables (Helm, Argo CD, Traffic paths and so on) resize the same
+  way. While the pointer is on a table its rows do not move: new rows wait
+  behind an "N new" line and deleted ones stay dimmed until the pointer
+  leaves.
 - A list as you arranged it (the namespaces chosen, the filter, and the
   columns with their order, widths and sort) can be kept under a name as
   a saved view, from the Views button in its header, and applied in one
