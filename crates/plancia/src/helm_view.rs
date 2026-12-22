@@ -106,7 +106,9 @@ impl App {
         } else {
             format!("{} of {}", helm.len(), helm.total())
         };
-        let search = input::filter(t, "Filter the releases", &helm.filter, None, None, move |value| {
+        // Beside the side panel there is room for the word alone.
+        let placeholder = if panel.is_some() { "Filter" } else { "Filter the releases" };
+        let search = input::filter(t, placeholder, &helm.filter, None, None, move |value| {
             Message::Helm(id, Event::Filter(value))
         });
         let header = column![

@@ -57,18 +57,25 @@ impl Run {
         self.ended.is_none()
     }
 
-    /// What is going on, as the page's title: "Upgrading web".
+    /// What is going on, as the page's title: "Upgrading web". Once it
+    /// is over the title says how it went: "Installed web", "Install of
+    /// web failed", "Uninstalled web, one object left".
     pub fn title(&self) -> String {
-        let doing = match self.action {
-            CliAction::Install { .. } => "Installing",
-            CliAction::Upgrade { .. } => "Upgrading",
-            CliAction::Rollback(_) => "Rolling back",
-            CliAction::Uninstall => "Uninstalling",
+        let name = &self.target.name;
+        let (doing, done, noun) = match self.action {
+            CliAction::Install { .. } => ("Installing", "Installed", "Install"),
+            CliAction::Upgrade { .. } => ("Upgrading", "Upgraded", "Upgrade"),
+            CliAction::Rollback(_) => ("Rolling back", "Rolled back", "Rollback"),
+            CliAction::Uninstall => ("Uninstalling", "Uninstalled", "Uninstall"),
         };
-        match self.is_running() {
-            true => format!("{doing} {}", self.target.name),
-            // Once it has ended, what it was: "Uninstall web".
-            false => format!("{} {}", self.action.verb(), self.target.name),
+        match &self.ended {
+            None => format!("{doing} {name}"),
+            Some((_, Err(_))) => format!("{noun} of {name} failed"),
+            Some((_, Ok(_))) => match (self.is_uninstall(), self.remaining()) {
+                (true, 1) => format!("{done} {name}, one object left"),
+                (true, left) if left > 1 => format!("{done} {name}, {left} objects left"),
+                _ => format!("{done} {name}"),
+            },
         }
     }
 
@@ -122,6 +129,26 @@ impl Run {
             })
         });
         held.collect()
+    }
+
+    /// How long Helm waits for what it installed to be ready before it
+    /// gives up, when it said so: `5m`.
+    pub fn patience(&self) -> Option<String> {
+        let line = self.said.iter().rev().find(|line| line.starts_with("waiting for resources"))?;
+        let given = line.split_whitespace().find_map(|field| field.strip_prefix("timeout="))?;
+        // Helm writes a duration in full: 5m0s is 5m, 1h0m0s is 1h.
+        let short = given.trim_end_matches("0s").trim_end_matches("0m");
+        Some(if short.is_empty() { given.to_string() } else { short.to_string() })
+    }
+
+    /// The objects of the release that the cluster still has, by kind
+    /// and name, with how each stands.
+    pub fn left(&self) -> Vec<Held> {
+        let left = self.objects().filter(|line| !line.missing).filter_map(|line| {
+            let (level, word) = line.status.clone()?;
+            Some(Held { kind: line.kind.clone(), name: line.name.clone(), word, level })
+        });
+        left.collect()
     }
 
     /// After an uninstall: how many objects of the release the cluster

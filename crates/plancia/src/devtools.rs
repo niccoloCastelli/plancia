@@ -1015,6 +1015,17 @@ mod enabled {
                                         move |()| message.clone(),
                                     ));
                                 }
+                                // `PLANCIA_HELM_AFTER=hide` then goes back to
+                                // the releases while the command runs,
+                                // `quit` asks to quit.
+                                let after = match env("PLANCIA_HELM_AFTER").as_deref() {
+                                    Some("hide") => Some(Message::Helm(tab, crate::helm::Event::ShowRun(false))),
+                                    Some("quit") => Some(Message::Quit),
+                                    _ => None,
+                                };
+                                if let Some(after) = after {
+                                    steps = steps.chain(settle(2500)).chain(Task::done(after));
+                                }
                                 steps = steps.chain(later(wait(1500), Msg::Ready(tab)));
                             }
                         }

@@ -775,6 +775,22 @@ fn a_command_is_followed_while_it_runs_and_says_what_holds_it() {
         let _ = ask(&mut app, Event::Said(line.into()));
     }
     assert_eq!(run(&app).said, ["deleting release: name=web", "waiting for resource: name=web"]);
+    assert_eq!(run(&app).patience(), None);
+    let _ = ask(&mut app, Event::Said("waiting for resources: count=2 timeout=5m0s".into()));
+    assert_eq!(run(&app).patience().as_deref(), Some("5m"));
+    shows(&app, &["Closing Plancia ends this command."]);
+
+    // Quitting would end Helm halfway: it asks first, and Cancel stays.
+    let _ = app.update(Message::Quit);
+    assert!(app.quit_ask);
+    shows(&app, &["Quit while Helm is running?", "Quit"]);
+    let _ = app.update(Message::QuitAnswered(false));
+    assert!(!app.quit_ask && helm(&app).running);
+    // The window's own close asks the same, with no tray to go to.
+    let _ = app.update(Message::CloseRequested);
+    assert!(app.quit_ask);
+    let _ = app.update(Message::Dismiss);
+    assert!(!app.quit_ask);
 
     // The object a finalizer keeps is what holds the uninstall, in so many words.
     let stuck = run(&app).held();
@@ -810,8 +826,8 @@ fn a_command_is_followed_while_it_runs_and_says_what_holds_it() {
     shows(
         &app,
         &[
-            "Uninstall web",
-            &format!("Helm has uninstalled web, but {left} of its objects are still in the cluster"),
+            &format!("Uninstalled web, {left} objects left"),
+            &format!("{left} objects are still in the cluster"),
             "ConfigMap settings cannot be deleted: it is held by finalizer example.com/hold. It stays until whatever \
              set that finalizer takes it away, or the finalizer is removed from the object by hand.",
         ],
@@ -826,7 +842,7 @@ fn a_command_is_followed_while_it_runs_and_says_what_holds_it() {
     let _ = ask(&mut app, Event::ShowRun(false));
     let failed = "ROLLBACK FAILED: resource Deployment/shop/web not ready\ncontext deadline exceeded";
     let _ = ask(&mut app, Event::Ran("Roll back".into(), Err(failed.into())));
-    shows(&app, &["Roll back web", &format!("Roll back failed. Helm said: {failed}")]);
+    shows(&app, &["Rollback of web failed", &format!("Roll back failed. Helm said: {failed}")]);
     let _ = ask(&mut app, Event::CloseRun);
 
     // One that succeeds leaves no page behind.

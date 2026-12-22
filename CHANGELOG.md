@@ -30,6 +30,10 @@
   the releases while it runs; a strip there leads back. After an
   uninstall the page stays while objects of the release are still in
   the cluster, and when Helm fails it stays with what Helm said in full.
+  While Helm waits for something that does not come up, the page says
+  how long it will go on waiting.
+- Quitting Plancia while a Helm command runs asks first: Helm ends with
+  Plancia, and a command cut off halfway can leave its release pending.
 - In every list of a release's objects, one that is being deleted says
   so, and names the finalizers that keep it.
 - A release lists its hooks in its Summary, with how the last run of each

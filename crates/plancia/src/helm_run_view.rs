@@ -21,8 +21,8 @@ use crate::helm::{Event, Helm};
 
 /// How many of the things that hold a command back are spelled out.
 const HELD_SHOWN: usize = 4;
-/// The height of what Helm says, under the objects.
-const SAID_HEIGHT: f32 = 168.0;
+/// How many objects show before their list scrolls.
+const OBJECTS_SHOWN: usize = 8;
 
 /// The columns of the objects a command is about.
 fn columns() -> Vec<Column> {
@@ -38,28 +38,104 @@ static COLUMNS: std::sync::OnceLock<Vec<Column>> = std::sync::OnceLock::new();
 
 impl App {
     /// How the command stands, in a few words after a mark: running for
-    /// so long, done, failed.
+    /// so long, done, failed. Done with objects of the release still in
+    /// the cluster is not the green of all is well.
     fn run_state<'a>(&'a self, run: &'a Run) -> Element<'a, Message> {
         let t = self.theme();
         let took = age(run.seconds(self.now));
         match &run.ended {
             None => row![
                 widget::icon(t, Icon::LoaderCircle, ICON_MD, T::TextSecondary),
-                text(format!("helm has been running for {took}")).size(UI).color(t.color(T::TextSecondary)),
+                text(format!("Helm has been running for {took}")).size(UI).color(t.color(T::TextSecondary)),
             ]
             .spacing(SPACE_2)
             .align_y(Alignment::Center)
             .into(),
-            Some((_, Ok(_))) => plancia_ui::status::status(t, Status::Ok, format!("helm was done in {took}")),
-            Some((_, Err(_))) => plancia_ui::status::status(t, Status::Error, format!("helm failed after {took}")),
+            Some((_, Ok(_))) => {
+                let left = run.is_uninstall() && run.remaining() > 0;
+                let mark = if left || !run.held().is_empty() { Status::Warning } else { Status::Ok };
+                plancia_ui::status::status(t, mark, format!("Helm was done in {took}"))
+            }
+            Some((_, Err(_))) => plancia_ui::status::status(t, Status::Error, format!("Helm failed after {took}")),
         }
+    }
+
+    /// One banner for what is in the way: what is left or holds the
+    /// command, why, and what ends it.
+    fn run_held<'a>(&'a self, run: &'a Run) -> Option<Element<'a, Message>> {
+        let t = self.theme();
+        let name = &run.target.name;
+        let counted = |count: usize| if count == 1 { "One object".to_string() } else { format!("{count} objects") };
+        let uninstalled = run.is_uninstall() && matches!(run.ended, Some((_, Ok(_))));
+        // After an uninstall everything still there counts; otherwise
+        // what says something is wrong.
+        let (heading, listed) = if uninstalled {
+            let left = run.left();
+            let heading = match left.len() {
+                0 if run.all_gone() => {
+                    let said = format!("Everything {name} installed is gone");
+                    return Some(widget::banner(t, Banner::Success, said, None));
+                }
+                0 => return None,
+                1 => "One object is still in the cluster".to_string(),
+                count => format!("{count} objects are still in the cluster"),
+            };
+            (heading, left)
+        } else {
+            let held = run.held();
+            if held.is_empty() {
+                return None;
+            }
+            let verb = match (run.is_running(), held.len()) {
+                (true, 1) => "holds",
+                (true, _) => "hold",
+                (false, _) => "held",
+            };
+            (format!("{} {verb} this back", counted(held.len())), held)
+        };
+        let mut lines = column![text(heading).size(UI).font(font::UI_SEMIBOLD).color(t.color(T::Text))].spacing(2);
+        for one in listed.iter().take(HELD_SHOWN) {
+            let said = match one.word.strip_prefix("Deleting, held by ") {
+                Some(finalizers) => format!(
+                    "{} {} cannot be deleted: it is held by {finalizers}. It stays until whatever set that \
+                     finalizer takes it away, or the finalizer is removed from the object by hand.",
+                    one.kind, one.name
+                ),
+                None if one.word == "Deleting" => format!("{} {} is still being deleted.", one.kind, one.name),
+                None if uninstalled => format!("{} {} is still there: {}.", one.kind, one.name, one.word),
+                None => format!("{} {}: {}.", one.kind, one.name, one.word),
+            };
+            lines = lines.push(text(said).size(UI).color(t.color(T::Text)));
+        }
+        if listed.len() > HELD_SHOWN {
+            lines = lines.push(widget::muted(t, format!("And {} more, below.", listed.len() - HELD_SHOWN)));
+        }
+        // How long Helm goes on waiting for what does not come up.
+        if let (true, Some(patience)) = (run.is_running() && !run.is_uninstall(), run.patience()) {
+            let said = format!("Helm keeps waiting for up to {patience} from when it started to wait, then gives up.");
+            lines = lines.push(text(said).size(UI).color(t.color(T::TextSecondary)));
+        }
+        let mark = widget::icon(t, Icon::TriangleAlert, ICON_MD, T::Warning);
+        Some(
+            container(row![mark, lines].spacing(SPACE_2))
+                .width(Length::Fill)
+                .padding(Padding::from([SPACE_2, SPACE_3]))
+                .style(style::banner(t, Banner::Warning))
+                .into(),
+        )
     }
 
     /// The strip over the releases while a command runs out of sight.
     pub(crate) fn helm_run_strip<'a>(&'a self, id: TabId, run: &'a Run) -> Element<'a, Message> {
         let t = self.theme();
         let show = widget::text_button(t, "Show", Btn::Secondary, Some(Message::Helm(id, Event::ShowRun(true))));
+        // The warning mark while something holds it.
+        let mark: Element<'a, Message> = match run.held().is_empty() {
+            true => Space::new().into(),
+            false => widget::icon(t, Icon::TriangleAlert, ICON_MD, T::Warning),
+        };
         let line = row![
+            mark,
             text(run.title()).size(UI).font(font::UI_MEDIUM).color(t.color(T::Text)),
             self.run_state(run),
             Space::new().width(Length::Fill),
@@ -103,62 +179,17 @@ impl App {
         }
         let mut page = column![column![bar, Space::new().height(SPACE_3), widget::divider_h(t)]].spacing(SPACE_3);
 
+        // Helm is a command of Plancia's: it ends with it.
+        if run.is_running() {
+            page = page.push(widget::muted(t, "Closing Plancia ends this command."));
+        }
         // How it ended, and what holds it.
-        let name = &run.target.name;
         if let Some((_, Err(said))) = &run.ended {
             let said = format!("{} failed. Helm said: {}", run.action.verb(), said.trim());
             page = page.push(widget::banner(t, Banner::Error, said, None));
         }
-        let held = run.held();
-        if run.is_uninstall() && matches!(run.ended, Some((_, Ok(_)))) {
-            page = page.push(match run.remaining() {
-                0 if run.all_gone() => {
-                    widget::banner(t, Banner::Success, format!("Everything {name} installed is gone"), None)
-                }
-                0 => widget::banner(t, Banner::Info, format!("Helm has uninstalled {name}"), None),
-                1 => widget::banner(
-                    t,
-                    Banner::Warning,
-                    format!("Helm has uninstalled {name}, but one of its objects is still in the cluster"),
-                    None,
-                ),
-                left => widget::banner(
-                    t,
-                    Banner::Warning,
-                    format!("Helm has uninstalled {name}, but {left} of its objects are still in the cluster"),
-                    None,
-                ),
-            });
-        }
-        if !held.is_empty() {
-            let heading = match (run.is_running(), held.len()) {
-                (true, 1) => "One object holds this back".to_string(),
-                (true, count) => format!("{count} objects hold this back"),
-                (false, 1) => "One object is not as it should be".to_string(),
-                (false, count) => format!("{count} objects are not as they should be"),
-            };
-            let mut lines = column![text(heading).size(UI).font(font::UI_SEMIBOLD).color(t.color(T::Text))].spacing(2);
-            for one in held.iter().take(HELD_SHOWN) {
-                let said = match one.word.strip_prefix("Deleting, held by ") {
-                    Some(finalizers) => format!(
-                        "{} {} cannot be deleted: it is held by {finalizers}. It stays until whatever set that \
-                         finalizer takes it away, or the finalizer is removed from the object by hand.",
-                        one.kind, one.name
-                    ),
-                    None => format!("{} {}: {}", one.kind, one.name, one.word),
-                };
-                lines = lines.push(text(said).size(UI).color(t.color(T::Text)));
-            }
-            if held.len() > HELD_SHOWN {
-                lines = lines.push(widget::muted(t, format!("and {} more, below", held.len() - HELD_SHOWN)));
-            }
-            let mark = widget::icon(t, Icon::TriangleAlert, ICON_MD, T::Warning);
-            page = page.push(
-                container(row![mark, lines].spacing(SPACE_2))
-                    .width(Length::Fill)
-                    .padding(Padding::from([SPACE_2, SPACE_3]))
-                    .style(style::banner(t, Banner::Warning)),
-            );
+        if let Some(held) = self.run_held(run) {
+            page = page.push(held);
         }
 
         // The objects of the release, live.
@@ -204,7 +235,14 @@ impl App {
                 .view()
             }
         };
-        page = page.push(container(detail::section(t, "Objects of the release", objects)).height(Length::Fill));
+        // As tall as its lines, up to a few; what Helm says takes the rest.
+        let lines = run.live.as_ref().map_or(0, |live| live.len());
+        let objects = match lines {
+            0 => container(objects),
+            lines => container(objects)
+                .height(TABLE_HEADER_HEIGHT + (ROW_HEIGHT + 1.0) * lines.min(OBJECTS_SHOWN) as f32 + SPACE_1),
+        };
+        page = page.push(detail::section(t, "Objects of the release", objects));
 
         // What Helm says, the newest line in view.
         let said: Element<'a, Message> = if run.said.is_empty() {
@@ -223,12 +261,14 @@ impl App {
                 .direction(plancia_ui::scroll::vertical())
                 .anchor_bottom()
                 .width(Length::Fill)
-                .height(SAID_HEIGHT)
+                .height(Length::Fill)
                 .style(style::scroll(t))
                 .into()
         };
-        page =
-            page.push(detail::section(t, "Helm says", container(said).width(Length::Fill).style(style::code_frame(t))));
+        let framed = container(said).width(Length::Fill).height(Length::Fill).style(style::code_frame(t));
+        page = page.push(
+            column![widget::label(t, "Helm says"), framed].spacing(SPACE_2).width(Length::Fill).height(Length::Fill),
+        );
         container(page.width(Length::Fill).height(Length::Fill))
             .padding(Padding { top: SPACE_4, bottom: SPACE_4, left: SPACE_5, right: SPACE_5 })
             .width(Length::Fill)

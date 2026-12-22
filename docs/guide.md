@@ -521,7 +521,10 @@ said. After an uninstall it stays as long as objects of the release are
 still in the cluster, which is where a finalizer shows: Helm reports the
 release as uninstalled, and the object is still there.
 
-Helm runs as a command of Plancia: closing Plancia while it runs ends it.
+Helm runs as a command of Plancia, so closing Plancia ends it, and a
+command cut off halfway can leave its release pending, which blocks later
+upgrades. The page says so while a command runs, and quitting then asks
+first, from the menu, the window and the tray alike.
 
 **Upgrade**, in a release's Summary, is the same page for that release.
 Helm does not record where a chart came from, so give the chart again

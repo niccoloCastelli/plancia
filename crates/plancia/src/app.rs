@@ -388,6 +388,8 @@ pub enum Message {
     WindowResized,
     Maximized(bool),
     Quit,
+    /// The answer to "Quit while Helm is running?": quit, or stay.
+    QuitAnswered(bool),
     /// The window was asked to close: by its button, the desktop or a key.
     CloseRequested,
     /// The window opened.
@@ -441,6 +443,8 @@ pub struct App {
     /// The context whose rail menu is open.
     pub rail_menu: Option<String>,
     pub dialog: Option<Dialog>,
+    /// "Quit while Helm is running?" is on screen.
+    pub quit_ask: bool,
     /// How the window is opened, to open it again from the system tray.
     /// `None` in tests, which have no window.
     window: Option<window::Settings>,
@@ -582,6 +586,7 @@ impl App {
             menu: None,
             rail_menu: None,
             dialog: None,
+            quit_ask: false,
             window: None,
             window_open: true,
             tray: Default::default(),
@@ -1682,6 +1687,10 @@ impl App {
                 self.import_path.clear();
                 Task::none()
             }
+            Message::Dismiss if self.quit_ask => {
+                self.quit_ask = false;
+                Task::none()
+            }
             Message::Dismiss => {
                 // The menus were closed above; without one, close the dialog.
                 // Escape in the find bar of an editor closes the bar.
@@ -1792,7 +1801,7 @@ impl App {
                         if self.window_open { Task::none() } else { self.show_window() }
                     }
                     Event::Show => self.show_window(),
-                    Event::Quit => iced::exit(),
+                    Event::Quit => self.quit(),
                 }
             }
             Message::SetCloseToTray(on) => {
@@ -1806,7 +1815,11 @@ impl App {
                 self.maximized = maximized;
                 Task::none()
             }
-            Message::Quit => iced::exit(),
+            Message::Quit => self.quit(),
+            Message::QuitAnswered(quit) => {
+                self.quit_ask = false;
+                if quit { iced::exit() } else { Task::none() }
+            }
             Message::Shell(message) => self.update_shell(message),
             Message::OpenPalette => self.toggle_palette(),
             Message::Palette(event) => self.update_palette(event),
@@ -1850,12 +1863,37 @@ impl App {
         self.settings.close_to_tray && self.tray == crate::tray::State::Ready
     }
 
+    /// The `helm` commands that run right now, in any cluster, as "what
+    /// in which cluster": `Upgrading web in lab`.
+    pub(crate) fn helm_running(&self) -> Vec<String> {
+        let running = self.tabs.iter().filter_map(|tab| {
+            let run = tab.helm.as_ref().filter(|helm| helm.running)?.run.as_ref()?;
+            Some(format!("{} in {}", run.title(), tab.context))
+        });
+        running.collect()
+    }
+
+    /// End the app. `helm` is a child of Plancia and ends with it, and a
+    /// command cut off halfway can leave its release pending, which
+    /// blocks later upgrades: while one runs, quitting asks first, with
+    /// the window brought back if it was in the tray.
+    fn quit(&mut self) -> Task<Message> {
+        if self.helm_running().is_empty() {
+            return iced::exit();
+        }
+        self.quit_ask = true;
+        self.menu = None;
+        self.rail_menu = None;
+        self.palette = None;
+        self.show_window()
+    }
+
     /// The window was asked to close. With the tray to go to, only the
     /// window goes: the clusters stay connected and what runs goes on.
     /// Otherwise the app ends.
     fn close_window(&mut self) -> Task<Message> {
         if !self.closes_to_tray() {
-            return iced::exit();
+            return self.quit();
         }
         self.window_open = false;
         trace::mark("window closed, staying in the tray");

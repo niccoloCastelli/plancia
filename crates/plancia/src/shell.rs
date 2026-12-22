@@ -498,6 +498,9 @@ impl App {
         if let Some(dialog) = self.active_tab().and_then(|tab| self.forwards_dialog(tab)) {
             layers.push(dialog);
         }
+        if let Some(dialog) = self.quit_dialog() {
+            layers.push(dialog);
+        }
         if let Some(dialog) = self.active_tab().and_then(|tab| self.argo_dialog(tab)) {
             layers.push(dialog);
         }
@@ -1462,6 +1465,10 @@ impl App {
     /// each does, and the position of the one that cancels or closes:
     /// focus starts there.
     fn dialog_buttons(&self) -> Option<(Vec<Message>, usize)> {
+        // Quitting while Helm runs: Cancel, then Quit.
+        if self.quit_ask {
+            return Some((vec![Message::QuitAnswered(false), Message::QuitAnswered(true)], 0));
+        }
         if self.shell.shortcuts {
             return Some((vec![Message::Shell(Msg::Shortcuts(false))], 0));
         }
@@ -1537,6 +1544,32 @@ impl App {
 
     /// Whether the dialog button at `position` wears the focus ring: it
     /// has focus and the dialog is being used with the keyboard.
+    /// "Quit while Helm is running?", over everything else.
+    fn quit_dialog(&self) -> Option<Element<'_, Message>> {
+        if !self.quit_ask {
+            return None;
+        }
+        let running = self.helm_running();
+        let what = match running.as_slice() {
+            [] => "Helm has just ended.".to_string(),
+            [one] => format!("{one} is still going."),
+            several => format!("{} are still going.", several.join(", ")),
+        };
+        let sentence =
+            format!("{what} Quitting ends Helm halfway, which can leave the release pending and block later upgrades.");
+        let ring = |position| self.dialog_ring(position).then_some(position);
+        Some(plancia_ui::confirm::question(
+            self.theme(),
+            "Quit while Helm is running?",
+            sentence,
+            "Quit",
+            false,
+            ring(plancia_ui::confirm::CANCEL).or(ring(plancia_ui::confirm::ACTION)),
+            Message::QuitAnswered(false),
+            Message::QuitAnswered(true),
+        ))
+    }
+
     pub fn dialog_ring(&self, position: usize) -> bool {
         // A question that wants the cluster's name starts in its name
         // field, which draws its own focus: no button wears the ring.

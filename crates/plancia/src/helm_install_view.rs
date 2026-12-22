@@ -21,10 +21,14 @@ const FIELD_WIDTH: f32 = 480.0;
 /// The widest the lists of the Chart step grow: the repositories and
 /// the charts found in them.
 const LIST_WIDTH: f32 = 760.0;
+/// The width of the version beside the chart.
+const VERSION_WIDTH: f32 = 200.0;
 /// How many charts of a search show.
 const FOUND_SHOWN: usize = 40;
 /// The room of the command at the foot: two lines of it.
-const COMMAND_HEIGHT: f32 = 30.0;
+const COMMAND_HEIGHT: f32 = 2.0 * COMMAND_LINE;
+/// The height of a line of it.
+const COMMAND_LINE: f32 = 16.0;
 
 impl App {
     pub(crate) fn helm_plan_page<'a>(
@@ -78,7 +82,9 @@ impl App {
                     .size(MONO)
                     .font(font::MONO)
                     .color(t.color(T::TextSecondary))
-                    .wrapping(Wrapping::WordOrGlyph);
+                    .line_height(iced::Pixels(COMMAND_LINE))
+                    .wrapping(Wrapping::Word);
+                // Two whole lines, broken at spaces; the copy has it all.
                 row![container(line).width(Length::Fill).max_height(COMMAND_HEIGHT).clip(true), copy]
                     .spacing(SPACE_2)
                     .align_y(Alignment::Center)
@@ -92,8 +98,12 @@ impl App {
         if plan.step != Step::Preview {
             foot = foot.push(widget::text_button(t, "Next", Btn::Secondary, Some(send(Event::Next))));
         }
-        foot =
-            foot.push(widget::labelled_button(t, run_icon, plan.verb(), Btn::Primary, can.then(|| send(Event::Run))));
+        let run = widget::labelled_button(t, run_icon, plan.verb(), Btn::Primary, can.then(|| send(Event::Run)));
+        // Disabled, it says what is missing where the pointer is too.
+        foot = foot.push(match &problem {
+            Some(problem) => plancia_ui::tip::tip(t, run, problem.clone()),
+            None => run,
+        });
         let mut page = column![header, container(body).height(Length::Fill)].spacing(SPACE_3);
         if let Some(failure) = &plan.failure {
             let said = format!("{} failed. Helm said: {}", plan.verb(), failure.trim());
@@ -114,9 +124,6 @@ impl App {
         use plancia_ui::form::{self, Field};
         let t = self.theme();
         let send = move |event| Message::Helm(id, HelmEvent::Plan(event));
-        let capped = |control: Element<'a, Message>| -> Element<'a, Message> {
-            container(control).max_width(FIELD_WIDTH).into()
-        };
         let chart = input::text_field(
             t,
             "repository/chart, oci://registry/chart, a folder or an archive",
@@ -137,12 +144,22 @@ impl App {
                 send(Event::Version(version))
             })
         };
-        let mut chart = Field::new("Chart", capped(chart));
+        let mut chart = Field::new("Name or address", chart);
         if matches!(plan.what, What::Upgrade(_)) {
             chart =
                 chart.help(t, "Helm does not record where a chart came from: give the chart as helm upgrade takes it.");
         }
-        let source = form::section(t, "Chart", [chart.view(t), Field::new("Version", version).view(t)]);
+        // Side by side, so that the step fits a window of the usual size.
+        let source = form::section(
+            t,
+            "Chart",
+            [container(
+                row![chart.view(t), container(Field::new("Version", version).view(t)).width(VERSION_WIDTH)]
+                    .spacing(SPACE_4),
+            )
+            .max_width(FIELD_WIDTH + SPACE_4 + VERSION_WIDTH)
+            .into()],
+        );
         let repositories = form::section(
             t,
             "Repositories",
@@ -166,14 +183,11 @@ impl App {
                     plan.options.create_namespace,
                     Some(send(Event::CreateNamespace(!plan.options.create_namespace))),
                 );
-                form::section(
-                    t,
-                    "Release",
-                    [
-                        Field::new("Name", capped(name)).view(t),
-                        Field::new("Namespace", capped(namespace)).note(create).view(t),
-                    ],
+                let pair = container(
+                    row![Field::new("Name", name).view(t), Field::new("Namespace", namespace).view(t)].spacing(SPACE_4),
                 )
+                .max_width(FIELD_WIDTH);
+                form::section(t, "Release", [pair.into(), create])
             }
             What::Upgrade(release) => {
                 let fact = |label: &'static str, value: String| {
