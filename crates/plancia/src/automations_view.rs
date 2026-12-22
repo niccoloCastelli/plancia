@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, responsive, row, scrollable, stack, text};
+use iced::widget::{Space, button, column, container, responsive, row, scrollable, stack, text, text_editor};
 use iced::{Alignment, Element, Length, Padding};
 use plancia_automation::batch::State;
 use plancia_automation::library::{Entry, Scope};
@@ -73,6 +73,19 @@ fn kinds_of(targets: &[Target]) -> String {
 
 /// How many resources of a selection a question names before it counts.
 const NAMED: usize = 8;
+
+/// How many lines a field of several lines shows before anything is
+/// typed; it grows with its text.
+const TEXT_LINES: usize = 5;
+
+/// A value on a chip: its first line, cut where it gets long, so that a
+/// query of twenty lines stays a chip.
+fn brief(value: &str) -> String {
+    const ROOM: usize = 48;
+    let first = value.lines().next().unwrap_or_default();
+    let cut: String = first.chars().take(ROOM).collect();
+    if cut.len() < first.len() || value.lines().nth(1).is_some() { format!("{cut}…") } else { cut }
+}
 
 fn mono<'a>(t: &'a plancia_ui::Theme, value: impl Into<String>, token: T) -> iced::widget::Text<'a> {
     text(value.into()).size(MONO).font(font::MONO).color(t.color(token))
@@ -525,7 +538,7 @@ impl App {
             .color(t.color(T::TextSecondary));
         let mut facts = row![when].spacing(SPACE_3).align_y(Alignment::Center);
         for (name, value) in &record.params {
-            facts = facts.push(widget::chip(t, format!("{name}={value}")));
+            facts = facts.push(widget::chip(t, format!("{name}={}", brief(value))));
         }
         let output: Element<'a, Message> = if model.output.is_empty() {
             widget::muted(
@@ -696,7 +709,7 @@ impl App {
                     send(Event::Cancel),
                 )
             }
-            Ask::Run { automation, targets, inputs, offered, preview } => {
+            Ask::Run { automation, targets, inputs, areas, offered, preview } => {
                 let several = targets.len() > 1;
                 let on = match targets.as_slice() {
                     [] => format!("In cluster {}", tab.context),
@@ -717,7 +730,7 @@ impl App {
                     body = body.push(text(automation.description.clone()).size(UI).color(t.color(T::Text)));
                 }
                 for (index, input) in inputs.iter().enumerate() {
-                    body = body.push(self.automation_input(id, index, input));
+                    body = body.push(self.automation_input(id, index, input, areas.get(&index)));
                 }
                 if several && !offered.is_empty() {
                     let said = "A value left as it is offered is worked out for each resource; one you change is the \
@@ -773,22 +786,33 @@ impl App {
         })
     }
 
-    /// One value asked for before a run: a field, a tick or a choice.
-    fn automation_input<'a>(&'a self, id: TabId, index: usize, input: &'a Input) -> Element<'a, Message> {
+    /// One value asked for before a run: a field, a field of several
+    /// lines (`area`), a tick or a choice.
+    fn automation_input<'a>(
+        &'a self,
+        id: TabId,
+        index: usize,
+        input: &'a Input,
+        area: Option<&'a text_editor::Content>,
+    ) -> Element<'a, Message> {
         let t = self.theme();
         let send = move |value: String| Message::Automations(id, Event::Input(index, value));
-        let control: Element<'a, Message> = match input.param.kind {
-            ParamType::Boolean => {
+        let control: Element<'a, Message> = match (input.param.kind, area) {
+            // Enter starts a new line here; the Run button runs.
+            (ParamType::Text, Some(area)) => input::text_area(t, area, "", TEXT_LINES, move |action| {
+                Message::Automations(id, Event::Area(index, action))
+            }),
+            (ParamType::Boolean, _) => {
                 let on = input.value == "true";
                 widget::checkbox(t, "", on, Some(send((!on).to_string())))
             }
-            ParamType::Choice => input::select(t, input.param.choices.as_slice(), Some(input.value.clone()), send),
+            (ParamType::Choice, _) => input::select(t, input.param.choices.as_slice(), Some(input.value.clone()), send),
             _ => input::text_field(t, "", &input.value, send, Some(Message::Automations(id, Event::Confirm))),
         };
         let mut block = column![
             row![text(input.param.name.clone()).size(UI).color(t.color(T::TextSecondary)).width(120), control]
                 .spacing(SPACE_3)
-                .align_y(Alignment::Center)
+                .align_y(if area.is_some() { Alignment::Start } else { Alignment::Center })
         ]
         .spacing(2);
         if !input.param.description.is_empty() {
