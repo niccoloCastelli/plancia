@@ -868,11 +868,42 @@ impl App {
         self.sync_create();
         // The resource view may have asked for the keyboard to move.
         self.settle_focus();
+        // A big Helm release is decoded on a thread of its own, so the
+        // window goes on drawing while it is read.
+        let task = match self.helm_reads() {
+            Some(reads) => Task::batch([task, reads]),
+            None => task,
+        };
         // The fleet page holds what it shows of every connected cluster.
         match self.sync_fleet() {
             Some(read) => Task::batch([task, read]),
             None => task,
         }
+    }
+
+    /// Hand what the Helm sections want read to threads of their own;
+    /// each answers its section with an event.
+    fn helm_reads(&mut self) -> Option<Task<Message>> {
+        let mut tasks = Vec::new();
+        for tab in &mut self.tabs {
+            let id = tab.id;
+            let Some(helm) = &mut tab.helm else { continue };
+            for reading in helm.take_reads() {
+                let key = reading.key().clone();
+                tasks.push(Task::perform(
+                    async move {
+                        match tokio::task::spawn_blocking(move || reading.run()).await {
+                            Ok(event) => event,
+                            Err(error) => {
+                                crate::helm::Event::Decoded(key, Err(format!("the release could not be read: {error}")))
+                            }
+                        }
+                    },
+                    move |event| Message::Helm(id, event),
+                ));
+            }
+        }
+        (!tasks.is_empty()).then(|| Task::batch(tasks))
     }
 
     /// Whether a cluster is protected or read-only, and the name it is

@@ -142,7 +142,11 @@ impl App {
                 vec![
                     Cell::Text(Cow::Borrowed(release.name.as_str())),
                     Cell::Secondary(Cow::Borrowed(release.namespace.as_str())),
-                    Cell::Text(Cow::Borrowed(release.chart.as_str())),
+                    // A big release is still being decoded.
+                    match release.reading {
+                        true => Cell::Secondary(Cow::Borrowed("Reading\u{2026}")),
+                        false => Cell::Text(Cow::Borrowed(release.chart.as_str())),
+                    },
                     Cell::Mono(Cow::Borrowed(release.chart_version.as_str())),
                     Cell::Mono(Cow::Borrowed(release.app_version.as_str())),
                     Cell::Status(
@@ -270,6 +274,7 @@ impl App {
             .into()
         };
         let content: Element<'a, Message> = match panel.tab {
+            Tab::Values | Tab::Manifest if panel.release.is_none() => self.helm_reading(panel),
             Tab::Summary => self.helm_summary(id, helm, panel),
             Tab::Values => {
                 let which = detail::segmented(
@@ -306,10 +311,23 @@ impl App {
         detail::side_panel(t, panel.name.clone(), meta, width, send(Event::Close), column![head, content])
     }
 
+    /// In place of a tab while its release is read: the spinner, for a
+    /// big release that is decoded away from the window, or nothing
+    /// where the panel already says why it cannot be shown.
+    fn helm_reading<'a>(&'a self, panel: &'a Detail) -> Element<'a, Message> {
+        let t = self.theme();
+        let said: Element<'a, Message> = match (&panel.error, panel.reading) {
+            (Some(_), _) => Space::new().into(),
+            (None, true) => widget::loading(t, "Reading the release. A big one takes a moment."),
+            (None, false) => widget::loading(t, "Reading the release."),
+        };
+        container(said).padding(SPACE_4).into()
+    }
+
     fn helm_summary<'a>(&'a self, id: TabId, helm: &'a Helm, panel: &'a Detail) -> Element<'a, Message> {
         let t = self.theme();
         let send = move |event| Message::Helm(id, event);
-        let Some(release) = &panel.release else { return widget::muted(t, "Reading the release...") };
+        let Some(release) = &panel.release else { return self.helm_reading(panel) };
         let updated = release.updated.map(|at| format!("{} ago", age(self.now - at))).unwrap_or_default();
         let fact = |label: &'static str, value: String| {
             let shown: Element<'a, Message> = text(value).size(UI).color(t.color(T::Text)).into();
@@ -489,13 +507,16 @@ impl App {
     /// and a press on it leads to the list of its kind, on that object.
     fn helm_resources<'a>(&'a self, id: TabId, panel: &'a Detail, width: f32) -> Element<'a, Message> {
         let t = self.theme();
+        if panel.release.is_none() {
+            return self.helm_reading(panel);
+        }
         if panel.resources.is_empty() {
             return container(widget::muted(t, "The manifest of this revision holds no objects."))
                 .padding(SPACE_4)
                 .into();
         }
         let Some(live) = &panel.live else {
-            return container(widget::muted(t, "Reading the release...")).padding(SPACE_4).into();
+            return self.helm_reading(panel);
         };
         // A narrow panel leaves the kind to the icon and its tooltip, and
         // the restarts to the lists; the OOM mark shows at any width.

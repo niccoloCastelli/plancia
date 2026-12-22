@@ -208,6 +208,8 @@ impl CodeDoc {
     /// Replace the text, keeping folded the blocks whose first line is
     /// still there (the n-th line with that text stays folded).
     pub fn set_source(&mut self, source: &str) {
+        // A folded line is known again by its text and by how many
+        // lines with the same text stand before it.
         let key = |lines: &[String], index: usize| {
             let nth = lines[..index].iter().filter(|l| **l == lines[index]).count();
             (lines[index].clone(), nth)
@@ -215,8 +217,24 @@ impl CodeDoc {
         let kept: BTreeSet<(String, usize)> = self.folded.iter().map(|&i| key(&self.lines, i)).collect();
         self.lines = source.lines().map(str::to_string).collect();
         self.ends = fold_regions(&self.lines);
-        self.folded =
-            (0..self.lines.len()).filter(|&i| self.ends[i].is_some() && kept.contains(&key(&self.lines, i))).collect();
+        // Counted in one pass over the new text, and only for the texts
+        // that were folded: a long document with nothing folded costs
+        // nothing here.
+        self.folded.clear();
+        if !kept.is_empty() {
+            let wanted: BTreeSet<&str> = kept.iter().map(|(text, _)| text.as_str()).collect();
+            let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+            for (index, line) in self.lines.iter().enumerate() {
+                if !wanted.contains(line.as_str()) {
+                    continue;
+                }
+                let nth = seen.entry(line.as_str()).or_default();
+                if self.ends[index].is_some() && kept.contains(&(line.clone(), *nth)) {
+                    self.folded.insert(index);
+                }
+                *nth += 1;
+            }
+        }
         self.render();
     }
 
