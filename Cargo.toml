@@ -91,6 +91,13 @@ serde-saphyr = "2"
 # The icon in the system tray on Linux: the StatusNotifierItem protocol
 # over D-Bus, in Rust alone (no GTK), on the tokio runtime iced runs on.
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+# The logins Plancia keeps (Prometheus) go to the desktop's keyring: the
+# Secret Service over D-Bus on Linux, on the zbus that the tray already
+# builds and with ciphers in Rust (no OpenSSL, no libdbus), and the
+# Keychain on macOS. `keyring-core` is the common front of the two.
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-tokio-crypto-rust"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 # Giving the desktop's start-up token back on Wayland (`startup.rs`): the
 # same crates, at the same versions, that winit talks to the compositor
 # with, on the system's libwayland so that the window's connection can

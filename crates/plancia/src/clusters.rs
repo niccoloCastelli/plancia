@@ -881,8 +881,13 @@ impl App {
                 .help(t, said)
                 .help(
                     t,
-                    "The login is kept in logins.toml beside Plancia's settings, as typed, in a file only you \
-                     can read.",
+                    match &self.logins_place {
+                        plancia_core::vault::Place::File(_) => {
+                            "The login is kept in logins.toml beside Plancia's settings, as typed, in a file \
+                             only you can read: the system keyring is not used (Settings says why)."
+                        }
+                        _ => "The login is kept in the system keyring.",
+                    },
                 )
                 .view(t)
         };

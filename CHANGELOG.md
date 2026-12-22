@@ -18,8 +18,16 @@
   cluster and reaches over one connection through the cluster, without
   opening a port on this computer. That server wants a login of an Argo CD
   account: the cluster's settings have an **Argo CD** section for a token,
-  or a user name and password, kept in `logins.toml` like the login of
-  Prometheus.
+  or a user name and password, kept with the login of Prometheus.
+- Logins are kept in the system keyring, no longer in a plain file: the
+  Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC) and the
+  Keychain on macOS, as one entry named "Plancia logins". The logins
+  that an earlier version wrote to `logins.toml` move into the
+  keyring the first time this one starts, and the file is removed once the
+  keyring holds them. Where there is no keyring, or it stays locked,
+  `logins.toml` goes on being used as before; Settings, under Files, says
+  where the logins are and why. `PLANCIA_KEYRING=off` keeps them in the
+  file on purpose.
 - Every table sorts by a press on a column's header, as the lists of
   resources do: ascending, then descending, then back to its own order,
   with the same arrow in the header. New with this: Traffic paths, the

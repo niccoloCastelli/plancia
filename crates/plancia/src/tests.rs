@@ -39,6 +39,7 @@ mod files;
 mod fleet;
 mod forwards;
 mod kept;
+mod keyring;
 mod logs;
 mod palette;
 mod protect;

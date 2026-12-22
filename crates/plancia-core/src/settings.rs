@@ -11,8 +11,9 @@
 //! in the kubeconfig file and are never copied here.
 //!
 //! The one secret Plancia keeps itself, the login of a Prometheus that
-//! wants one, is not in the settings file either: it is in `logins.toml`
-//! beside it ([`Logins`]), a file only its owner can read.
+//! wants one, is not in the settings file either: it is in the desktop's
+//! keyring ([`crate::vault`]), or, where there is none, in `logins.toml`
+//! beside the settings ([`Logins`]), a file only its owner can read.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -155,13 +156,15 @@ pub struct ClusterLogin {
     pub login: Login,
 }
 
-/// The logins file: the logins of the Prometheus of the clusters that
-/// have one. It lives beside the settings file as `logins.toml`, apart
-/// from it so that the settings can be shown, copied or kept in a
-/// repository without a password in them. The passwords and tokens are
-/// in it as they were typed, not encrypted: what protects them is that
-/// the file is written for its owner alone (mode 0600 on Unix). It is
-/// removed when the last login is.
+/// The logins Plancia keeps: those of the Prometheus of the clusters
+/// that have one. They are kept apart from the settings, so that the
+/// settings can be shown, copied or kept in a repository without a
+/// password in them: in the desktop's keyring ([`crate::vault`]), and
+/// only where there is none in `logins.toml` beside the settings file.
+/// In that file the passwords and tokens are as they were typed, not
+/// encrypted: what protects them is that the file is written for its
+/// owner alone (mode 0600 on Unix). It is removed when the last login
+/// is.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Logins {
@@ -196,16 +199,56 @@ impl Logins {
             // The parser's message can quote the line it stopped at,
             // which may hold a password: it is not passed on.
             Err(_) => {
-                let warning = format!("the logins file {} is not valid, so no login is used", path.display());
+                let warning =
+                    format!("the logins file {} is not valid, so the logins in it are not used", path.display());
                 (Self::default(), Some(warning))
             }
         }
     }
 
+    /// The logins as the text that is kept: in the keyring's entry, or
+    /// in the file.
+    pub fn to_text(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// The logins a kept text holds; `None` for a text that is not one.
+    pub fn from_text(text: &str) -> Option<Self> {
+        toml::from_str(text).ok()
+    }
+
+    /// Every list of logins there is, by what they log in to.
+    fn lists(&self) -> [&Vec<ClusterLogin>; 2] {
+        [&self.prometheus, &self.argocd]
+    }
+
+    fn lists_mut(&mut self) -> [&mut Vec<ClusterLogin>; 2] {
+        [&mut self.prometheus, &mut self.argocd]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many logins there are.
+    pub fn len(&self) -> usize {
+        self.lists().iter().map(|list| list.len()).sum()
+    }
+
+    /// These logins and those of `newer`, whose login wins where both
+    /// have one for the same cluster.
+    pub fn with(mut self, newer: &Logins) -> Logins {
+        for (list, new) in self.lists_mut().into_iter().zip(newer.lists()) {
+            list.retain(|l| !new.iter().any(|n| n.kubeconfig == l.kubeconfig && n.context == l.context));
+            list.extend(new.iter().cloned());
+        }
+        self
+    }
+
     /// Write the logins to `path`, readable by its owner alone, or
     /// remove the file when there are none.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if self.prometheus.is_empty() && self.argocd.is_empty() {
+        if self.is_empty() {
             return match std::fs::remove_file(path) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
                 _ => Ok(()),

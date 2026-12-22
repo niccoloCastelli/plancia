@@ -91,6 +91,7 @@ pub mod sort;
 pub mod status;
 pub mod store;
 pub mod traffic;
+pub mod vault;
 pub mod view;
 pub mod views;
 pub mod yaml;

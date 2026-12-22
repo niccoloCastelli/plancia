@@ -110,6 +110,11 @@ fn the_diff_tab_asks_for_a_login_and_then_shows_what_differs() {
     let kept = app.logins.argocd_of(&server.kubeconfig(), &context);
     assert_eq!(kept, Login::Bearer { token: Secret::new("abc.def") });
     assert_eq!(app.logins.prometheus_of(&server.kubeconfig(), &context), Login::None);
+    // It counts among the logins the keyring keeps, and is told from an
+    // older one for the same cluster as any login is.
+    assert_eq!(app.logins.len(), 1);
+    let older = plancia_core::Logins::default().with(&app.logins);
+    assert_eq!(older.argocd_of(&server.kubeconfig(), &context), kept);
     // The diff that was refused is read again with the login: this
     // time by the app's own task, which looks for Argo CD's API server
     // among the Services of the cluster, where the fake one has none.
