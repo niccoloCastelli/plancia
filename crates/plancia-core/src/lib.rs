@@ -3,6 +3,8 @@
 //!
 //! - [`kubeconfig`] finds and merges kubeconfig files (`~/.kube/config`,
 //!   `KUBECONFIG`) and remembers which file each context came from.
+//! - [`kubeconfig_remove`] takes a cluster out of the kubeconfig file it
+//!   comes from, the only edit Plancia makes to one.
 //! - [`catalog`] turns the merged kubeconfig into a [`Catalog`]: one
 //!   [`ClusterEntry`] per context, each with a [`ConnectionState`].
 //! - [`session`] holds a [`ClusterSession`]: a connected client for one
@@ -72,6 +74,7 @@ pub mod forward;
 pub mod gate;
 pub mod gateway;
 pub mod kubeconfig;
+pub mod kubeconfig_remove;
 pub mod logs;
 pub mod metrics;
 pub mod node_shell;

@@ -79,7 +79,24 @@ the kubeconfig work as they do with `kubectl`.
   read.
 - **File, Import kubeconfig** adds another file. Only its path is kept;
   credentials stay in the file. Nothing Plancia does changes a kubeconfig
-  file.
+  file, with one exception, the next entry.
+- A **right click on a cluster** opens its menu: on its tile in the
+  cluster bar, on its row of the Clusters page and on its card of the
+  Fleet page. **Hide** takes that one cluster out of the cluster bar and
+  the Clusters page and changes nothing else: the other clusters of its
+  file stay, and Settings lists the hidden ones with a way back. (A whole
+  file you added is forgotten in Settings, under the kubeconfig files.)
+  **Remove from kubeconfig...** edits
+  the kubeconfig file the cluster comes from: the context goes, and with
+  it the cluster and the user entry it names, unless another context of
+  any of your kubeconfig files still uses them; `current-context` is
+  emptied when it named that context. The question before it names the
+  file and lists what goes and what stays. The credentials in what is
+  removed are lost with it, and there is no undo, so keep a copy of
+  anything you cannot get again. The rest of the file is left exactly as
+  it was written; a file that is not laid out the way kubectl writes one
+  is written again whole, without its comments, and the question says so
+  first. On a protected cluster the question wants the cluster's name.
 - A cluster's **settings** hold the name and the two letters it goes by in
   Plancia, where its Prometheus is, and how careful Plancia is with it
   (below).
@@ -759,7 +776,7 @@ change applies at once.
 | Automations, runs at a time | How many runs go at once when an automation is started on several resources |
 | Shell on a node | The image and the namespace of the pod a node shell runs through |
 | Window | Whether closing the window keeps Plancia running in the system tray (Linux) |
-| Hidden clusters | Clusters you removed from view, to show again |
+| Hidden clusters | Clusters you hid, to show again |
 
 They are kept in `~/.config/plancia/settings.toml` (under
 `$XDG_CONFIG_HOME` when that is set), with the layout of the window, your

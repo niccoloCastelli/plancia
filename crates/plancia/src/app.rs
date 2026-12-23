@@ -361,6 +361,10 @@ pub enum Message {
     MenuHover(usize),
     /// Open the pop-up menu of this context's avatar in the rail, or close it.
     RailMenu(Option<String>),
+    /// Open the same menu of a context where the pointer is in the
+    /// window: a right-click on its row of the Clusters page or on its
+    /// card of the Fleet page.
+    ClusterMenu(String, iced::Point),
     ShowDialog(Option<Dialog>),
     /// Escape: close whatever floats above the window.
     Dismiss,
@@ -943,6 +947,10 @@ impl App {
         if matches!(message, Message::Shell(crate::shell::Msg::Cluster(ClusterMsg::Unguard))) {
             return self.unguard_withheld();
         }
+        // So is taking a protected cluster out of its kubeconfig file.
+        if matches!(message, Message::Shell(crate::shell::Msg::Cluster(ClusterMsg::RemoveEntry))) {
+            return self.remove_entry_withheld();
+        }
         let id = match message {
             Message::Browse(id, Action::Ask(AskEvent::Confirm))
             | Message::Helm(id, crate::helm::Event::Confirm)
@@ -1090,7 +1098,7 @@ impl App {
             self.dialog = None;
         }
         match &message {
-            Message::Menu(_) | Message::MenuHover(_) | Message::RailMenu(_) => {}
+            Message::Menu(_) | Message::MenuHover(_) | Message::RailMenu(_) | Message::ClusterMenu(..) => {}
             // Background traffic leaves an open menu alone.
             Message::Resources(..)
             | Message::Tick
@@ -1823,6 +1831,13 @@ impl App {
             Message::RailMenu(context) => {
                 self.menu = None;
                 self.rail_menu = context;
+                self.shell.cluster_menu_at = None;
+                Task::none()
+            }
+            Message::ClusterMenu(context, at) => {
+                self.menu = None;
+                self.rail_menu = Some(context);
+                self.shell.cluster_menu_at = Some(at);
                 Task::none()
             }
             Message::ShowDialog(dialog) => {

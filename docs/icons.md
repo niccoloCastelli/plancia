@@ -28,7 +28,7 @@ pulls one in from elsewhere while building a feature.
 
 ## Bundled now
 
-Lucide (139): the icons of the design system's set, all from the
+Lucide (140): the icons of the design system's set, all from the
 `lucide-static` 1.66.0 package on npm. The conversion to the bundled format
 (no licence comment, no `class`, stroke width 1.5) reproduces the files that
 were here before byte for byte.
@@ -217,7 +217,8 @@ Every name in the mapping below is bundled.
 | The corner of a protected cluster's tile (the tick of shield-check fills in at that size) | shield |
 | Tile menu: Protected; the Protected badge of the title bar; the name field of a confirmation | shield-check |
 | Tile menu: Read-only; the corner of a read-only cluster's tile, also when it is protected too; the Read-only badge of the title bar; the note beside disabled commands | lock |
-| Tile menu: Remove, after the separator, in danger-text | trash-2 |
+| Cluster menu: Hide, after the separator | eye-off |
+| Cluster menu: Remove from kubeconfig, last, in danger-text (the one row that edits a kubeconfig file) | file-x |
 | EndpointSlice | route |
 | PodDisruptionBudget | shield-check |
 | PriorityClass | list-ordered |

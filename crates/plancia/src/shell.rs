@@ -380,7 +380,12 @@ impl App {
                 .with_icon(named("lock"))
                 .check(protect.read_only),
             MenuItem::Separator,
-            when(known, "Remove", ClusterMsg::AskRemove(to())).with_icon(named("trash-2")).destructive(),
+            // Out of sight only: nothing is removed anywhere.
+            when(known, "Hide", ClusterMsg::AskHide(to())).with_icon(named("eye-off")),
+            // The one row that edits a kubeconfig file.
+            when(known, crate::clusters::REMOVE_ENTRY, ClusterMsg::AskRemoveEntry(to()))
+                .with_icon(named("file-x"))
+                .destructive(),
         ]
     }
 
@@ -444,7 +449,16 @@ impl App {
             };
             layers.push(menu::under(anchor, menu::menu(t, self.menu_items(index), row), Message::Menu(None)));
         }
-        if let Some(context) = &self.rail_menu {
+        if let Some(context) = &self.rail_menu
+            && let Some(pointer) = self.shell.cluster_menu_at
+        {
+            // Asked for on a row of the Clusters page or a card of the
+            // Fleet page: where the pointer was, kept inside the window.
+            let items = self.cluster_menu_items(context);
+            let window = self.shell.window_size().unwrap_or(iced::Size::new(f32::MAX, self.shell.window_height));
+            let at = menu::place(pointer, iced::Size::new(MENU_WIDTH, menu::height(&items)), window);
+            layers.push(menu::at(at, menu::menu(t, items, row), Message::RailMenu(None)));
+        } else if let Some(context) = &self.rail_menu {
             let tiles = self.cluster_tiles();
             if let Some(position) = tiles.iter().position(|(c, _)| c == context) {
                 let favourites = tiles.iter().filter(|(_, favourite)| *favourite).count();
@@ -850,6 +864,10 @@ pub struct State {
     /// What the shell has to say in passing, over whatever page shows:
     /// that the settings of a cluster were saved.
     pub toasts: plancia_ui::toast::Toasts,
+    /// Where in the window the menu of a cluster opens, when it was
+    /// asked for with the pointer outside the cluster bar. `None`: beside
+    /// the cluster's tile.
+    pub cluster_menu_at: Option<Point>,
     /// How far the tiles of the cluster bar are scrolled.
     pub cluster_scroll: f32,
     /// How far the left menu is scrolled.
@@ -903,6 +921,7 @@ impl Default for State {
             shortcuts: false,
             cluster_dialog: None,
             toasts: Default::default(),
+            cluster_menu_at: None,
             cluster_scroll: 0.0,
             nav_scroll: 0.0,
             dialog_button: None,
@@ -1062,7 +1081,8 @@ impl App {
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
-                ClusterDialog::Remove { .. } => "cluster-remove",
+                ClusterDialog::Hide { .. } => "cluster-hide",
+                ClusterDialog::RemoveEntry { .. } => "cluster-remove-entry",
                 ClusterDialog::Unguard { .. } => "cluster-unguard",
             })
         } else {
@@ -1103,6 +1123,7 @@ impl App {
                 | Message::Fleet(_)
                 | Message::Menu(Some(_))
                 | Message::RailMenu(Some(_))
+                | Message::ClusterMenu(..)
                 | Message::ShowDialog(_)
                 | Message::Views(..)
                 | Message::Pins(..)
@@ -1163,7 +1184,11 @@ impl App {
                 true
             }
             // The list of tiles also reports a scroll while a menu is open.
-            Msg::Cluster(message) => !matches!(message, ClusterMsg::Scrolled(_)),
+            // So may the answer about a kubeconfig file, read meanwhile.
+            Msg::Cluster(message) => !matches!(
+                message,
+                ClusterMsg::Scrolled(_) | ClusterMsg::EntryPlanned(..) | ClusterMsg::EntryRemoved(..)
+            ),
             _ => false,
         };
         if closes_menus {
@@ -1586,7 +1611,8 @@ impl App {
         if let Some(dialog) = &self.shell.cluster_dialog {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
-                ClusterDialog::Remove { .. } => ClusterMsg::Remove,
+                ClusterDialog::Hide { .. } => ClusterMsg::Hide,
+                ClusterDialog::RemoveEntry { .. } => ClusterMsg::RemoveEntry,
                 ClusterDialog::Unguard { .. } => ClusterMsg::Unguard,
             };
             let button = |message| Message::Shell(Msg::Cluster(message));
@@ -1634,7 +1660,9 @@ impl App {
     pub fn dialog_ring(&self, position: usize) -> bool {
         // A question that wants the cluster's name starts in its name
         // field, which draws its own focus: no button wears the ring.
-        let naming = self.active_tab().is_some_and(|tab| tab.name_wanted().is_some()) || self.unguard_name().is_some();
+        let naming = self.active_tab().is_some_and(|tab| tab.name_wanted().is_some())
+            || self.unguard_name().is_some()
+            || self.remove_entry_name().is_some();
         !naming && self.shell.focus.shows_ring(POPUP) && self.shell.dialog_button == Some(position)
     }
 

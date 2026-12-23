@@ -39,9 +39,17 @@ it: see [Build and run](#build-and-run).
 - A cluster can be starred as a favourite. Favourites come first in the
   cluster bar and on the Clusters page.
 - A cluster can be given a name and a two-letter short name of its own, and
-  removed from view. None of this touches a kubeconfig file: removing takes
-  an added file out of Plancia's settings, or hides a cluster of a file
-  Plancia always reads, and Settings shows hidden clusters again.
+  hidden from view. None of this touches a kubeconfig file: **Hide** takes
+  one cluster out of the cluster bar and the Clusters page, whatever file
+  it comes from, and Settings shows hidden clusters again. A file you
+  added is forgotten in Settings.
+- **Remove from kubeconfig...** is the one thing that edits a kubeconfig
+  file: it takes a cluster's context out of the file it comes from, with
+  the cluster and user entries nothing else uses, after a question that
+  lists what goes and what stays. The rest of the file is left as written.
+- A right click on a cluster opens its menu wherever clusters are listed:
+  its tile in the cluster bar, its row on the Clusters page, its card on
+  the Fleet page.
 - Every kind the cluster serves, built in or custom, can be browsed live:
   the sidebar sections (Nodes, Workloads, Config, Network, Storage,
   Namespaces, Access Control, Custom Resources) list their kinds, and the

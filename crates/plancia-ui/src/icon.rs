@@ -171,6 +171,7 @@ icons! {
     GitBranch => "lucide" / "git-branch",
     Library => "lucide" / "library",
     FileStack => "lucide" / "file-stack",
+    FileX => "lucide" / "file-x",
     // A template: the saved and starter templates of Create resource.
     LayoutTemplate => "lucide" / "layout-template",
     // Open a file from this computer.

@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- A cluster can be removed from its kubeconfig file: **Remove from
+  kubeconfig...**, the last row of a cluster's menu. It takes the context
+  out of the file it comes from, with the cluster and the user entry it
+  names when no other context of any kubeconfig Plancia reads still uses
+  them, and empties `current-context` when it named that context. The
+  question before it names the file and lists what goes, what stays and
+  why; a protected cluster wants its name typed first. The rest of the
+  file stays as it was written, comments included. A file that is not laid
+  out as kubectl writes it (JSON, say) is written again whole, and the
+  question says so. A file that changed while the question stood is left
+  alone. This is the only thing in Plancia that edits a kubeconfig file,
+  and it cannot be undone.
+- **Remove** in a cluster's menu is now **Hide**, and always hides that
+  one cluster. Before, for a cluster of a kubeconfig file added in Plancia
+  it took the whole file out, with every cluster in it; a file is still
+  forgotten in Settings.
+- The menu of a cluster, which its tile in the cluster bar has, also opens
+  with the right button on a row of the Clusters page and on a card of the
+  Fleet page.
+
 ## 1.3.1
 
 - Text can be copied from the terminal of an automation's run: a right

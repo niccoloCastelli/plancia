@@ -49,7 +49,7 @@
 //!   prints how much memory the process holds.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
 //!   with that menu or dialog open; `rename:<context>`,
-//!   `cluster-settings:<context>` and `remove:<context>` with that dialog
+//!   `cluster-settings:<context>` and `hide:<context>` with that dialog
 //!   of a cluster.
 //! - `PLANCIA_IMPORT=<file>` imports that kubeconfig as if it had been
 //!   picked in the file dialog.
@@ -138,7 +138,7 @@ pub fn settled() -> Task<Message> {
 }
 
 /// Called once when the app starts. `PLANCIA_OPEN=menu:<index>`,
-/// `settings`, `about` or `rail-menu:<context>` opens that part of the
+/// `settings`, `about`, `rail-menu:<context>` or `remove-entry:<context>` opens that part of the
 /// chrome, so a screenshot can show it.
 pub fn boot(_app: &mut crate::app::App) {
     #[cfg(feature = "screenshot")]
@@ -167,9 +167,26 @@ pub fn boot(_app: &mut crate::app::App) {
                     read_only: _app.protection_of(context).read_only,
                 });
             }
-            Some(("remove", context)) => {
-                _app.shell.cluster_dialog =
-                    Some(crate::clusters::ClusterDialog::Remove { context: context.to_string() });
+            Some(("hide", context)) => {
+                _app.shell.cluster_dialog = Some(crate::clusters::ClusterDialog::Hide { context: context.to_string() });
+            }
+            // The question of "Remove from kubeconfig", with a plan made
+            // up for the picture: no file is read or changed.
+            Some(("remove-entry", context)) => {
+                use plancia_core::kubeconfig_remove::{Entry, Fate, Plan};
+                let plan = Plan {
+                    path: plancia_core::kubeconfig::default_paths().into_iter().next().unwrap_or_default(),
+                    context: context.to_string(),
+                    cluster: Some(Entry { name: context.to_string(), fate: Fate::Removed }),
+                    user: Some(Entry { name: "admin".into(), fate: Fate::UsedBy(vec!["staging".into()]) }),
+                    current: true,
+                    rewritten: std::env::var_os("PLANCIA_REWRITTEN").is_some(),
+                };
+                _app.shell.cluster_dialog = Some(crate::clusters::ClusterDialog::RemoveEntry {
+                    context: context.to_string(),
+                    plan,
+                    typed: String::new(),
+                });
             }
             _ if what == "settings" => _app.dialog = Some(Dialog::Settings),
             _ if what == "about" => _app.dialog = Some(Dialog::About),
