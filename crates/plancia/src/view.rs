@@ -276,11 +276,17 @@ impl App {
         // width, with the same padding on both sides, and ends in a
         // hairline. The first slot is left empty for the star.
         let line = row![Space::new().width(ICON_BUTTON), cells].spacing(SPACE_3).align_y(Alignment::Center);
+        let held = self.cluster_menu_over(&entry.context);
         let open = button(container(line).center_y(Length::Fill).padding(Padding::from([0.0, SPACE_3])))
             .width(Length::Fill)
             .height(ROW_HEIGHT + SPACE_2 - BORDER_WIDTH)
             .padding(0)
-            .style(style::table_row(t, false))
+            .style(move |theme, status| {
+                // While its menu is open the row keeps the fill it has
+                // under the pointer.
+                let status = if held { button::Status::Hovered } else { status };
+                style::table_row(t, false)(theme, status)
+            })
             .on_press(Message::Open(entry.context.clone()));
         // The star lies over the row, not in it: a button inside a button
         // would open the cluster as well.

@@ -83,7 +83,8 @@ the kubeconfig work as they do with `kubectl`.
 - A **right click on a cluster** opens its menu: on its tile in the
   cluster bar, on its row of the Clusters page and on its card of the
   Fleet page. **Hide** takes that one cluster out of the cluster bar and
-  the Clusters page and changes nothing else: the other clusters of its
+  the Clusters page at once, with Undo in the toast that says so, and
+  changes nothing else: the other clusters of its
   file stay, and Settings lists the hidden ones with a way back. (A whole
   file you added is forgotten in Settings, under the kubeconfig files.)
   **Remove from kubeconfig...** edits

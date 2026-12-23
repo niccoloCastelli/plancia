@@ -346,6 +346,13 @@ impl App {
             })
     }
 
+    /// Whether the menu of this cluster is open where the pointer asked
+    /// for it, on its row of the Clusters page or its card of the Fleet
+    /// page: the row or the card then keeps its hover fill.
+    pub(crate) fn cluster_menu_over(&self, context: &str) -> bool {
+        self.shell.cluster_menu_at.is_some() && self.rail_menu.as_deref() == Some(context)
+    }
+
     /// The rows of the pop-up menu of a cluster tile.
     fn cluster_menu_items(&self, context: &str) -> Vec<MenuItem<Message>> {
         let open = match self.tabs.iter().find(|tab| tab.context == context) {
@@ -381,7 +388,7 @@ impl App {
                 .check(protect.read_only),
             MenuItem::Separator,
             // Out of sight only: nothing is removed anywhere.
-            when(known, "Hide", ClusterMsg::AskHide(to())).with_icon(named("eye-off")),
+            when(known, "Hide", ClusterMsg::Hide(to())).with_icon(named("eye-off")),
             // The one row that edits a kubeconfig file.
             when(known, crate::clusters::REMOVE_ENTRY, ClusterMsg::AskRemoveEntry(to()))
                 .with_icon(named("file-x"))
@@ -542,7 +549,7 @@ impl App {
                 &self.shell.toasts,
                 |toast| Message::Shell(Msg::Cluster(ClusterMsg::DismissToast(toast))),
                 |toast, hovered| Message::Shell(Msg::Cluster(ClusterMsg::HoverToast(toast, hovered))),
-                |toast| Message::Shell(Msg::Cluster(ClusterMsg::DismissToast(toast))),
+                |toast| Message::Shell(Msg::Cluster(ClusterMsg::ToastAction(toast))),
             ));
         }
         if let Some(open) = &self.palette {
@@ -864,6 +871,9 @@ pub struct State {
     /// What the shell has to say in passing, over whatever page shows:
     /// that the settings of a cluster were saved.
     pub toasts: plancia_ui::toast::Toasts,
+    /// The toast that says a cluster was hidden, and the cluster: its
+    /// Undo shows it again.
+    pub hide_undo: Option<(u64, plancia_core::Favourite)>,
     /// Where in the window the menu of a cluster opens, when it was
     /// asked for with the pointer outside the cluster bar. `None`: beside
     /// the cluster's tile.
@@ -921,6 +931,7 @@ impl Default for State {
             shortcuts: false,
             cluster_dialog: None,
             toasts: Default::default(),
+            hide_undo: None,
             cluster_menu_at: None,
             cluster_scroll: 0.0,
             nav_scroll: 0.0,
@@ -1081,7 +1092,6 @@ impl App {
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
-                ClusterDialog::Hide { .. } => "cluster-hide",
                 ClusterDialog::RemoveEntry { .. } => "cluster-remove-entry",
                 ClusterDialog::Unguard { .. } => "cluster-unguard",
             })
@@ -1611,7 +1621,6 @@ impl App {
         if let Some(dialog) = &self.shell.cluster_dialog {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
-                ClusterDialog::Hide { .. } => ClusterMsg::Hide,
                 ClusterDialog::RemoveEntry { .. } => ClusterMsg::RemoveEntry,
                 ClusterDialog::Unguard { .. } => ClusterMsg::Unguard,
             };

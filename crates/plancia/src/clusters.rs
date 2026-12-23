@@ -5,7 +5,8 @@
 //! before it does: "Remove from kubeconfig", which takes a cluster out
 //! of the file it comes from (`plancia_core::kubeconfig_remove`).
 
-use iced::widget::{Space, column, operation, row, text, text_input};
+use iced::widget::text::Wrapping;
+use iced::widget::{Space, column, container, operation, row, text, text_input};
 use iced::{Alignment, Element, Length, Padding, Task};
 use plancia_core::kubeconfig_remove::{self, Entry, Fate, Plan};
 use plancia_core::prometheus::{Login, Secret, Source};
@@ -47,9 +48,6 @@ pub const READ_ONLY_LABEL: &str = "Read-only";
 pub const READ_ONLY_HELP: &str = "Plancia changes nothing in this cluster: no edit, delete, scale, restart, drain or \
                                   cordon, no Helm or Argo CD action, no automation and no shell. Logs and \
                                   port-forwards still work.";
-
-/// What the question before hiding a cluster says last.
-pub const HIDE_KEEPS: &str = "The kubeconfig file itself is not changed or deleted.";
 
 /// The row of a cluster's menu that takes it out of its kubeconfig file,
 /// and the button that does it.
@@ -175,8 +173,6 @@ pub enum ClusterDialog {
         protected: bool,
         read_only: bool,
     },
-    /// Asking before the cluster is hidden from the bar and the catalog.
-    Hide { context: String },
     /// Asking before the cluster is taken out of the kubeconfig file it
     /// comes from: `plan` is what goes and what stays. For a protected
     /// cluster the question wants its name, typed into `typed`.
@@ -234,10 +230,11 @@ pub enum ClusterMsg {
     DismissToast(u64),
     HoverToast(u64, bool),
     Save,
-    /// Ask before hiding a context.
-    AskHide(String),
-    /// That question was answered with yes.
-    Hide,
+    /// Hide a context from the bar and the catalog, at once: the toast
+    /// that says so takes it back.
+    Hide(String),
+    /// The action of a toast of the shell was pressed: Undo.
+    ToastAction(u64),
     /// Ask before taking a context out of its kubeconfig file: the files
     /// are read first, to say what would go.
     AskRemoveEntry(String),
@@ -532,24 +529,28 @@ impl App {
                 }
             }
             ClusterMsg::Save => self.save_cluster(false),
-            ClusterMsg::AskHide(context) => {
-                if self.catalog.get(&context).is_some() {
-                    self.shell.cluster_dialog = Some(ClusterDialog::Hide { context });
-                }
-                Task::none()
-            }
-            ClusterMsg::Hide => {
-                let Some(ClusterDialog::Hide { context }) = self.shell.cluster_dialog.take() else {
-                    return Task::none();
-                };
-                // Only this cluster: the others of its file stay.
+            ClusterMsg::Hide(context) => {
+                // Only this cluster: the others of its file stay, and
+                // nothing of the file changes. No question: Undo in the
+                // toast, or Show in Settings, brings it back.
                 let Some(path) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
                     return Task::none();
                 };
+                let said = format!("{} is hidden", self.cluster_label(&context));
                 self.close_clusters(std::slice::from_ref(&context));
                 self.settings.set_hidden(&path, &context, true);
                 self.drop_hidden();
+                let toast = self.shell.toasts.push(plancia_ui::toast::Kind::Success, said, self.now);
+                self.shell.toasts.set_action(toast, "Undo");
+                self.shell.hide_undo = Some((toast, Favourite { kubeconfig: path, context }));
                 self.save_shell_settings()
+            }
+            ClusterMsg::ToastAction(id) => {
+                self.shell.toasts.dismiss(id);
+                match self.shell.hide_undo.take_if(|(toast, _)| *toast == id) {
+                    Some((_, hidden)) => self.update_cluster(ClusterMsg::Show(hidden)),
+                    None => Task::none(),
+                }
             }
             ClusterMsg::Close => {
                 // A no to the question of the settings dialog goes back
@@ -760,7 +761,6 @@ impl App {
                 let ticks = Ticks { favourite: *favourite, protected: *protected, read_only: *read_only };
                 Some(self.cluster_edit_dialog(context, name, short, *full, (prometheus, login, argo), ticks))
             }
-            ClusterDialog::Hide { context } => self.cluster_hide_dialog(context),
             ClusterDialog::RemoveEntry { context, plan, typed } => {
                 Some(self.cluster_remove_entry_dialog(context, plan, typed))
             }
@@ -1022,34 +1022,6 @@ impl App {
         fields
     }
 
-    /// The question before a cluster is hidden: one cluster, whatever
-    /// file it comes from, and nothing of the file changes.
-    fn cluster_hide_dialog<'a>(&'a self, context: &'a str) -> Option<Element<'a, Message>> {
-        let t = self.theme();
-        let close = msg(ClusterMsg::Close);
-        let label = self.cluster_label(context);
-        let path = display_path(&self.catalog.get(context)?.source);
-        let explain = format!(
-            "{label} is hidden from the cluster bar and the list of clusters. The other clusters of {path} stay \
-             as they are. Settings can show it again."
-        );
-        let mut body = column![text(explain).size(UI).color(t.color(T::Text))].spacing(SPACE_3);
-        if self.tabs.iter().any(|tab| tab.context == context) {
-            body = body.push(widget::muted(t, "The cluster is disconnected and its tab is closed."));
-        }
-        body = body.push(widget::muted(t, HIDE_KEEPS));
-        body = body.push(
-            row![
-                Space::new().width(Length::Fill),
-                chrome::dialog_button(t, "Cancel", Btn::Secondary, self.dialog_ring(0), Some(close.clone())),
-                chrome::dialog_button(t, "Hide", Btn::Primary, self.dialog_ring(1), Some(msg(ClusterMsg::Hide))),
-            ]
-            .spacing(SPACE_2),
-        );
-        let title = format!("Hide {label}?");
-        Some(chrome::modal(t, chrome::dialog(t, title, 520.0, body.spacing(SPACE_4), close.clone()), close))
-    }
-
     /// The question before a cluster is taken out of its kubeconfig
     /// file: the file, what goes, what stays and why.
     fn cluster_remove_entry_dialog<'a>(
@@ -1074,27 +1046,32 @@ impl App {
                 None => {}
             }
         }
-        let list = |title: String, lines: Vec<String>| {
-            let lines =
-                lines.into_iter().map(|line| text(line).size(MONO).font(font::MONO).color(t.color(T::Text)).into());
+        let mono = |line: String| text(line).size(MONO).font(font::MONO).color(t.color(T::Text));
+        let list = |title: &'static str, lines: Vec<String>| {
+            let lines = lines.into_iter().map(|line| mono(line).into());
             column![
                 text(title).size(UI).color(t.color(T::Text)),
                 column(lines).spacing(SPACE_1).padding(Padding::from([0.0, SPACE_3])),
             ]
             .spacing(SPACE_2)
         };
-        let mut body = column![
-            text(REMOVE_ENTRY_LOSS).size(UI).color(t.color(T::Text)),
-            list(format!("Removed from {}:", display_path(&plan.path)), goes),
+        // The file on a line of its own: a path breaks badly in a sentence.
+        let file = column![
+            text("The file that is edited:").size(UI).color(t.color(T::Text)),
+            container(mono(display_path(&plan.path)).wrapping(Wrapping::Glyph)).padding(Padding::from([0.0, SPACE_3])),
         ]
-        .spacing(SPACE_3);
+        .spacing(SPACE_2);
+        let mut body = column![text(REMOVE_ENTRY_LOSS).size(UI).color(t.color(T::Text)), file, list("Removed:", goes)]
+            .spacing(SPACE_3);
         if !stays.is_empty() {
-            body = body.push(list("Left where it is:".to_string(), stays));
+            body = body.push(list("Kept:", stays));
         }
         if plan.current {
             body = body.push(widget::muted(
                 t,
-                "It is the file's current context: that is emptied, so kubectl has none until one is chosen.",
+                format!(
+                    "{label} is the file's current context. It is cleared, so kubectl has none until one is chosen."
+                ),
             ));
         }
         if self.tabs.iter().any(|tab| tab.context == context) {
@@ -1121,8 +1098,10 @@ impl App {
             row![
                 Space::new().width(Length::Fill),
                 chrome::dialog_button(t, "Cancel", Btn::Secondary, self.dialog_ring(0), Some(close.clone())),
-                chrome::dialog_button(
+                // The icon of the menu's row, not the bin of a delete.
+                chrome::dialog_button_with(
                     t,
+                    plancia_ui::Icon::FileX,
                     REMOVE_ENTRY_ACTION,
                     Btn::Danger,
                     self.dialog_ring(1),
