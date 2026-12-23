@@ -49,7 +49,7 @@
 //!   prints how much memory the process holds.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
 //!   with that menu or dialog open; `rename:<context>`,
-//!   `cluster-settings:<context>` and `hide:<context>` with that dialog
+//!   `cluster-settings:<context>` and `cluster-menu:<context>@<x>,<y>`, `fleet-menu:<context>@<x>,<y>` with that dialog
 //!   of a cluster.
 //! - `PLANCIA_IMPORT=<file>` imports that kubeconfig as if it had been
 //!   picked in the file dialog.
@@ -167,8 +167,20 @@ pub fn boot(_app: &mut crate::app::App) {
                     read_only: _app.protection_of(context).read_only,
                 });
             }
-            Some(("hide", context)) => {
-                _app.shell.cluster_dialog = Some(crate::clusters::ClusterDialog::Hide { context: context.to_string() });
+            // The menu of a cluster where the pointer would have asked for
+            // it: `cluster-menu:<context>@<x>,<y>`, `fleet-menu:<context>@<x>,<y>`.
+            Some((kind @ ("cluster-menu" | "fleet-menu"), rest)) => {
+                let (context, at) = rest.split_once('@').unwrap_or((rest, "420,300"));
+                let (x, y) = at.split_once(',').unwrap_or(("420", "300"));
+                // On a card of the Fleet page: the cluster is opened, and
+                // its card says it is connecting.
+                if kind == "fleet-menu" {
+                    let _ = _app.update(crate::app::Message::Open(context.to_string()));
+                    let _ = _app.update(crate::app::Message::Fleet(crate::fleet::Event::Show));
+                }
+                _app.rail_menu = Some(context.to_string());
+                _app.shell.cluster_menu_at =
+                    Some(iced::Point::new(x.parse().unwrap_or(420.0), y.parse().unwrap_or(300.0)));
             }
             // The question of "Remove from kubeconfig", with a plan made
             // up for the picture: no file is read or changed.

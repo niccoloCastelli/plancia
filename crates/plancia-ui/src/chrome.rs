@@ -312,6 +312,19 @@ pub fn dialog_button<'a, M: Clone + 'a>(
     crate::focus::ring(theme, widget::text_button(theme, label, kind, on_press), ring, RADIUS_MD)
 }
 
+/// [`dialog_button`] with an icon of its own before the label: the one of
+/// the menu row that led to the dialog, where that is not the bin.
+pub fn dialog_button_with<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    glyph: Icon,
+    label: impl Into<String>,
+    kind: style::Btn,
+    ring: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    crate::focus::ring(theme, widget::labelled_button(theme, Some(glyph), label, kind, on_press), ring, RADIUS_MD)
+}
+
 /// Without desktop decorations the window needs its own resize handles:
 /// thin strips along the edges and larger corners, laid over everything
 /// else. Leave this layer out while the window is maximised.

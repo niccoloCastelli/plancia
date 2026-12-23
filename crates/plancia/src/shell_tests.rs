@@ -628,14 +628,19 @@ fn hiding_a_cluster_hides_that_one_and_leaves_its_file_alone() {
 
     let id = open(&mut app, "alpha");
     let _ = app.update(Message::RailMenu(Some("alpha".into())));
+    // No question: it is hidden at once, and the toast takes it back.
     drive(&mut app, |ui| ui.click("Hide").map(drop));
-    assert!(shows(&app, "Hide alpha?") && shows(&app, crate::clusters::HIDE_KEEPS));
-    // Focus starts on Cancel.
-    named(&mut app, Named::Enter);
     assert_eq!(app.shell.cluster_dialog, None);
-    assert!(app.catalog.get("alpha").is_some() && app.tab(id).is_some());
-    let _ = app.update(cluster(ClusterMsg::AskHide("alpha".into())));
-    drive(&mut app, |ui| ui.click("Hide").map(drop));
+    assert!(app.catalog.get("alpha").is_none());
+    assert!(shows(&app, "alpha is hidden"));
+    drive(&mut app, |ui| ui.click("Undo").map(drop));
+    assert!(app.settings.hidden.is_empty() && app.shell.toasts.is_empty());
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
+    assert!(app.catalog.get("alpha").is_some(), "Undo shows it again");
+    assert!(app.tab(id).is_none(), "its tab stays closed");
+    // Hidden again, and left hidden.
+    let id = open(&mut app, "alpha");
+    let _ = app.update(cluster(ClusterMsg::Hide("alpha".into())));
     assert!(app.catalog.get("alpha").is_none());
     assert!(app.tab(id).is_none(), "its tab is closed");
     assert_eq!(app.cluster_tiles().iter().map(|(c, _)| *c).collect::<Vec<_>>(), ["shared", "beta", "orphan"]);
@@ -644,7 +649,9 @@ fn hiding_a_cluster_hides_that_one_and_leaves_its_file_alone() {
     let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
     assert!(app.catalog.get("alpha").is_none());
 
-    // Settings lists it, with a way back.
+    // Settings lists it, with a way back, once the toast is gone.
+    let toast = app.shell.toasts.shown()[0].id;
+    let _ = app.update(cluster(ClusterMsg::DismissToast(toast)));
     let _ = app.update(Message::ShowDialog(Some(crate::app::Dialog::Settings)));
     assert!(shows(&app, "Hidden clusters") && shows(&app, "alpha"));
     drive(&mut app, |ui| ui.click("Show").map(drop));
@@ -658,9 +665,7 @@ fn hiding_a_cluster_hides_that_one_and_leaves_its_file_alone() {
     // one, and the others of the file stay.
     app.settings.kubeconfigs = vec![fixture("second.yaml")];
     let beta = open(&mut app, "beta");
-    let _ = app.update(cluster(ClusterMsg::AskHide("beta".into())));
-    assert!(shows(&app, "Hide beta?") && !shows(&app, "Remove beta?"));
-    drive(&mut app, |ui| ui.click("Hide").map(drop));
+    let _ = app.update(cluster(ClusterMsg::Hide("beta".into())));
     assert_eq!(app.settings.kubeconfigs, [fixture("second.yaml")], "the file is still read");
     assert!(app.tab(beta).is_none());
     assert!(app.catalog.get("beta").is_none() && app.catalog.get("orphan").is_some());
@@ -941,6 +946,8 @@ fn the_cluster_menu_opens_wherever_clusters_are_listed() {
     let at = app.shell.cluster_menu_at.expect("at the pointer");
     assert!(at.x > CLUSTER_BAR_WIDTH && at.y > TITLE_BAR, "{at:?}");
     assert!(shows(&app, "Connect") && shows(&app, REMOVE_ENTRY));
+    // Its row keeps the fill it has under the pointer, and no other.
+    assert!(app.cluster_menu_over("beta") && !app.cluster_menu_over("alpha"));
     // The press did not open the cluster under it.
     assert!(app.tabs.is_empty());
     // A row of it acts on that cluster and closes it.
@@ -957,9 +964,26 @@ fn the_cluster_menu_opens_wherever_clusters_are_listed() {
     right_click(&mut app, "alpha");
     assert_eq!(app.rail_menu.as_deref(), Some("alpha"));
     assert!(app.shell.cluster_menu_at.is_some() && shows(&app, "Disconnect") && shows(&app, REMOVE_ENTRY));
+    assert!(app.cluster_menu_over("alpha"));
     // The tile's own menu is beside the tile again.
     let _ = app.update(Message::RailMenu(Some("alpha".into())));
     assert_eq!(app.shell.cluster_menu_at, None);
+    assert!(!app.cluster_menu_over("alpha"));
+
+    // The first cluster cannot move up and the last cannot move down:
+    // those rows are off, and a press on one leaves the menu open.
+    let order: Vec<String> = app.cluster_tiles().iter().map(|(context, _)| context.to_string()).collect();
+    let (first, last) = (order.first().unwrap(), order.last().unwrap());
+    assert!(!app.can_move_cluster(first, true) && app.can_move_cluster(first, false));
+    assert!(app.can_move_cluster(last, true) && !app.can_move_cluster(last, false));
+    for (context, off, on) in [(first, "Move up", "Move down"), (last, "Move down", "Move up")] {
+        let _ = app.update(Message::RailMenu(Some(context.clone())));
+        drive(&mut app, |ui| ui.click(off).map(drop));
+        assert_eq!(app.rail_menu.as_ref(), Some(context), "{off} is off for {context}");
+        drive(&mut app, |ui| ui.click(on).map(drop));
+        assert_eq!(app.rail_menu, None, "{on} moved {context}");
+    }
+    assert_eq!(app.settings.cluster_order.len(), order.len());
 }
 
 /// "Remove from kubeconfig" says what goes and what stays, changes
@@ -990,7 +1014,10 @@ fn a_cluster_is_removed_from_the_kubeconfig_file_it_comes_from() {
         "cluster alpha",
         // The other context of the file is alice too.
         "user alice, still used by shared",
-        "It is the file's current context: that is emptied, so kubectl has none until one is chosen.",
+        "The file that is edited:",
+        "Removed:",
+        "Kept:",
+        "alpha is the file's current context. It is cleared, so kubectl has none until one is chosen.",
         "The cluster is disconnected and its tab is closed.",
     ] {
         assert!(shows(&app, said), "{said}");

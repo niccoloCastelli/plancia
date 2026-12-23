@@ -34,7 +34,8 @@
   alone. This is the only thing in Plancia that edits a kubeconfig file,
   and it cannot be undone.
 - **Remove** in a cluster's menu is now **Hide**, and always hides that
-  one cluster. Before, for a cluster of a kubeconfig file added in Plancia
+  one cluster, at once: a toast says so and offers Undo, and Settings
+  shows hidden clusters again. Before, for a cluster of a kubeconfig file added in Plancia
   it took the whole file out, with every cluster in it; a file is still
   forgotten in Settings.
 - The menu of a cluster, which its tile in the cluster bar has, also opens

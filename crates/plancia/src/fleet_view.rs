@@ -94,16 +94,18 @@ impl App {
         for line in lines {
             // The right button opens the cluster's menu, the one of its tile.
             let context = line.context.clone();
-            page = page.push(plancia_ui::menu::context_in_window(fleet_card(t, line, width < NARROW), move |at| {
-                Message::ClusterMenu(context.clone(), at)
-            }));
+            let held = self.cluster_menu_over(&context);
+            let card = fleet_card(t, line, width < NARROW, held);
+            page = page
+                .push(plancia_ui::menu::context_in_window(card, move |at| Message::ClusterMenu(context.clone(), at)));
         }
         self.page(page)
     }
 }
 
-/// The card of one cluster.
-fn fleet_card<'a>(t: &'a Theme, line: Line, narrow: bool) -> Element<'a, Message> {
+/// The card of one cluster. While its menu is open (`held`) its name
+/// keeps the fill it has under the pointer.
+fn fleet_card<'a>(t: &'a Theme, line: Line, narrow: bool, held: bool) -> Element<'a, Message> {
     let go = |target| Message::Fleet(Event::Go(line.id, target));
     let (status, word) = match &line.standing {
         Standing::Unreachable(_) => (Status::Error, "Failed"),
@@ -130,7 +132,10 @@ fn fleet_card<'a>(t: &'a Theme, line: Line, narrow: bool) -> Element<'a, Message
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([2.0, SPACE_2]))
-    .style(style::row_button(t))
+    .style(move |theme, status| {
+        let status = if held { button::Status::Hovered } else { status };
+        style::row_button(t)(theme, status)
+    })
     .on_press(go(Target::Overview));
     let mut header =
         row![name, plancia_ui::status::status(t, status, word)].spacing(SPACE_3).align_y(Alignment::Center);
