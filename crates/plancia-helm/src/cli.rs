@@ -72,9 +72,21 @@ pub struct Target {
     pub context: String,
 }
 
-/// The `helm` binary on the `PATH`, if there is one.
+/// The `helm` binary on the `PATH`, if there is one. The `PATH` is the
+/// user's shell's when Plancia was started from the desktop, which does
+/// not give it one with Homebrew and the like.
 pub fn find() -> Option<PathBuf> {
-    find_in(std::env::var_os("PATH")?.as_os_str())
+    find_in(plancia_core::shell_env::search_path()?.as_os_str())
+}
+
+/// A command that runs `helm`, with the `PATH` its plugins and the
+/// kubeconfig's login command are found in.
+fn command(helm: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(helm);
+    if let Some(path) = plancia_core::shell_env::path() {
+        command.env("PATH", path);
+    }
+    command
 }
 
 fn find_in(path: &std::ffi::OsStr) -> Option<PathBuf> {
@@ -188,7 +200,7 @@ async fn lend(helm: &Path, access: &Access, always: bool) -> Result<Lent, String
 /// every process of the computer can read).
 async fn started(helm: &Path, arguments: Vec<String>, lent: &Lent, typed: Option<&str>) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
-    let mut command = tokio::process::Command::new(helm);
+    let mut command = command(helm);
     command.args(arguments).envs(lent.env.iter().map(|(name, path)| (name, path)));
     command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     command.stdin(if typed.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() });
@@ -243,7 +255,7 @@ pub async fn follow(
     // passed on before it was scrubbed of them.
     let lent = if access.is_empty() { Lent::default() } else { lend(helm, access, false).await? };
     let mut said = |line: String| said(access.scrub(&line));
-    let mut child = tokio::process::Command::new(helm)
+    let mut child = command(helm)
         .args(arguments)
         .envs(lent.env.iter().map(|(name, path)| (name, path)))
         .stdin(std::process::Stdio::null())

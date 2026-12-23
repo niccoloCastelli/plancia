@@ -57,6 +57,12 @@ pub enum SessionError {
     Api { action: String, code: u16, message: String },
     #[error("could not {action}: {message}")]
     Other { action: String, message: String },
+    /// The command the kubeconfig names to log in to the cluster (an exec
+    /// plugin) could not be started; `message` says why.
+    #[error(
+        "the login command \"{command}\" that the kubeconfig names for this cluster could not be started: {message}"
+    )]
+    LoginCommand { command: String, message: String },
     /// The user made this cluster read-only in Plancia: nothing was sent.
     #[error("could not {action}: this cluster is read-only in Plancia, so nothing was changed")]
     ReadOnly { action: String },
@@ -153,7 +159,14 @@ impl ClusterSession {
     /// does, so run this on a multi-threaded runtime (never the UI thread).
     pub async fn connect(catalog: &Catalog, context: &str, options: ConnectOptions) -> Result<Self, SessionError> {
         let entry = catalog.get(context).ok_or_else(|| SessionError::UnknownContext(context.to_string()))?;
-        let kubeconfig = (*catalog.kubeconfig()).clone();
+        let mut kubeconfig = (*catalog.kubeconfig()).clone();
+        // Started from the desktop, Plancia has not the PATH of a
+        // terminal: the login command is looked for in the shell's.
+        let search = crate::shell_env::search_path();
+        if let Some(path) = crate::shell_env::path() {
+            lend_path(&mut kubeconfig, &path);
+        }
+        let login = login_command(&kubeconfig, context);
         let kube_options = KubeConfigOptions { context: Some(context.to_string()), ..Default::default() };
         let mut config = Config::from_custom_kubeconfig(kubeconfig, &kube_options)
             .await
@@ -165,7 +178,10 @@ impl ClusterSession {
         config.read_timeout = None;
         let server = entry.server.clone().unwrap_or_else(|| config.cluster_url.to_string());
 
-        let client = Client::try_from(config).map_err(|err| classify(err, &server, "set up the client"))?;
+        let client = Client::try_from(config).map_err(|err| {
+            login_error(&err, login.as_ref(), search.as_deref())
+                .unwrap_or_else(|| classify(err, &server, "set up the client"))
+        })?;
         let info = bounded(&server, options.request_timeout, client.apiserver_version())
             .await?
             .map_err(|err| classify(err, &server, "read the server version"))?;
@@ -325,6 +341,49 @@ fn config_error(context: &str, err: &KubeconfigError) -> SessionError {
     SessionError::Config { context: context.to_string(), message: error_chain(err) }
 }
 
+/// Give `path` as the `PATH` of every login command of `kubeconfig`
+/// that does not set its own. The command is looked for in it too.
+fn lend_path(kubeconfig: &mut kube::config::Kubeconfig, path: &std::ffi::OsStr) {
+    let Some(path) = path.to_str() else { return };
+    let commands = kubeconfig.auth_infos.iter_mut().filter_map(|user| user.auth_info.as_mut()?.exec.as_mut());
+    for exec in commands {
+        let env = exec.env.get_or_insert_default();
+        if !env.iter().any(|variable| variable.get("name").is_some_and(|name| name == "PATH")) {
+            env.push([("name".to_string(), "PATH".to_string()), ("value".to_string(), path.to_string())].into());
+        }
+    }
+}
+
+/// The login command of the user of `context`, and the kubeconfig's
+/// hint on how to install it.
+fn login_command(kubeconfig: &kube::config::Kubeconfig, context: &str) -> Option<(String, Option<String>)> {
+    let user = kubeconfig.contexts.iter().find(|named| named.name == context)?.context.as_ref()?.user.as_ref()?;
+    let exec = kubeconfig.auth_infos.iter().find(|named| &named.name == user)?.auth_info.as_ref()?.exec.as_ref()?;
+    Some((exec.command.clone()?, exec.install_hint.clone()))
+}
+
+/// The error of a login command that could not be started, which names
+/// the command and where it was looked for; kube's own names neither.
+fn login_error(
+    err: &kube::Error,
+    login: Option<&(String, Option<String>)>,
+    search: Option<&std::ffi::OsStr>,
+) -> Option<SessionError> {
+    let kube::Error::Auth(kube::client::AuthError::AuthExecStart(start)) = err else { return None };
+    let (command, hint) = login?;
+    let mut message = match (start.kind(), search) {
+        // A name with a slash is a file, not something to look for.
+        (std::io::ErrorKind::NotFound, Some(search)) if !command.contains('/') => {
+            format!("it was not found in {}", search.to_string_lossy())
+        }
+        _ => start.to_string(),
+    };
+    if let Some(hint) = hint.as_deref().map(str::trim).filter(|hint| !hint.is_empty()) {
+        message = format!("{message}. {hint}");
+    }
+    Some(SessionError::LoginCommand { command: command.clone(), message })
+}
+
 pub(crate) fn classify(err: kube::Error, server: &str, action: &str) -> SessionError {
     match &err {
         kube::Error::Api(status) => {
@@ -375,5 +434,84 @@ fn root_cause(err: &dyn std::error::Error) -> String {
     match text.split_once(" (os error") {
         Some((head, _)) => head.to_string(),
         None => text,
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use kube::config::Kubeconfig;
+
+    const CONFIG: &str = "\
+apiVersion: v1
+kind: Config
+contexts:
+- name: work
+  context: {cluster: work, user: cloud}
+- name: home
+  context: {cluster: home, user: plain}
+users:
+- name: cloud
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: cloud-login
+      installHint: Install it with the cloud SDK
+- name: own
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: own-login
+      env:
+      - {name: PATH, value: /own}
+- name: plain
+  user: {token: abc}
+";
+
+    fn path_of(kubeconfig: &Kubeconfig, user: &str) -> Option<String> {
+        let named = kubeconfig.auth_infos.iter().find(|named| named.name == user)?;
+        let env = named.auth_info.as_ref()?.exec.as_ref()?.env.as_ref()?;
+        env.iter().find(|variable| variable.get("name").is_some_and(|name| name == "PATH"))?.get("value").cloned()
+    }
+
+    #[test]
+    fn a_login_command_gets_the_path_unless_it_sets_its_own() {
+        let mut kubeconfig = Kubeconfig::from_yaml(CONFIG).unwrap();
+        lend_path(&mut kubeconfig, std::ffi::OsStr::new("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(path_of(&kubeconfig, "cloud").as_deref(), Some("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(path_of(&kubeconfig, "own").as_deref(), Some("/own"));
+        assert_eq!(path_of(&kubeconfig, "plain"), None);
+    }
+
+    #[test]
+    fn a_login_command_that_is_not_found_is_named_with_where_it_was_looked_for() {
+        let kubeconfig = Kubeconfig::from_yaml(CONFIG).unwrap();
+        let login = login_command(&kubeconfig, "work");
+        assert_eq!(login_command(&kubeconfig, "home"), None);
+        let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
+        let err = kube::Error::Auth(kube::client::AuthError::AuthExecStart(missing()));
+        let said = login_error(&err, login.as_ref(), Some(std::ffi::OsStr::new("/usr/bin:/bin"))).unwrap().to_string();
+        assert_eq!(
+            said,
+            "the login command \"cloud-login\" that the kubeconfig names for this cluster could not be started: \
+             it was not found in /usr/bin:/bin. Install it with the cloud SDK"
+        );
+        // Any other error is not about the login command.
+        let other = kube::Error::Auth(kube::client::AuthError::MissingCommand);
+        assert_eq!(login_error(&other, login.as_ref(), None), None);
+    }
+
+    /// The path a login command is given is the one it is looked for
+    /// in: this is what makes lending it enough.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_looked_for_in_the_path_it_is_given() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("plancia-test-login");
+        std::fs::write(&tool, "#!/bin/sh\necho found\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("plancia-test-login").env("PATH", dir.path()).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "found\n");
     }
 }

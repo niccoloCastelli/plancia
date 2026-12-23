@@ -44,6 +44,8 @@
 //! - [`traffic`] works out how traffic reaches pods: every Ingress and
 //!   route, the Services it sends to, their endpoints, and where that chain
 //!   is broken.
+//! - [`shell_env`] finds the `PATH` of the user's shell, for the programs
+//!   a Plancia started from the desktop starts.
 //! - [`slim`] names what the store keeps of the kinds that come in thousands.
 //! - [`sort`] puts the rows of any table, and the lines of any tree, in
 //!   the order of one of its columns.
@@ -89,6 +91,7 @@ pub mod schema;
 pub mod secret;
 pub mod session;
 pub mod settings;
+pub mod shell_env;
 pub mod slim;
 pub mod sort;
 pub mod status;

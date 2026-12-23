@@ -62,12 +62,20 @@ impl Terminal {
                 font_type: plancia_ui::font::MONO,
                 ..Default::default()
             },
-            backend: iced_term::settings::BackendSettings { program, args, ..Default::default() },
+            backend: iced_term::settings::BackendSettings { program, args, env: shell_path(), ..Default::default() },
             ..Default::default()
         };
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(Self { term: iced_term::Terminal::new(id, settings).ok()?, ended: false })
     }
+}
+
+/// The `PATH` of the user's shell for the Plancia a terminal runs, which
+/// logs in to the cluster again and may start `kubectl` or `helm`: a
+/// Plancia started from the desktop has not got it itself.
+fn shell_path() -> std::collections::HashMap<String, String> {
+    let path = plancia_core::shell_env::path().and_then(|path| path.into_string().ok());
+    path.map(|path| ("PATH".to_string(), path)).into_iter().collect()
 }
 
 /// A row of the context menu of a shell or of a log.
