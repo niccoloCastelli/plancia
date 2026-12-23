@@ -15,6 +15,12 @@
 - When the login command cannot be started the error names it and the
   folders it was looked for in, with the kubeconfig's hint on how to
   install it when there is one.
+- On macOS, closing the window keeps Plancia running with an icon in the
+  menu bar, as it does in the system tray on Linux: clusters stay
+  connected, and logs, shells, port-forwards and automations go on. The
+  icon's menu has Show Plancia and Quit, and a press on the Dock icon
+  shows the window again as well. Settings, Window turns this off. Before,
+  closing the window quit the app.
 - A cluster can be removed from its kubeconfig file: **Remove from
   kubeconfig...**, the last row of a cluster's menu. It takes the context
   out of the file it comes from, with the cluster and the user entry it

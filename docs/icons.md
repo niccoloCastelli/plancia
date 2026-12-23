@@ -44,8 +44,10 @@ The logo is under `assets/logo/`: `plancia-mark-16.svg` for dark grounds,
 `plancia-app-icon-linux.svg` and `plancia-app-icon-macos.svg` (the Notte
 icon: a night-blue hexagon with an ember edge and a faceted needle), and
 `plancia-tray-icon.svg`, the same mark drawn for the 16 to 32 pixels of a
-panel, with a larger needle and flat colours. The window icon is the Linux
-app icon and the icon in the system tray is the tray icon, both rasterised
+panel, with a larger needle and flat colours, and
+`plancia-menu-bar-icon.svg`, that drawing in one ink for the menu bar of
+macOS, which takes it as a template and colours it itself. The window icon
+is the Linux app icon and the icon in the system tray is the tray icon, both rasterised
 at start with resvg; the tray is given pictures and no icon name, so it
 never shows the finer application icon. The Linux packages install the
 Linux app icon as the icon named `plancia` of the desktop's icon theme,

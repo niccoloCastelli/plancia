@@ -81,6 +81,14 @@ wayland-client.workspace = true
 wayland-backend.workspace = true
 wayland-protocols.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+dispatch2.workspace = true
+# The menu bar takes its icon as a PNG file.
+png.workspace = true
+
 [dev-dependencies]
 iced_test.workspace = true
 tempfile.workspace = true

@@ -775,7 +775,7 @@ change applies at once.
 | Kubeconfig files | Files read besides `KUBECONFIG` or `~/.kube/config` |
 | Automations, runs at a time | How many runs go at once when an automation is started on several resources |
 | Shell on a node | The image and the namespace of the pod a node shell runs through |
-| Window | Whether closing the window keeps Plancia running in the system tray (Linux) |
+| Window | Whether closing the window keeps Plancia running in the system tray, or in the menu bar of macOS |
 | Hidden clusters | Clusters you hid, to show again |
 
 They are kept in `~/.config/plancia/settings.toml` (under
@@ -793,7 +793,11 @@ has **Show Plancia** and **Quit**. File, Quit and Ctrl+Q always quit.
 Turn this off in Settings, under Window: closing the window then quits. On
 a desktop without a system tray (GNOME without the AppIndicator extension,
 which Ubuntu includes) closing the window quits as well, and Settings says
-so. macOS has no tray icon in 1.0: closing the window quits.
+so.
+
+On macOS the icon is in the menu bar, and its menu has **Show Plancia** and
+**Quit**. A press on the Dock icon brings the window back as well. Cmd+Q
+always quits.
 
 ## Keyboard shortcuts
 

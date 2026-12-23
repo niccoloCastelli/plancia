@@ -230,6 +230,10 @@ pub const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/logo/plancia-app
 /// 16 to 32 pixels, with a larger needle and no facets.
 pub const TRAY_ICON_SVG: &[u8] = include_bytes!("../../../assets/logo/plancia-tray-icon.svg");
 
+/// The icon for the menu bar of macOS as SVG source: the tray's mark in
+/// one ink, a template that macOS colours itself.
+pub const MENU_BAR_ICON_SVG: &[u8] = include_bytes!("../../../assets/logo/plancia-menu-bar-icon.svg");
+
 #[cfg(test)]
 mod tests {
     use super::*;

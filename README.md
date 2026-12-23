@@ -218,8 +218,9 @@ it: see [Build and run](#build-and-run).
 - On Linux, closing the window keeps Plancia running with an icon in the
   system tray, where the desktop has one: clusters stay connected, and
   logs, shells, port-forwards and automations go on. A press on the icon
-  shows the window again; its menu has Show Plancia and Quit. Settings,
-  Window turns this off.
+  shows the window again; its menu has Show Plancia and Quit. On macOS the
+  icon is in the menu bar, and the Dock icon shows the window again too.
+  Settings, Window turns this off.
 
 Plancia changes a cluster only when you ask it to, through one of the
 actions above, or by running an automation you wrote; browsing only gets,
