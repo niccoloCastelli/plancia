@@ -8,7 +8,12 @@
 //! Plancia gives it two rows. A desktop without that protocol has no tray:
 //! the app is told so, and closing the window then quits.
 //!
-//! Other systems have no tray in 1.0.
+//! On macOS it is an icon in the menu bar, with the same two rows in its
+//! menu (`tray/macos.rs`). An app there goes on without a window anyway,
+//! with its icon in the Dock, and a press on that icon brings the window
+//! back as well.
+//!
+//! Other systems have no tray.
 
 use iced::Subscription;
 
@@ -37,7 +42,21 @@ pub enum State {
 }
 
 /// Whether this build has a tray at all.
-pub const SUPPORTED: bool = cfg!(target_os = "linux");
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// The setting, in the words of the system: macOS has a menu bar where
+/// the others have a system tray.
+pub const SETTING: &str = if cfg!(target_os = "macos") {
+    "Keep running in the menu bar when the window is closed"
+} else {
+    "Keep running in the system tray when the window is closed"
+};
+/// What the setting says under its name.
+pub const SETTING_HELP: &str = if cfg!(target_os = "macos") {
+    "Watches, logs, shells, port-forwards and automations go on. Show Plancia or Quit from the icon in the menu bar; the Dock icon shows it too."
+} else {
+    "Watches, logs, shells, port-forwards and automations go on. Show Plancia or Quit from the tray icon."
+};
 
 /// The rows of the tray's menu.
 pub const SHOW: &str = "Show Plancia";
@@ -50,10 +69,39 @@ pub fn events() -> Subscription<Event> {
     {
         Subscription::run(linux::events)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        Subscription::run(menu_bar)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         Subscription::none()
     }
+}
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+/// The icon in the menu bar of macOS, for as long as the stream is kept.
+#[cfg(target_os = "macos")]
+fn menu_bar() -> impl iced::futures::Stream<Item = Event> {
+    use iced::futures::channel::mpsc;
+    use iced::futures::{SinkExt, StreamExt};
+
+    iced::stream::channel(8, async move |mut output: mpsc::Sender<Event>| {
+        let (sender, mut receiver) = mpsc::unbounded();
+        let icon = crate::icon_rgba(plancia_ui::icon::MENU_BAR_ICON_SVG, macos::PIXELS)
+            .and_then(|rgba| macos::png(&rgba, macos::PIXELS))
+            .unwrap_or_default();
+        // The icon leaves the menu bar when the subscription ends.
+        let _guard = macos::install(icon, move |event| {
+            let _ = sender.unbounded_send(event);
+        });
+        while let Some(event) = receiver.next().await {
+            let _ = output.send(event).await;
+        }
+        std::future::pending::<()>().await
+    })
 }
 
 #[cfg(target_os = "linux")]

@@ -2,7 +2,7 @@
 //! tray itself is the desktop's and is tried by hand.
 
 use super::*;
-use crate::tray::{Event, State};
+use crate::tray::{Event, SETTING, SETTING_HELP, State};
 
 /// An app with a window, as `main` starts it.
 fn windowed() -> App {
@@ -52,19 +52,12 @@ fn the_setting_turns_the_tray_off_and_says_when_there_is_none() {
     let _ = app.update(Message::Tray(Event::Ready));
     let _ = app.update(Message::ShowDialog(Some(Dialog::Settings)));
     if !crate::tray::SUPPORTED {
-        hides(&app, &["Keep running in the system tray when the window is closed"]);
+        hides(&app, &[SETTING]);
         return;
     }
-    shows(
-        &app,
-        &[
-            "Window",
-            "Keep running in the system tray when the window is closed",
-            "Watches, logs, shells, port-forwards and automations go on. Show Plancia or Quit from the tray icon.",
-        ],
-    );
+    shows(&app, &["Window", SETTING, SETTING_HELP]);
     // Unchecking it: closing the window ends the app, whatever the tray.
-    drive(&mut app, |ui| ui.click("Keep running in the system tray when the window is closed").map(drop));
+    drive(&mut app, |ui| ui.click(SETTING).map(drop));
     assert!(!app.settings.close_to_tray);
     assert!(!app.closes_to_tray());
     let _ = app.update(Message::Tray(Event::Ready));
@@ -82,6 +75,6 @@ fn the_setting_turns_the_tray_off_and_says_when_there_is_none() {
     let why = "This desktop has no system tray, so closing the window quits.";
     let _ = app.update(Message::Tray(Event::Unavailable(why.into())));
     shows(&app, &[why]);
-    drive(&mut app, |ui| ui.click("Keep running in the system tray when the window is closed").map(drop));
+    drive(&mut app, |ui| ui.click(SETTING).map(drop));
     assert!(app.settings.close_to_tray, "disabled: the press does nothing");
 }

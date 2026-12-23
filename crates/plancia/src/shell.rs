@@ -750,20 +750,16 @@ impl App {
     }
 
     /// Settings, Window: whether closing the window leaves Plancia in
-    /// the system tray. Disabled, with the reason, where there is none.
+    /// the system tray, or in the menu bar of macOS. Disabled, with the
+    /// reason, where there is none.
     fn tray_setting(&self) -> Element<'_, Message> {
         let t = self.theme();
         let on = self.settings.close_to_tray;
         let (toggle, help) = match &self.tray {
             crate::tray::State::Unavailable(why) if on => (None, why.clone()),
-            _ => (
-                Some(Message::SetCloseToTray(!on)),
-                "Watches, logs, shells, port-forwards and automations go on. Show Plancia or Quit from the tray icon."
-                    .to_string(),
-            ),
+            _ => (Some(Message::SetCloseToTray(!on)), crate::tray::SETTING_HELP.to_string()),
         };
-        let label = "Keep running in the system tray when the window is closed";
-        form::Field::bare(widget::checkbox(t, label, on, toggle)).help(t, help).view(t)
+        form::Field::bare(widget::checkbox(t, crate::tray::SETTING, on, toggle)).help(t, help).view(t)
     }
 
     fn about_dialog(&self) -> Element<'_, Message> {

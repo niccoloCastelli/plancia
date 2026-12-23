@@ -91,6 +91,13 @@ serde-saphyr = "2"
 # The icon in the system tray on Linux: the StatusNotifierItem protocol
 # over D-Bus, in Rust alone (no GTK), on the tokio runtime iced runs on.
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+# The icon in the menu bar on macOS (`tray/macos.rs`): AppKit through the
+# bindings that winit's and the file dialog's dependencies already build,
+# with only what the icon and its menu need of them.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSData", "NSEnumerator", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow"] }
+dispatch2 = "0.3"
 # The logins Plancia keeps (Prometheus) go to the desktop's keyring: the
 # Secret Service over D-Bus on Linux, on the zbus that the tray already
 # builds and with ciphers in Rust (no OpenSSL, no libdbus), and the
