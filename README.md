@@ -11,7 +11,7 @@ The full specification and roadmap are in [docs/spec.md](docs/spec.md).
 
 ## Status
 
-Version **1.3.1**. Every milestone of the [specification](docs/spec.md)
+Version **1.3.2**. Every milestone of the [specification](docs/spec.md)
 is done, from M0, Foundation, to M9, the 1.0 release, and the versions
 since have added to it. How to use Plancia is in
 the [user guide](docs/guide.md); what each version brought is in the

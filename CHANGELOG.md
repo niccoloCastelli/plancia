@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.3.2
+
+The two macOS fixes of this release, the login command's `PATH` and the
+menu bar icon, have not yet been tried on a real Mac: they were built and
+tested on Linux, and the macOS code is compiled in CI only. The menu bar
+icon is made at every start on macOS, because staying in the menu bar is
+on by default, so a fault in it could show when Plancia starts and not
+only when its window is closed.
 
 - A cluster whose kubeconfig logs in with a command (`aws`,
   `gke-gcloud-auth-plugin`, `kubelogin`...) connects when Plancia is
@@ -26,8 +33,8 @@
   out of the file it comes from, with the cluster and the user entry it
   names when no other context of any kubeconfig Plancia reads still uses
   them, and empties `current-context` when it named that context. The
-  question before it names the file and lists what goes, what stays and
-  why; a protected cluster wants its name typed first. The rest of the
+  question before it shows the file on a line of its own and lists what
+  is removed, what is kept and why; a protected cluster wants its name typed first. The rest of the
   file stays as it was written, comments included. A file that is not laid
   out as kubectl writes it (JSON, say) is written again whole, and the
   question says so. A file that changed while the question stood is left
@@ -35,12 +42,13 @@
   and it cannot be undone.
 - **Remove** in a cluster's menu is now **Hide**, and always hides that
   one cluster, at once: a toast says so and offers Undo, and Settings
-  shows hidden clusters again. Before, for a cluster of a kubeconfig file added in Plancia
-  it took the whole file out, with every cluster in it; a file is still
-  forgotten in Settings.
+  shows hidden clusters again. Before, for a cluster of a kubeconfig file
+  added in Plancia it took the whole file out, with every cluster in it;
+  a file is still forgotten in Settings.
 - The menu of a cluster, which its tile in the cluster bar has, also opens
   with the right button on a row of the Clusters page and on a card of the
   Fleet page.
+  The row or the card keeps its highlight while its menu is open.
 
 ## 1.3.1
 
