@@ -14,6 +14,10 @@
   question says so. A file that changed while the question stood is left
   alone. This is the only thing in Plancia that edits a kubeconfig file,
   and it cannot be undone.
+- **Remove** in a cluster's menu is now **Hide**, and always hides that
+  one cluster. Before, for a cluster of a kubeconfig file added in Plancia
+  it took the whole file out, with every cluster in it; a file is still
+  forgotten in Settings.
 - The menu of a cluster, which its tile in the cluster bar has, also opens
   with the right button on a row of the Clusters page and on a card of the
   Fleet page.

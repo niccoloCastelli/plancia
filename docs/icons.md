@@ -217,7 +217,7 @@ Every name in the mapping below is bundled.
 | The corner of a protected cluster's tile (the tick of shield-check fills in at that size) | shield |
 | Tile menu: Protected; the Protected badge of the title bar; the name field of a confirmation | shield-check |
 | Tile menu: Read-only; the corner of a read-only cluster's tile, also when it is protected too; the Read-only badge of the title bar; the note beside disabled commands | lock |
-| Tile menu: Remove, after the separator, in danger-text | trash-2 |
+| Cluster menu: Hide, after the separator | eye-off |
 | Cluster menu: Remove from kubeconfig, last, in danger-text (the one row that edits a kubeconfig file) | file-x |
 | EndpointSlice | route |
 | PodDisruptionBudget | shield-check |

@@ -1,11 +1,9 @@
 //! Clusters in the app's own terms: the name and short name a cluster is
-//! given here, its place in the cluster bar, and removing it from view.
+//! given here, its place in the cluster bar, and hiding it from view.
 //! All of it lives in the settings file, keyed by the kubeconfig file and
 //! the context. One thing here edits a kubeconfig file, and says so
 //! before it does: "Remove from kubeconfig", which takes a cluster out
 //! of the file it comes from (`plancia_core::kubeconfig_remove`).
-
-use std::path::PathBuf;
 
 use iced::widget::{Space, column, operation, row, text, text_input};
 use iced::{Alignment, Element, Length, Padding, Task};
@@ -49,6 +47,9 @@ pub const READ_ONLY_LABEL: &str = "Read-only";
 pub const READ_ONLY_HELP: &str = "Plancia changes nothing in this cluster: no edit, delete, scale, restart, drain or \
                                   cordon, no Helm or Argo CD action, no automation and no shell. Logs and \
                                   port-forwards still work.";
+
+/// What the question before hiding a cluster says last.
+pub const HIDE_KEEPS: &str = "The kubeconfig file itself is not changed or deleted.";
 
 /// The row of a cluster's menu that takes it out of its kubeconfig file,
 /// and the button that does it.
@@ -174,8 +175,8 @@ pub enum ClusterDialog {
         protected: bool,
         read_only: bool,
     },
-    /// Asking before the cluster leaves the bar and the catalog.
-    Remove { context: String },
+    /// Asking before the cluster is hidden from the bar and the catalog.
+    Hide { context: String },
     /// Asking before the cluster is taken out of the kubeconfig file it
     /// comes from: `plan` is what goes and what stays. For a protected
     /// cluster the question wants its name, typed into `typed`.
@@ -194,16 +195,6 @@ struct Ticks {
     favourite: bool,
     protected: bool,
     read_only: bool,
-}
-
-/// What removing a cluster from the app means for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Removal {
-    /// It comes from a kubeconfig file added in the app: the file leaves
-    /// the settings, and every context of it with it.
-    File { path: PathBuf, contexts: Vec<String> },
-    /// It comes from a kubeconfig file Plancia always reads: it is hidden.
-    Hide { path: PathBuf },
 }
 
 #[derive(Debug, Clone)]
@@ -243,10 +234,10 @@ pub enum ClusterMsg {
     DismissToast(u64),
     HoverToast(u64, bool),
     Save,
-    /// Ask before removing a context.
-    AskRemove(String),
-    /// The removal was confirmed.
-    Remove,
+    /// Ask before hiding a context.
+    AskHide(String),
+    /// That question was answered with yes.
+    Hide,
     /// Ask before taking a context out of its kubeconfig file: the files
     /// are read first, to say what would go.
     AskRemoveEntry(String),
@@ -284,19 +275,6 @@ impl App {
     pub fn cluster_short(&self, context: &str) -> Option<String> {
         let entry = self.catalog.get(context)?;
         self.settings.cluster_short(&entry.source, context).map(str::to_string)
-    }
-
-    /// What removing this context does: see [`Removal`].
-    pub fn removal(&self, context: &str) -> Option<Removal> {
-        let path = self.catalog.get(context)?.source.clone();
-        let always_read = plancia_core::kubeconfig::default_paths().contains(&path);
-        if self.settings.kubeconfigs.contains(&path) && !always_read {
-            let contexts =
-                self.catalog.entries().iter().filter(|e| e.source == path).map(|e| e.context.clone()).collect();
-            Some(Removal::File { path, contexts })
-        } else {
-            Some(Removal::Hide { path })
-        }
     }
 
     /// Whether a context can move one place up or down: it has a
@@ -554,29 +532,24 @@ impl App {
                 }
             }
             ClusterMsg::Save => self.save_cluster(false),
-            ClusterMsg::AskRemove(context) => {
-                if self.removal(&context).is_some() {
-                    self.shell.cluster_dialog = Some(ClusterDialog::Remove { context });
+            ClusterMsg::AskHide(context) => {
+                if self.catalog.get(&context).is_some() {
+                    self.shell.cluster_dialog = Some(ClusterDialog::Hide { context });
                 }
                 Task::none()
             }
-            ClusterMsg::Remove => {
-                let Some(ClusterDialog::Remove { context }) = self.shell.cluster_dialog.take() else {
+            ClusterMsg::Hide => {
+                let Some(ClusterDialog::Hide { context }) = self.shell.cluster_dialog.take() else {
                     return Task::none();
                 };
-                match self.removal(&context) {
-                    Some(Removal::File { path, contexts }) => {
-                        self.close_clusters(&contexts);
-                        self.update(Message::RemoveKubeconfig(path))
-                    }
-                    Some(Removal::Hide { path }) => {
-                        self.close_clusters(std::slice::from_ref(&context));
-                        self.settings.set_hidden(&path, &context, true);
-                        self.drop_hidden();
-                        self.save_shell_settings()
-                    }
-                    None => Task::none(),
-                }
+                // Only this cluster: the others of its file stay.
+                let Some(path) = self.catalog.get(&context).map(|entry| entry.source.clone()) else {
+                    return Task::none();
+                };
+                self.close_clusters(std::slice::from_ref(&context));
+                self.settings.set_hidden(&path, &context, true);
+                self.drop_hidden();
+                self.save_shell_settings()
             }
             ClusterMsg::Close => {
                 // A no to the question of the settings dialog goes back
@@ -787,7 +760,7 @@ impl App {
                 let ticks = Ticks { favourite: *favourite, protected: *protected, read_only: *read_only };
                 Some(self.cluster_edit_dialog(context, name, short, *full, (prometheus, login, argo), ticks))
             }
-            ClusterDialog::Remove { context } => self.cluster_remove_dialog(context),
+            ClusterDialog::Hide { context } => self.cluster_hide_dialog(context),
             ClusterDialog::RemoveEntry { context, plan, typed } => {
                 Some(self.cluster_remove_entry_dialog(context, plan, typed))
             }
@@ -1049,52 +1022,31 @@ impl App {
         fields
     }
 
-    fn cluster_remove_dialog<'a>(&'a self, context: &'a str) -> Option<Element<'a, Message>> {
+    /// The question before a cluster is hidden: one cluster, whatever
+    /// file it comes from, and nothing of the file changes.
+    fn cluster_hide_dialog<'a>(&'a self, context: &'a str) -> Option<Element<'a, Message>> {
         let t = self.theme();
         let close = msg(ClusterMsg::Close);
         let label = self.cluster_label(context);
-        let (title, explain, listed, action, kind) = match self.removal(context)? {
-            Removal::File { path, contexts } => (
-                format!("Remove {label}?"),
-                format!(
-                    "{label} comes from {}, a kubeconfig file added in Plancia. Removing it takes that file \
-                     out of Plancia, and with it every cluster the file defines:",
-                    display_path(&path)
-                ),
-                contexts,
-                "Remove",
-                Btn::Danger,
-            ),
-            Removal::Hide { path } => (
-                format!("Hide {label}?"),
-                format!(
-                    "{label} comes from {}, which Plancia always reads, so it cannot be removed: it is hidden \
-                     from the cluster bar and the list of clusters instead. Settings can show it again.",
-                    display_path(&path)
-                ),
-                Vec::new(),
-                "Hide",
-                Btn::Primary,
-            ),
-        };
+        let path = display_path(&self.catalog.get(context)?.source);
+        let explain = format!(
+            "{label} is hidden from the cluster bar and the list of clusters. The other clusters of {path} stay \
+             as they are. Settings can show it again."
+        );
         let mut body = column![text(explain).size(UI).color(t.color(T::Text))].spacing(SPACE_3);
-        if !listed.is_empty() {
-            let names = listed.into_iter().map(|context| {
-                let label = self.cluster_label(&context);
-                let shown = if label == context { context } else { format!("{label} ({context})") };
-                text(shown).size(MONO).font(font::MONO).color(t.color(T::Text)).into()
-            });
-            body = body.push(column(names).spacing(SPACE_1).padding(Padding::from([0.0, SPACE_3])));
+        if self.tabs.iter().any(|tab| tab.context == context) {
+            body = body.push(widget::muted(t, "The cluster is disconnected and its tab is closed."));
         }
-        body = body.push(widget::muted(t, "The kubeconfig file itself is not changed or deleted."));
+        body = body.push(widget::muted(t, HIDE_KEEPS));
         body = body.push(
             row![
                 Space::new().width(Length::Fill),
                 chrome::dialog_button(t, "Cancel", Btn::Secondary, self.dialog_ring(0), Some(close.clone())),
-                chrome::dialog_button(t, action, kind, self.dialog_ring(1), Some(msg(ClusterMsg::Remove))),
+                chrome::dialog_button(t, "Hide", Btn::Primary, self.dialog_ring(1), Some(msg(ClusterMsg::Hide))),
             ]
             .spacing(SPACE_2),
         );
+        let title = format!("Hide {label}?");
         Some(chrome::modal(t, chrome::dialog(t, title, 520.0, body.spacing(SPACE_4), close.clone()), close))
     }
 

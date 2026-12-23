@@ -380,7 +380,8 @@ impl App {
                 .with_icon(named("lock"))
                 .check(protect.read_only),
             MenuItem::Separator,
-            when(known, "Remove", ClusterMsg::AskRemove(to())).with_icon(named("trash-2")).destructive(),
+            // Out of sight only: nothing is removed anywhere.
+            when(known, "Hide", ClusterMsg::AskHide(to())).with_icon(named("eye-off")),
             // The one row that edits a kubeconfig file.
             when(known, crate::clusters::REMOVE_ENTRY, ClusterMsg::AskRemoveEntry(to()))
                 .with_icon(named("file-x"))
@@ -1080,7 +1081,7 @@ impl App {
         } else if let Some(dialog) = &self.shell.cluster_dialog {
             Some(match dialog {
                 ClusterDialog::Edit { .. } => "cluster",
-                ClusterDialog::Remove { .. } => "cluster-remove",
+                ClusterDialog::Hide { .. } => "cluster-hide",
                 ClusterDialog::RemoveEntry { .. } => "cluster-remove-entry",
                 ClusterDialog::Unguard { .. } => "cluster-unguard",
             })
@@ -1610,7 +1611,7 @@ impl App {
         if let Some(dialog) = &self.shell.cluster_dialog {
             let confirm = match dialog {
                 ClusterDialog::Edit { .. } => ClusterMsg::Save,
-                ClusterDialog::Remove { .. } => ClusterMsg::Remove,
+                ClusterDialog::Hide { .. } => ClusterMsg::Hide,
                 ClusterDialog::RemoveEntry { .. } => ClusterMsg::RemoveEntry,
                 ClusterDialog::Unguard { .. } => ClusterMsg::Unguard,
             };

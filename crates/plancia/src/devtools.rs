@@ -49,7 +49,7 @@
 //!   prints how much memory the process holds.
 //! - `PLANCIA_OPEN=menu:<index>|settings|about|rail-menu:<context>` starts
 //!   with that menu or dialog open; `rename:<context>`,
-//!   `cluster-settings:<context>` and `remove:<context>` with that dialog
+//!   `cluster-settings:<context>` and `hide:<context>` with that dialog
 //!   of a cluster.
 //! - `PLANCIA_IMPORT=<file>` imports that kubeconfig as if it had been
 //!   picked in the file dialog.
@@ -167,9 +167,8 @@ pub fn boot(_app: &mut crate::app::App) {
                     read_only: _app.protection_of(context).read_only,
                 });
             }
-            Some(("remove", context)) => {
-                _app.shell.cluster_dialog =
-                    Some(crate::clusters::ClusterDialog::Remove { context: context.to_string() });
+            Some(("hide", context)) => {
+                _app.shell.cluster_dialog = Some(crate::clusters::ClusterDialog::Hide { context: context.to_string() });
             }
             // The question of "Remove from kubeconfig", with a plan made
             // up for the picture: no file is read or changed.

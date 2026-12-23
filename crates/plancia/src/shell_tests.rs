@@ -508,15 +508,15 @@ fn heights(app: &App, labels: &[&str]) -> Vec<f32> {
 }
 
 /// The menu of a tile: connect, favourite, arrange, rename, settings and,
-/// last and apart, remove.
+/// apart, hide.
 #[test]
 fn a_tile_has_a_menu_in_the_order_of_the_design() {
     let mut app = app_with(&["first.yaml", "second.yaml"]);
     let _ = app.update(Message::RailMenu(Some("shared".into())));
-    let rows = ["Connect", "Add to favourites", "Move up", "Move down", "Rename", "Settings", "Remove"];
+    let rows = ["Connect", "Add to favourites", "Move up", "Move down", "Rename", "Settings", "Hide"];
     let ys = heights(&app, &rows);
     assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom: {ys:?}");
-    // Remove stands apart, after a separator: the gap before it is wider.
+    // Hide stands apart, after a separator: the gap before it is wider.
     let step = ys[5] - ys[4];
     assert!(ys[6] - ys[5] > step, "{ys:?}");
 
@@ -620,23 +620,21 @@ fn a_cluster_has_its_own_small_settings() {
 }
 
 #[test]
-fn removing_a_cluster_hides_it_or_drops_its_added_file() {
-    use crate::clusters::{ClusterMsg, Removal};
+fn hiding_a_cluster_hides_that_one_and_leaves_its_file_alone() {
+    use crate::clusters::ClusterMsg;
     let mut app = app_with(&["first.yaml", "second.yaml"]);
     let files = [fixture("first.yaml"), fixture("second.yaml")];
     let before: Vec<Vec<u8>> = files.iter().map(|file| std::fs::read(file).unwrap()).collect();
 
-    // A cluster of a kubeconfig Plancia always reads is hidden.
-    assert_eq!(app.removal("alpha"), Some(Removal::Hide { path: fixture("first.yaml") }));
     let id = open(&mut app, "alpha");
     let _ = app.update(Message::RailMenu(Some("alpha".into())));
-    drive(&mut app, |ui| ui.click("Remove").map(drop));
-    assert!(shows(&app, "Hide alpha?") && shows(&app, "The kubeconfig file itself is not changed or deleted."));
+    drive(&mut app, |ui| ui.click("Hide").map(drop));
+    assert!(shows(&app, "Hide alpha?") && shows(&app, crate::clusters::HIDE_KEEPS));
     // Focus starts on Cancel.
     named(&mut app, Named::Enter);
     assert_eq!(app.shell.cluster_dialog, None);
     assert!(app.catalog.get("alpha").is_some() && app.tab(id).is_some());
-    let _ = app.update(cluster(ClusterMsg::AskRemove("alpha".into())));
+    let _ = app.update(cluster(ClusterMsg::AskHide("alpha".into())));
     drive(&mut app, |ui| ui.click("Hide").map(drop));
     assert!(app.catalog.get("alpha").is_none());
     assert!(app.tab(id).is_none(), "its tab is closed");
@@ -656,18 +654,25 @@ fn removing_a_cluster_hides_it_or_drops_its_added_file() {
     let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
     assert!(app.catalog.get("alpha").is_some());
 
-    // A cluster of a file added in Plancia takes the file with it, and the
-    // dialog names every cluster that goes.
+    // A cluster of a file added in Plancia is hidden the same way: that
+    // one, and the others of the file stay.
     app.settings.kubeconfigs = vec![fixture("second.yaml")];
-    let removal = app.removal("beta").unwrap();
-    assert_eq!(removal, Removal::File { path: fixture("second.yaml"), contexts: vec!["beta".into(), "orphan".into()] });
     let beta = open(&mut app, "beta");
-    let _ = app.update(cluster(ClusterMsg::AskRemove("beta".into())));
-    assert!(shows(&app, "Remove beta?") && shows(&app, "orphan"));
-    drive(&mut app, |ui| ui.click("Remove").map(drop));
-    assert!(app.settings.kubeconfigs.is_empty());
+    let _ = app.update(cluster(ClusterMsg::AskHide("beta".into())));
+    assert!(shows(&app, "Hide beta?") && !shows(&app, "Remove beta?"));
+    drive(&mut app, |ui| ui.click("Hide").map(drop));
+    assert_eq!(app.settings.kubeconfigs, [fixture("second.yaml")], "the file is still read");
     assert!(app.tab(beta).is_none());
-    assert!(app.settings.hidden.is_empty(), "nothing is hidden: the file is no longer read");
+    assert!(app.catalog.get("beta").is_none() && app.catalog.get("orphan").is_some());
+    // The file forgotten in Settings and added back: its clusters are
+    // there once each, and the hidden one is still hidden.
+    let _ = app.update(Message::RemoveKubeconfig(fixture("second.yaml")));
+    assert!(app.settings.kubeconfigs.is_empty());
+    app.settings.kubeconfigs = vec![fixture("second.yaml")];
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
+    let listed: Vec<&str> = app.catalog.entries().iter().map(|entry| entry.context.as_str()).collect();
+    assert_eq!(listed, ["alpha", "shared", "orphan"]);
+    assert!(app.settings.is_hidden(&fixture("second.yaml"), "beta"));
 
     for (file, before) in files.iter().zip(before) {
         assert_eq!(std::fs::read(file).unwrap(), before, "{} is untouched", file.display());
@@ -924,8 +929,8 @@ fn the_cluster_menu_opens_wherever_clusters_are_listed() {
     use crate::clusters::REMOVE_ENTRY;
     let (_dir, _files, mut app) = app_on_copies();
     let _ = app.update(Message::RailMenu(Some("beta".into())));
-    let ys = heights(&app, &["Settings", "Remove", REMOVE_ENTRY]);
-    assert!(ys[0] < ys[1] && ys[1] < ys[2], "last, under Remove: {ys:?}");
+    let ys = heights(&app, &["Settings", "Hide", REMOVE_ENTRY]);
+    assert!(ys[0] < ys[1] && ys[1] < ys[2], "last, under Hide: {ys:?}");
     assert_eq!(app.shell.cluster_menu_at, None, "beside its tile");
     let _ = app.update(Message::RailMenu(None));
 
