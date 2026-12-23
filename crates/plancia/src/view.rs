@@ -286,7 +286,12 @@ impl App {
         // would open the cluster as well.
         let star = chrome::star(t, star_id(&entry.context), favourite, Message::ToggleFavourite(entry.context.clone()));
         let star = container(star).padding(Padding { left: SPACE_3, ..Padding::ZERO }).center_y(Length::Fill);
-        column![stack![open, star].height(ROW_HEIGHT + SPACE_2 - BORDER_WIDTH), widget::divider_h(t)].into()
+        // The right button opens the cluster's menu, the one of its tile.
+        let line =
+            plancia_ui::menu::context_in_window(stack![open, star].height(ROW_HEIGHT + SPACE_2 - BORDER_WIDTH), |at| {
+                Message::ClusterMenu(entry.context.clone(), at)
+            });
+        column![line, widget::divider_h(t)].into()
     }
 
     fn cluster_view<'a>(&'a self, tab: &'a ClusterTab) -> Element<'a, Message> {

@@ -872,3 +872,199 @@ fn api_groups_of_custom_resources_open_and_close_on_their_own() {
         assert!(shows(&app, &group.kinds[0].0));
     }
 }
+
+/// Do what the app's runtime would with a task, one step deep: what it
+/// produces is delivered, and what that starts in turn is handed back.
+fn deliver(runtime: &Runtime, app: &mut App, task: iced::Task<Message>) -> Vec<iced::Task<Message>> {
+    use iced::futures::StreamExt;
+    let mut next = Vec::new();
+    let Some(mut stream) = iced_test::runtime::task::into_stream(task) else { return next };
+    while let Some(action) = runtime.block_on(stream.next()) {
+        if let iced_test::runtime::Action::Output(message) = action {
+            next.push(app.update(message));
+        }
+    }
+    next
+}
+
+/// A press of the right button where `text` is shown.
+fn right_click(app: &mut App, text: &str) {
+    use iced::mouse;
+    let mut ui = simulator(app);
+    let at = ui.find(text).unwrap_or_else(|_| panic!("{text} is shown")).bounds().center();
+    ui.point_at(at);
+    let _ = ui.simulate([
+        iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+    ]);
+    let messages: Vec<Message> = ui.into_messages().collect();
+    for message in messages {
+        let _ = app.update(message);
+    }
+}
+
+/// Copies of the two fixture kubeconfigs in a folder of their own, and
+/// the app reading them: what is removed is removed from the copies.
+fn app_on_copies() -> (tempfile::TempDir, [PathBuf; 2], App) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["first.yaml", "second.yaml"].map(|name| {
+        let copy = dir.path().join(name);
+        std::fs::copy(fixture(name), &copy).unwrap();
+        copy
+    });
+    let app = App::with_catalog(Catalog::from_paths(&files));
+    (dir, files, app)
+}
+
+/// The menu of a cluster ends with the row that takes it out of its
+/// kubeconfig file, and opens with the right button on the Clusters
+/// page and on the Fleet page as it does on the tile.
+#[test]
+fn the_cluster_menu_opens_wherever_clusters_are_listed() {
+    use crate::clusters::REMOVE_ENTRY;
+    let (_dir, _files, mut app) = app_on_copies();
+    let _ = app.update(Message::RailMenu(Some("beta".into())));
+    let ys = heights(&app, &["Settings", "Remove", REMOVE_ENTRY]);
+    assert!(ys[0] < ys[1] && ys[1] < ys[2], "last, under Remove: {ys:?}");
+    assert_eq!(app.shell.cluster_menu_at, None, "beside its tile");
+    let _ = app.update(Message::RailMenu(None));
+
+    // A row of the Clusters page: the menu is where the pointer was.
+    assert!(!shows(&app, REMOVE_ENTRY));
+    right_click(&mut app, "https://beta.example.test:6443");
+    assert_eq!(app.rail_menu.as_deref(), Some("beta"));
+    let at = app.shell.cluster_menu_at.expect("at the pointer");
+    assert!(at.x > CLUSTER_BAR_WIDTH && at.y > TITLE_BAR, "{at:?}");
+    assert!(shows(&app, "Connect") && shows(&app, REMOVE_ENTRY));
+    // The press did not open the cluster under it.
+    assert!(app.tabs.is_empty());
+    // A row of it acts on that cluster and closes it.
+    drive(&mut app, |ui| ui.click("Rename").map(drop));
+    assert_eq!(app.rail_menu, None);
+    assert!(
+        matches!(&app.shell.cluster_dialog, Some(crate::clusters::ClusterDialog::Edit { context, .. }) if context == "beta")
+    );
+    named(&mut app, Named::Escape);
+
+    // A card of the Fleet page.
+    open(&mut app, "alpha");
+    let _ = app.update(Message::Fleet(crate::fleet::Event::Show));
+    right_click(&mut app, "alpha");
+    assert_eq!(app.rail_menu.as_deref(), Some("alpha"));
+    assert!(app.shell.cluster_menu_at.is_some() && shows(&app, "Disconnect") && shows(&app, REMOVE_ENTRY));
+    // The tile's own menu is beside the tile again.
+    let _ = app.update(Message::RailMenu(Some("alpha".into())));
+    assert_eq!(app.shell.cluster_menu_at, None);
+}
+
+/// "Remove from kubeconfig" says what goes and what stays, changes
+/// nothing until it is confirmed, and then edits the file the cluster
+/// comes from and no other.
+#[test]
+fn a_cluster_is_removed_from_the_kubeconfig_file_it_comes_from() {
+    use crate::clusters::{ClusterDialog, ClusterMsg, REMOVE_ENTRY, REMOVE_ENTRY_ACTION, REMOVE_ENTRY_LOSS};
+    let runtime = Runtime::new().unwrap();
+    let (_dir, files, mut app) = app_on_copies();
+    let before: Vec<String> = files.iter().map(|file| std::fs::read_to_string(file).unwrap()).collect();
+    let id = open(&mut app, "alpha");
+    let _ = app.update(Message::ShowCatalog);
+
+    let _ = app.update(Message::RailMenu(Some("alpha".into())));
+    let mut ui = simulator(&app);
+    ui.click(REMOVE_ENTRY).expect("the row");
+    let messages: Vec<Message> = ui.into_messages().collect();
+    for message in messages {
+        let task = app.update(message);
+        deliver(&runtime, &mut app, task);
+    }
+    assert!(matches!(app.shell.cluster_dialog, Some(ClusterDialog::RemoveEntry { .. })));
+    for said in [
+        "Remove alpha from its kubeconfig?",
+        REMOVE_ENTRY_LOSS,
+        "context alpha",
+        "cluster alpha",
+        // The other context of the file is alice too.
+        "user alice, still used by shared",
+        "It is the file's current context: that is emptied, so kubectl has none until one is chosen.",
+        "The cluster is disconnected and its tab is closed.",
+    ] {
+        assert!(shows(&app, said), "{said}");
+    }
+    // Focus starts on Cancel: Enter leaves everything as it was.
+    named(&mut app, Named::Enter);
+    assert_eq!(app.shell.cluster_dialog, None);
+    assert!(app.tab(id).is_some());
+    assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), before[0]);
+
+    // Confirmed, the file loses the context and the cluster only it used.
+    let task = app.update(cluster(ClusterMsg::AskRemoveEntry("alpha".into())));
+    deliver(&runtime, &mut app, task);
+    let mut ui = simulator(&app);
+    ui.click(REMOVE_ENTRY_ACTION).expect("the button");
+    let messages: Vec<Message> = ui.into_messages().collect();
+    for message in messages {
+        let task = app.update(message);
+        // What follows is the reload of the kubeconfig: this test
+        // gives the app its own files instead.
+        drop(deliver(&runtime, &mut app, task));
+    }
+    assert_eq!(app.shell.cluster_dialog, None);
+    assert!(app.tab(id).is_none(), "its tab is closed");
+    let said: Vec<&str> = app.shell.toasts.shown().iter().map(|toast| toast.text.as_str()).collect();
+    assert!(said.iter().any(|said| said.starts_with("Removed alpha from ")), "{said:?}");
+    let after = std::fs::read_to_string(&files[0]).unwrap();
+    let expected = before[0]
+        .replace("current-context: alpha", "current-context: \"\"")
+        .replace("  - name: alpha\n    cluster:\n      server: https://alpha.example.test:6443\n", "")
+        .replace(
+            "  - name: alpha\n    context:\n      cluster: alpha\n      user: alice\n      namespace: team-a\n",
+            "",
+        );
+    assert_eq!(after, expected);
+    assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), before[1], "the other file is untouched");
+    let _ = app.update(Message::CatalogLoaded(Catalog::from_paths(&files)));
+    assert!(app.catalog.get("alpha").is_none() && app.catalog.get("shared").is_some());
+
+    // A file that changed while the question stood is left alone.
+    let task = app.update(cluster(ClusterMsg::AskRemoveEntry("beta".into())));
+    deliver(&runtime, &mut app, task);
+    assert!(shows(&app, "user bob, still used by shared, orphan"));
+    let changed =
+        before[1].replace("  - name: orphan\n    context:\n      cluster: does-not-exist\n      user: bob\n", "");
+    std::fs::write(&files[1], &changed).unwrap();
+    let task = app.update(cluster(ClusterMsg::RemoveEntry));
+    drop(deliver(&runtime, &mut app, task));
+    assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), changed);
+    let said: Vec<&str> = app.shell.toasts.shown().iter().map(|toast| toast.text.as_str()).collect();
+    assert!(said.iter().any(|said| said.contains("changed since the question was asked")), "{said:?}");
+    assert!(app.catalog.get("beta").is_some());
+}
+
+/// A protected cluster leaves its kubeconfig only after its name is typed.
+#[test]
+fn removing_a_protected_cluster_from_its_kubeconfig_wants_its_name() {
+    use crate::clusters::{ClusterDialog, ClusterMsg, REMOVE_ENTRY_ACTION};
+    let runtime = Runtime::new().unwrap();
+    let (_dir, files, mut app) = app_on_copies();
+    let before = std::fs::read_to_string(&files[1]).unwrap();
+    let _ = app.update(cluster(ClusterMsg::Protect("beta".into(), true)));
+    let task = app.update(cluster(ClusterMsg::AskRemoveEntry("beta".into())));
+    deliver(&runtime, &mut app, task);
+    assert!(shows(&app, plancia_ui::confirm::PROTECTED_TITLE));
+    // Not by the button, which is off, and not by anything else.
+    drive(&mut app, |ui| ui.click(REMOVE_ENTRY_ACTION).map(drop));
+    let task = app.update(cluster(ClusterMsg::RemoveEntry));
+    drop(deliver(&runtime, &mut app, task));
+    let _ = app.update(cluster(ClusterMsg::Typed("bet".into())));
+    let task = app.update(cluster(ClusterMsg::RemoveEntry));
+    drop(deliver(&runtime, &mut app, task));
+    assert!(matches!(app.shell.cluster_dialog, Some(ClusterDialog::RemoveEntry { .. })));
+    assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), before);
+
+    let _ = app.update(cluster(ClusterMsg::Typed("beta".into())));
+    let task = app.update(cluster(ClusterMsg::RemoveEntry));
+    drop(deliver(&runtime, &mut app, task));
+    assert_eq!(app.shell.cluster_dialog, None);
+    let after = std::fs::read_to_string(&files[1]).unwrap();
+    assert!(!after.contains("beta") && after.contains("name: orphan") && after.contains("name: bob"), "{after}");
+}

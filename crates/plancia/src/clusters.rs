@@ -1,12 +1,15 @@
 //! Clusters in the app's own terms: the name and short name a cluster is
 //! given here, its place in the cluster bar, and removing it from view.
 //! All of it lives in the settings file, keyed by the kubeconfig file and
-//! the context. Nothing here edits or deletes a kubeconfig file.
+//! the context. One thing here edits a kubeconfig file, and says so
+//! before it does: "Remove from kubeconfig", which takes a cluster out
+//! of the file it comes from (`plancia_core::kubeconfig_remove`).
 
 use std::path::PathBuf;
 
 use iced::widget::{Space, column, operation, row, text, text_input};
 use iced::{Alignment, Element, Length, Padding, Task};
+use plancia_core::kubeconfig_remove::{self, Entry, Fate, Plan};
 use plancia_core::prometheus::{Login, Secret, Source};
 use plancia_core::{Favourite, display_path};
 use plancia_ui::chrome;
@@ -46,6 +49,15 @@ pub const READ_ONLY_LABEL: &str = "Read-only";
 pub const READ_ONLY_HELP: &str = "Plancia changes nothing in this cluster: no edit, delete, scale, restart, drain or \
                                   cordon, no Helm or Argo CD action, no automation and no shell. Logs and \
                                   port-forwards still work.";
+
+/// The row of a cluster's menu that takes it out of its kubeconfig file,
+/// and the button that does it.
+pub const REMOVE_ENTRY: &str = "Remove from kubeconfig...";
+pub const REMOVE_ENTRY_ACTION: &str = "Remove from kubeconfig";
+/// What that question says before anything else.
+pub const REMOVE_ENTRY_LOSS: &str = "This edits the file and cannot be undone. Credentials kept in what is removed are lost, unless they are also kept somewhere else.";
+/// What it says when the file cannot be edited in place.
+pub const REMOVE_ENTRY_REWRITTEN: &str = "This file is not laid out the way kubectl writes it, so it will be written again whole: it will say the same, but its comments and layout are lost.";
 
 /// The way a Prometheus is logged in to, as chosen in the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -164,6 +176,10 @@ pub enum ClusterDialog {
     },
     /// Asking before the cluster leaves the bar and the catalog.
     Remove { context: String },
+    /// Asking before the cluster is taken out of the kubeconfig file it
+    /// comes from: `plan` is what goes and what stays. For a protected
+    /// cluster the question wants its name, typed into `typed`.
+    RemoveEntry { context: String, plan: Plan, typed: String },
     /// Asking before a cluster stops being protected or read-only:
     /// `protected` and `read_only` are what it will be. While it is
     /// protected the question wants its name, typed into `typed`. Asked
@@ -231,6 +247,15 @@ pub enum ClusterMsg {
     AskRemove(String),
     /// The removal was confirmed.
     Remove,
+    /// Ask before taking a context out of its kubeconfig file: the files
+    /// are read first, to say what would go.
+    AskRemoveEntry(String),
+    /// They were read: what would go, or why it cannot be said.
+    EntryPlanned(String, Result<Plan, String>),
+    /// That question was answered with yes.
+    RemoveEntry,
+    /// The file was edited, or could not be.
+    EntryRemoved(Plan, Result<(), String>),
     Close,
     /// Move a context one place up (`true`) or down in its group.
     Move(String, bool),
@@ -430,10 +455,87 @@ impl App {
                 }
             }
             ClusterMsg::Typed(value) => {
-                if let Some(ClusterDialog::Unguard { typed, .. }) = &mut self.shell.cluster_dialog {
+                if let Some(ClusterDialog::Unguard { typed, .. } | ClusterDialog::RemoveEntry { typed, .. }) =
+                    &mut self.shell.cluster_dialog
+                {
                     *typed = value;
                 }
                 Task::none()
+            }
+            ClusterMsg::AskRemoveEntry(context) => {
+                let Some(entry) = self.catalog.get(&context) else { return Task::none() };
+                let (files, source) = (self.catalog.files().to_vec(), entry.source.clone());
+                // The files are read off the UI; the question follows.
+                Task::perform(
+                    async move {
+                        let asked = context.clone();
+                        let read = move || kubeconfig_remove::plan(&files, &source, &asked);
+                        let plan = match tokio::task::spawn_blocking(read).await {
+                            Ok(plan) => plan.map_err(|err| err.to_string()),
+                            Err(err) => Err(err.to_string()),
+                        };
+                        (context, plan)
+                    },
+                    |(context, plan)| msg(ClusterMsg::EntryPlanned(context, plan)),
+                )
+            }
+            ClusterMsg::EntryPlanned(context, plan) => {
+                // Something else was opened meanwhile: it keeps the window.
+                if self.shell.cluster_dialog.is_some() || self.catalog.get(&context).is_none() {
+                    return Task::none();
+                }
+                match plan {
+                    Ok(plan) => {
+                        self.shell.cluster_dialog =
+                            Some(ClusterDialog::RemoveEntry { context, plan, typed: String::new() });
+                        match self.remove_entry_name() {
+                            Some(_) => operation::focus(plancia_ui::confirm::TYPED_ID),
+                            None => Task::none(),
+                        }
+                    }
+                    Err(why) => {
+                        self.shell.toasts.push(plancia_ui::toast::Kind::Failure, why, self.now);
+                        Task::none()
+                    }
+                }
+            }
+            ClusterMsg::RemoveEntry => {
+                // `App::confirm_withheld` let this through: the name was
+                // typed, where one is wanted.
+                let Some(ClusterDialog::RemoveEntry { plan, .. }) = self.shell.cluster_dialog.take() else {
+                    return Task::none();
+                };
+                let files = self.catalog.files().to_vec();
+                Task::perform(
+                    async move {
+                        let edited = plan.clone();
+                        let edit = move || kubeconfig_remove::remove(&files, &edited);
+                        let done = match tokio::task::spawn_blocking(edit).await {
+                            Ok(done) => done.map_err(|err| err.to_string()),
+                            Err(err) => Err(err.to_string()),
+                        };
+                        (plan, done)
+                    },
+                    |(plan, done)| msg(ClusterMsg::EntryRemoved(plan, done)),
+                )
+            }
+            ClusterMsg::EntryRemoved(plan, done) => {
+                use plancia_ui::toast::Kind;
+                match done {
+                    Ok(()) => {
+                        let said =
+                            format!("Removed {} from {}", self.cluster_label(&plan.context), display_path(&plan.path));
+                        self.close_clusters(std::slice::from_ref(&plan.context));
+                        self.shell.toasts.push(Kind::Success, said, self.now);
+                        // The file is read again: the cluster is gone from
+                        // the bar and the list.
+                        self.update(Message::ReloadCatalog)
+                    }
+                    Err(why) => {
+                        self.shell.toasts.push(Kind::Failure, why, self.now);
+                        Task::none()
+                    }
+                }
             }
             ClusterMsg::Unguard => {
                 // `App::confirm_withheld` let this through: the name was
@@ -577,6 +679,20 @@ impl App {
         self.unguard_name().is_some_and(|name| !plancia_ui::confirm::is_named(&name, typed))
     }
 
+    /// The name the question about taking a cluster out of its
+    /// kubeconfig file wants typed: the cluster's, when it is protected.
+    pub(crate) fn remove_entry_name(&self) -> Option<String> {
+        let Some(ClusterDialog::RemoveEntry { context, .. }) = &self.shell.cluster_dialog else { return None };
+        let entry = self.catalog.get(context)?;
+        self.settings.is_protected(&entry.source, context).then(|| self.cluster_label(context))
+    }
+
+    /// Whether that question is being confirmed before the name is typed.
+    pub(crate) fn remove_entry_withheld(&self) -> bool {
+        let Some(ClusterDialog::RemoveEntry { typed, .. }) = &self.shell.cluster_dialog else { return false };
+        self.remove_entry_name().is_some_and(|name| !plancia_ui::confirm::is_named(&name, typed))
+    }
+
     /// Save the settings dialog of a cluster. Unless it was `allowed`, a
     /// dialog that takes protection or read-only away asks first.
     fn save_cluster(&mut self, allowed: bool) -> Task<Message> {
@@ -672,6 +788,9 @@ impl App {
                 Some(self.cluster_edit_dialog(context, name, short, *full, (prometheus, login, argo), ticks))
             }
             ClusterDialog::Remove { context } => self.cluster_remove_dialog(context),
+            ClusterDialog::RemoveEntry { context, plan, typed } => {
+                Some(self.cluster_remove_entry_dialog(context, plan, typed))
+            }
             ClusterDialog::Unguard { context, protected, read_only, typed, .. } => {
                 Some(self.cluster_unguard_dialog(context, *protected, *read_only, typed))
             }
@@ -977,6 +1096,91 @@ impl App {
             .spacing(SPACE_2),
         );
         Some(chrome::modal(t, chrome::dialog(t, title, 520.0, body.spacing(SPACE_4), close.clone()), close))
+    }
+
+    /// The question before a cluster is taken out of its kubeconfig
+    /// file: the file, what goes, what stays and why.
+    fn cluster_remove_entry_dialog<'a>(
+        &'a self,
+        context: &'a str,
+        plan: &'a Plan,
+        typed: &'a str,
+    ) -> Element<'a, Message> {
+        let t = self.theme();
+        let close = msg(ClusterMsg::Close);
+        let label = self.cluster_label(context);
+        let named = |name: &str| if label == name { name.to_string() } else { format!("{label} ({name})") };
+        let mut goes = vec![format!("context {}", named(context))];
+        let mut stays = Vec::new();
+        for (what, entry) in [("cluster", &plan.cluster), ("user", &plan.user)] {
+            match entry {
+                Some(Entry { name, fate: Fate::Removed }) => goes.push(format!("{what} {name}")),
+                Some(Entry { name, fate: Fate::UsedBy(others) }) => {
+                    stays.push(format!("{what} {name}, still used by {}", others.join(", ")));
+                }
+                Some(Entry { name, fate: Fate::Elsewhere }) => stays.push(format!("{what} {name}, not in this file")),
+                None => {}
+            }
+        }
+        let list = |title: String, lines: Vec<String>| {
+            let lines =
+                lines.into_iter().map(|line| text(line).size(MONO).font(font::MONO).color(t.color(T::Text)).into());
+            column![
+                text(title).size(UI).color(t.color(T::Text)),
+                column(lines).spacing(SPACE_1).padding(Padding::from([0.0, SPACE_3])),
+            ]
+            .spacing(SPACE_2)
+        };
+        let mut body = column![
+            text(REMOVE_ENTRY_LOSS).size(UI).color(t.color(T::Text)),
+            list(format!("Removed from {}:", display_path(&plan.path)), goes),
+        ]
+        .spacing(SPACE_3);
+        if !stays.is_empty() {
+            body = body.push(list("Left where it is:".to_string(), stays));
+        }
+        if plan.current {
+            body = body.push(widget::muted(
+                t,
+                "It is the file's current context: that is emptied, so kubectl has none until one is chosen.",
+            ));
+        }
+        if self.tabs.iter().any(|tab| tab.context == context) {
+            body = body.push(widget::muted(t, "The cluster is disconnected and its tab is closed."));
+        }
+        if plan.rewritten {
+            body = body.push(widget::banner(t, style::Banner::Warning, REMOVE_ENTRY_REWRITTEN, None));
+        }
+        // A protected cluster wants its name.
+        let ready = match self.remove_entry_name() {
+            Some(_) => {
+                let wanted = plancia_ui::confirm::Typed {
+                    name: self.label_of(context),
+                    typed,
+                    on_input: Box::new(|typed| msg(ClusterMsg::Typed(typed))),
+                };
+                let ready = wanted.is_ready();
+                body = body.push(plancia_ui::confirm::typed_name(t, wanted, msg(ClusterMsg::RemoveEntry)));
+                ready
+            }
+            None => true,
+        };
+        body = body.push(
+            row![
+                Space::new().width(Length::Fill),
+                chrome::dialog_button(t, "Cancel", Btn::Secondary, self.dialog_ring(0), Some(close.clone())),
+                chrome::dialog_button(
+                    t,
+                    REMOVE_ENTRY_ACTION,
+                    Btn::Danger,
+                    self.dialog_ring(1),
+                    ready.then(|| msg(ClusterMsg::RemoveEntry))
+                ),
+            ]
+            .spacing(SPACE_2),
+        );
+        let title = format!("Remove {label} from its kubeconfig?");
+        chrome::modal(t, chrome::dialog(t, title, 560.0, body.spacing(SPACE_4), close.clone()), close)
     }
 
     /// The hidden clusters, for Settings: each with a way back.

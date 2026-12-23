@@ -538,12 +538,23 @@ pub fn over<'a, M: Clone + 'a>(
 /// it was, counted from the corner of the content: the place for a
 /// context menu. The press is taken, so nothing under it acts on it.
 pub fn context<'a, M: 'a>(content: impl Into<Element<'a, M>>, on_context: impl Fn(Point) -> M + 'a) -> Element<'a, M> {
-    Element::new(Context { content: content.into(), on_context: Box::new(on_context) })
+    Element::new(Context { content: content.into(), on_context: Box::new(on_context), in_window: false })
+}
+
+/// [`context`] that tells where the press was in the window: for a menu
+/// that is a layer over the whole window, as the one of a cluster is.
+pub fn context_in_window<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    on_context: impl Fn(Point) -> M + 'a,
+) -> Element<'a, M> {
+    Element::new(Context { content: content.into(), on_context: Box::new(on_context), in_window: true })
 }
 
 struct Context<'a, M> {
     content: Element<'a, M>,
     on_context: Box<dyn Fn(Point) -> M + 'a>,
+    /// The place is counted from the corner of the window.
+    in_window: bool,
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Context<'_, M> {
@@ -588,7 +599,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Context<'_, M> {
         if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)))
             && let Some(position) = cursor.position_over(bounds)
         {
-            shell.publish((self.on_context)(Point::new(position.x - bounds.x, position.y - bounds.y)));
+            let origin = if self.in_window { Point::ORIGIN } else { bounds.position() };
+            shell.publish((self.on_context)(Point::new(position.x - origin.x, position.y - origin.y)));
             shell.capture_event();
             return;
         }

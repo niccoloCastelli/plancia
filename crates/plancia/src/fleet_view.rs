@@ -92,7 +92,11 @@ impl App {
             - 2.0 * SPACE_5;
         let mut page = column![header];
         for line in lines {
-            page = page.push(fleet_card(t, line, width < NARROW));
+            // The right button opens the cluster's menu, the one of its tile.
+            let context = line.context.clone();
+            page = page.push(plancia_ui::menu::context_in_window(fleet_card(t, line, width < NARROW), move |at| {
+                Message::ClusterMenu(context.clone(), at)
+            }));
         }
         self.page(page)
     }
