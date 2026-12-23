@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A cluster whose kubeconfig logs in with a command (`aws`,
+  `gke-gcloud-auth-plugin`, `kubelogin`...) connects when Plancia is
+  opened from the Finder, the Dock or a desktop launcher. Started that
+  way it has not the `PATH` of a terminal (on macOS no Homebrew, no cloud
+  SDK), so the command was not found: "unable to run auth exec: No such
+  file or directory". Plancia now asks the login shell for its `PATH`,
+  without holding up the window, adds the usual places of command-line
+  tools, and gives it to what it starts: the login command, `helm`, and
+  the terminals of shells and automations. Started from a terminal it
+  uses the `PATH` it has, as before.
+- When the login command cannot be started the error names it and the
+  folders it was looked for in, with the kubeconfig's hint on how to
+  install it when there is one.
 - A cluster can be removed from its kubeconfig file: **Remove from
   kubeconfig...**, the last row of a cluster's menu. It takes the context
   out of the file it comes from, with the cluster and the user entry it

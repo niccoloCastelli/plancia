@@ -69,7 +69,13 @@ use app::App;
 
 fn main() -> ExitCode {
     trace::start();
-    match cli::parse(std::env::args().skip(1)) {
+    let command = cli::parse(std::env::args().skip(1));
+    // Everything but the help and the version may log in to a cluster,
+    // with a command that only the shell's PATH finds.
+    if !matches!(command, Ok(cli::Command::Help | cli::Command::Version) | Err(_)) {
+        plancia_core::shell_env::start();
+    }
+    match command {
         Ok(cli::Command::Help) => {
             print!("{}", cli::USAGE);
             ExitCode::SUCCESS

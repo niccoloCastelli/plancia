@@ -870,8 +870,16 @@ you gave an address for.
 - **A cluster does not connect.** The Clusters page and the cluster's page
   say why. `plancia --check --context NAME` tries the same connection
   without a window and prints the server's version and the namespaces.
+- **The login command of a cluster is not found.** A kubeconfig may name
+  a command that logs in (`aws`, `gke-gcloud-auth-plugin`, `kubelogin`...).
+  Opened from the Finder, the Dock or a desktop launcher, Plancia asks
+  your login shell for its `PATH` and looks there, then in the usual
+  places (Homebrew, `~/.local/bin`, the Google Cloud SDK...). The error
+  names the command and the folders it was looked for in. If the command
+  is somewhere else, write its full path in the kubeconfig, or start
+  `plancia` from a terminal where the command works.
 - **Install, roll back and upgrade are disabled in Helm.** They need the
-  `helm` command on the `PATH`.
+  `helm` command on the `PATH`, which is found the same way.
 - **No usage figures.** They come from metrics-server; history comes from
   Prometheus. Without them capacity and requests still show.
 - **Slow start.** `PLANCIA_TRACE=1 plancia` prints how long each step of
