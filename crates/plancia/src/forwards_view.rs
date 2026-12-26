@@ -111,6 +111,8 @@ impl App {
             .focused(ring)
             .ring(selected.filter(|_| ring))
             .id(FORWARDS_ID)
+            .offset(model.offset)
+            .on_scroll(move |offset, _| Message::Forwards(id, Event::Scrolled(offset)))
             .on_select(move |position| Message::Forwards(id, Event::Select(position)))
             .view()
         };

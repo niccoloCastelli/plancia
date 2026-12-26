@@ -183,6 +183,8 @@ pub enum Event {
     Filter(String),
     /// The header of a column was pressed: sort by it.
     Sort(usize),
+    /// The table was scrolled to this offset.
+    Scrolled(f32),
     /// Read the roles and bindings again.
     Refresh,
     /// The read of this number came back.
@@ -247,6 +249,9 @@ pub struct Access {
     /// The column the list is sorted by: the scopes by it, under each
     /// the roles that grant there, and under each role its rules.
     pub sort: Option<Sort>,
+    /// How far the table is scrolled, as it reports: what it goes back
+    /// to when the page around it changes.
+    pub offset: f32,
     pub snapshot: Option<Arc<Snapshot>>,
     pub loading: bool,
     /// One's own rules as the server reports them, for a namespace: only
@@ -442,6 +447,10 @@ impl Access {
             Event::Sort(column) => {
                 crate::sorting::pressed(&mut self.sort, column);
                 self.rebuild();
+                Effect::None
+            }
+            Event::Scrolled(offset) => {
+                self.offset = offset;
                 Effect::None
             }
             Event::Refresh => {

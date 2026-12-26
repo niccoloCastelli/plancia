@@ -300,6 +300,8 @@ pub enum Event {
     Show(View),
     /// The automation at this position of the list was pressed.
     Select(usize),
+    /// The table was scrolled to this offset.
+    Scrolled(f32),
     Close,
     New,
     /// Make a new automation from the YAML on the clipboard.
@@ -380,6 +382,9 @@ pub struct Automations {
     /// The column the library is sorted by; in the order of its
     /// folders without one.
     pub sort: Option<Sort>,
+    /// How far the table is scrolled, as it reports: what it goes back
+    /// to when the page around it changes.
+    pub offset: f32,
     pub view: View,
     pub editor: Option<Editor>,
     pub ask: Option<Ask>,
@@ -457,6 +462,7 @@ impl Automations {
             shown_entries: Vec::new(),
             filter: String::new(),
             sort: None,
+            offset: 0.0,
             view: View::Library,
             editor: None,
             ask: None,
@@ -1168,6 +1174,7 @@ impl Automations {
                 crate::sorting::pressed(&mut self.sort, column);
                 self.refilter();
             }
+            Event::Scrolled(offset) => self.offset = offset,
             Event::Show(view) => {
                 self.view = view;
                 if view == View::Runs {

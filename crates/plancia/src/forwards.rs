@@ -219,6 +219,8 @@ pub enum Event {
     Select(usize),
     /// The header of a column was pressed: sort by it.
     Sort(usize),
+    /// The table was scrolled to this offset.
+    Scrolled(f32),
     /// Move the selection by this many rows.
     Step(i32),
     // The dialog.
@@ -264,6 +266,9 @@ pub struct Forwards {
     /// made in without one. `entries` keeps that order either way: it is
     /// the one the settings keep.
     pub sort: Option<Sort>,
+    /// How far the table is scrolled, as it reports: what it goes back
+    /// to when the page around it changes.
+    pub offset: f32,
     /// The selected row of the view, by id.
     pub selected: Option<u64>,
     pub ask: Option<Ask>,
@@ -550,6 +555,10 @@ impl Forwards {
             }
             Event::Sort(column) => {
                 crate::sorting::pressed(&mut self.sort, column);
+                Effect::None
+            }
+            Event::Scrolled(offset) => {
+                self.offset = offset;
                 Effect::None
             }
             Event::Step(by) => {

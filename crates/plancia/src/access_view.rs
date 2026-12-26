@@ -403,6 +403,8 @@ impl App {
         .focused(ring)
         .ring(selected.filter(|_| ring))
         .id(ACCESS_ID)
+        .offset(model.offset)
+        .on_scroll(move |offset, _| Message::Access(id, Event::Scrolled(offset)))
         .sort(model.sort)
         .on_sort(move |column| Message::Access(id, Event::Sort(column)))
         .on_select(move |position| Message::Access(id, Event::Select(position)))

@@ -256,6 +256,8 @@ impl App {
         grid.on(Table::new(t, grid.columns(), model.len(), move |position| library_cells(model, position)))
             .selection(move |position| model.is_selected(position))
             .id(table_id())
+            .offset(model.offset)
+            .on_scroll(move |offset, _| send(Event::Scrolled(offset)))
             .sort(model.sort)
             .on_sort(move |column| send(Event::Sort(column)))
             .on_select(move |position| send(Event::Select(position)))

@@ -44,6 +44,7 @@ mod keyring;
 mod logs;
 mod palette;
 mod protect;
+mod scroll;
 mod secret;
 mod shell_menu;
 mod sorting;

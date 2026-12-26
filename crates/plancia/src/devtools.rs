@@ -11,6 +11,8 @@
 //!   and the Traffic paths, when `PLANCIA_SHOW` opens one of those.
 //!   `PLANCIA_EXPAND=<line,line>` opens those lines of the list, one after
 //!   the other, before the row is selected.
+//!   `PLANCIA_SCROLL=<pixels>` scrolls the list down by that much before
+//!   the row is selected.
 //! - `PLANCIA_LOG=<step,step>` with `PLANCIA_DETAIL=logs` then does these
 //!   to the log, in order: `json`, `range`, `fields`, `highlights` and
 //!   `searches` (the columns), `max` (the dock at full height),
@@ -856,6 +858,11 @@ mod enabled {
             .map(Task::done)
             .fold(Task::none(), Task::chain)
             .chain(expand)
+            .chain(match env("PLANCIA_SCROLL").and_then(|v| v.parse::<f32>().ok()) {
+                // A moment for the table to say where it now is.
+                Some(y) => operation::scroll_to(table_id(), AbsoluteOffset { x: None, y: Some(y) }).chain(pause()),
+                None => Task::none(),
+            })
             .chain(steps.into_iter().map(Task::done).fold(Task::none(), Task::chain))
             .chain(typing)
             .chain(finding)

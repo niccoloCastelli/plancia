@@ -1135,11 +1135,13 @@ impl App {
                 _,
                 crate::forwards::Event::Started(..)
                 | crate::forwards::Event::Status(..)
+                | crate::forwards::Event::Scrolled(_)
                 | crate::forwards::Event::NotOpened(_),
             )
             | Message::Access(
                 _,
                 crate::access::Event::Loaded(..)
+                | crate::access::Event::Scrolled(_)
                 | crate::access::Event::OwnRules(..)
                 | crate::access::Event::Answered(..),
             )

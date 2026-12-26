@@ -1117,6 +1117,12 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 body =
                     body.on_scroll(move |viewport| on_scroll(viewport.absolute_offset().y, viewport.bounds().height));
             }
+            // iced keeps how far the rows are scrolled by the place of the
+            // scrollable in the page, and forgets it when the page around
+            // the table changes shape (a panel opens beside it, a menu
+            // over it, a line above it). The application's offset is then
+            // what the rows go back to.
+            let body = keep_place(body.into(), offset);
             let body: Element<'a, M> = if own_thumb && hovered {
                 let thumb = responsive(move |track| {
                     let Some((start, length)) = scroll::thumb(track.height, content, offset, track.height) else {
@@ -1133,7 +1139,7 @@ impl<'a, M: Clone + 'a> Table<'a, M> {
                 });
                 iced::widget::stack![body, thumb].into()
             } else {
-                body.into()
+                body
             };
             // The sideways scrollbar lies along the bottom, under the
             // columns that scroll, while the pointer is on the table.
@@ -1345,6 +1351,149 @@ fn cell_view<'a, M: Clone + 'a>(
     match whole {
         Some(whole) => tip::tip(theme, shown, whole),
         None => shown,
+    }
+}
+
+/// The scrollable `content`, scrolled down to `offset` whenever it starts
+/// anew: iced starts a scrollable at its top each time the widgets around
+/// it change shape, since it remembers the position by the scrollable's
+/// place among them. Once it has started, the scrollable moves as the
+/// user scrolls it and `offset` only follows.
+fn keep_place<'a, M: 'a>(content: Element<'a, M>, offset: f32) -> Element<'a, M> {
+    Element::new(KeepPlace { content, offset })
+}
+
+struct KeepPlace<'a, M> {
+    content: Element<'a, M>,
+    offset: f32,
+}
+
+/// Whether the scrollable has been put where the application has it.
+#[derive(Default)]
+struct Placed(bool);
+
+/// Scrolls every scrollable it meets down to `offset`; the table has one.
+struct ScrollDown(f32);
+
+impl iced::advanced::widget::Operation for ScrollDown {
+    fn traverse(&mut self, _operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {}
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        _content_bounds: iced::Rectangle,
+        _translation: iced::Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        state.scroll_to(iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(self.0) });
+    }
+}
+
+impl<M> iced::advanced::Widget<M, iced::Theme, iced::Renderer> for KeepPlace<'_, M> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<Placed>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(Placed::default())
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let node = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        let placed = tree.state.downcast_mut::<Placed>();
+        if !placed.0 {
+            // A scrollable that has just started is at its top, which is
+            // also where a list that has just opened is.
+            placed.0 = true;
+            if self.offset > 0.0 {
+                let layout = iced::advanced::Layout::new(&node);
+                let mut down = ScrollDown(self.offset);
+                self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, &mut down);
+            }
+        }
+        node
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, M>,
+        viewport: &iced::Rectangle,
+    ) {
+        let tree = &mut tree.children[0];
+        self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
     }
 }
 

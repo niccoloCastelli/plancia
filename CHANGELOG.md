@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- A table stays where it was scrolled to. Scrolled down, it went back to
+  its top whenever the page around it changed: a row was selected and the
+  side panel opened or closed, a menu opened over the list (a row's, the
+  columns', More actions, the saved views), the line that says new rows
+  are waiting came or went, several rows were selected, a notice showed.
+  That holds for every table: the lists of resources, Helm releases and
+  the resources of a release, Argo CD Applications, Traffic, Access,
+  Port forwards and Automations.
+- The Access, Port forwards and Automations tables show all their rows
+  when scrolled: past the first screenful and a few rows more, the rows
+  were not drawn.
+
 ## 1.3.2
 
 The two macOS fixes of this release, the login command's `PATH` and the
