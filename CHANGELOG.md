@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.3
 
 - A table stays where it was scrolled to. Scrolled down, it went back to
   its top whenever the page around it changed: a row was selected and the
